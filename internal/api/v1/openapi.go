@@ -22,7 +22,7 @@ const openAPIYAMLJSON = `{
       "post": {
         "summary": "Exchange username/password for a bearer token",
         "security": [],
-        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "properties": {"username": {"type": "string"}, "password": {"type": "string"}, "label": {"type": "string"}, "device_id": {"type": "string"}}}}},
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "properties": {"username": {"type": "string"}, "password": {"type": "string"}, "label": {"type": "string"}, "device_id": {"type": "string"}}}}}},
         "responses": {"200": {"description": "Token issued", "content": {"application/json": {"schema": {"type": "object", "properties": {"token": {"type": "string"}, "expires_at": {"type": "string", "format": "date-time"}, "user_id": {"type": "integer"}, "username": {"type": "string"}}}}}}}
       }
     },
@@ -34,11 +34,39 @@ const openAPIYAMLJSON = `{
     "/tokens/{id}": {"delete": {"summary": "Revoke a token", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}}]}},
     "/library": {"get": {"summary": "List tracked series", "parameters": [{"name": "kind", "in": "query", "schema": {"type": "string", "enum": ["text", "comic"]}}]}},
     "/library/{id}": {"get": {"summary": "Series detail with chapters", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}}, {"name": "kind", "in": "query", "schema": {"type": "string", "enum": ["text", "comic"]}}]}},
-    "/chapters": {"get": {"summary": "Recent chapter feed", "parameters": [{"name": "page", "in": "query", "schema": {"type": "integer"}}, {"name": "unread", "in": "query", "schema": {"type": "boolean"}}]}},
+    "/library/{id}/page": {
+      "get": {
+        "summary": "Fat series-page aggregate: series header with chapter_count/unread_count (+ last_read_chapter_id, next_chapter_id, sources for text), plus the FULL chapter list in one round trip",
+        "parameters": [
+          {"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}},
+          {"name": "kind", "in": "query", "schema": {"type": "string", "enum": ["text", "comic"], "default": "text"}}
+        ],
+        "responses": {"200": {"description": "Aggregate page", "content": {"application/json": {"schema": {"type": "object", "properties": {"kind": {"type": "string"}, "series": {"type": "object"}, "chapters": {"type": "array", "items": {"type": "object", "properties": {"id": {"type": "integer"}, "title": {"type": "string"}, "published_at": {"type": "string", "format": "date-time"}, "is_read": {"type": "boolean"}, "has_content": {"type": "boolean"}, "word_count": {"type": "integer"}, "premium": {"type": "boolean"}, "url": {"type": "string"}, "word_count_label": {"type": "string"}, "published_label": {"type": "string"}}}}, "next_chapter_id": {"type": "integer"}, "sources": {"type": "array", "items": {"type": "object"}}}}}}}}
+      }
+    },
+    "/chapters": {
+      "get": {
+        "summary": "Recent chapter feed (keyset cursor or legacy page)",
+        "parameters": [
+          {"name": "limit", "in": "query", "description": "Page size, clamped to 1..100 (default 50)", "schema": {"type": "integer", "minimum": 1, "maximum": 100, "default": 50}},
+          {"name": "cursor", "in": "query", "description": "Opaque keyset cursor from a previous response's next_cursor; takes precedence over page", "schema": {"type": "string"}},
+          {"name": "sort", "in": "query", "description": "newest (published_at DESC, default published ordering), oldest (published_at ASC); received/published are also accepted as legacy internal keys", "schema": {"type": "string", "enum": ["newest", "oldest", "published", "received"]}},
+          {"name": "page", "in": "query", "description": "Legacy 1-indexed offset mode; ignored when cursor is present", "schema": {"type": "integer", "minimum": 1}},
+          {"name": "unread", "in": "query", "schema": {"type": "boolean"}}
+        ],
+        "responses": {"200": {"description": "Feed page", "content": {"application/json": {"schema": {"type": "object", "properties": {"chapters": {"type": "array", "items": {"type": "object", "properties": {"id": {"type": "integer"}, "series_id": {"type": "integer"}, "title": {"type": "string"}, "url": {"type": "string"}, "published_at": {"type": "string", "format": "date-time"}, "is_read": {"type": "boolean"}, "series_title": {"type": "string"}, "provider": {"type": "string"}, "word_count_label": {"type": "string"}, "published_label": {"type": "string"}}}}, "next_cursor": {"type": "string"}, "has_more": {"type": "boolean"}}}}}}}
+      }
+    },
     "/chapters/{id}": {"get": {"summary": "Chapter metadata", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}}]}},
     "/chapters/{id}/content": {"get": {"summary": "Cached chapter HTML", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}}]}},
     "/chapters/{id}/read": {"post": {"summary": "Mark chapter read", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}}]}},
-    "/unread-count": {"get": {"summary": "Total unread chapters"}},
+    "/unread-count": {"get": {"summary": "Total unread chapters (single indexed COUNT)"}},
+    "/meta": {
+      "get": {
+        "summary": "Build/runtime metadata: build_version, commit, started_at (RFC3339 process start), go_version",
+        "responses": {"200": {"description": "Server metadata", "content": {"application/json": {"schema": {"type": "object", "properties": {"build_version": {"type": "string"}, "commit": {"type": "string"}, "started_at": {"type": "string", "format": "date-time"}, "go_version": {"type": "string"}}}}}}}
+      }
+    },
     "/poll/status": {"get": {"summary": "Current poll-cycle progress"}},
     "/poll/now": {"post": {"summary": "Trigger an immediate poll of every active series"}},
     "/metrics/providers": {"get": {"summary": "Per-provider polling metrics (last-poll, errors, chapter yield)"}},

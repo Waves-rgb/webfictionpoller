@@ -8,6 +8,11 @@ import (
 	"github.com/linuxnoodle/webfictionpoller/internal/models"
 )
 
+// GetSeriesView returns the active/binge series that have at least one
+// chapter, in dashboard order, each with its 30 most recent chapters. It
+// used to run a getRecentChapters query PER series (N+1); the recent
+// chapters are now resolved for ALL series in one batched window-function
+// query, preserving the exported shape.
 func (s *Store) GetSeriesView() ([]models.SeriesWithChapters, error) {
 	rows, err := s.db.Query(`
 		SELECT s.id, s.title, s.author, s.source_url, s.provider_name, s.rating, s.status, s.summary, s.image_url, s.archive, s.created_at
@@ -22,6 +27,7 @@ func (s *Store) GetSeriesView() ([]models.SeriesWithChapters, error) {
 	defer rows.Close()
 
 	var result []models.SeriesWithChapters
+	index := make(map[int64]int, 16)
 	for rows.Next() {
 		var swc models.SeriesWithChapters
 		if err := rows.Scan(&swc.Series.ID, &swc.Series.Title, &swc.Series.Author,
@@ -29,18 +35,53 @@ func (s *Store) GetSeriesView() ([]models.SeriesWithChapters, error) {
 			&swc.Series.Status, &swc.Series.Summary, &swc.Series.ImageURL, &swc.Series.Archive, &swc.Series.CreatedAt); err != nil {
 			return nil, err
 		}
+		index[swc.Series.ID] = len(result)
 		result = append(result, swc)
 	}
-
-	for i := range result {
-		chapters, err := s.getRecentChapters(result[i].Series.ID, 30)
-		if err != nil {
-			return nil, err
-		}
-		result[i].Chapters = chapters
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(result) == 0 {
+		return result, nil
 	}
 
+	// One batched query for the 30 most recent chapters of every series
+	// above (ROW_NUMBER is supported by SQLite 3.25+ and Postgres 8.4+).
+	chRows, err := s.db.Query(`
+		SELECT c.series_id, c.id, c.series_id, c.title, c.url, c.published_at, c.is_read, c.created_at
+		FROM (
+			SELECT series_id, id, title, url, published_at, is_read, created_at,
+			       ROW_NUMBER() OVER (PARTITION BY series_id ORDER BY published_at DESC, id DESC) AS rn
+			FROM chapters
+		) c
+		WHERE c.rn <= 30
+		ORDER BY c.series_id ASC, c.published_at DESC, c.id DESC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer chRows.Close()
+
+	for chRows.Next() {
+		var ch models.Chapter
+		var seriesID int64
+		if err := chRows.Scan(&seriesID, &ch.ID, &ch.SeriesID, &ch.Title, &ch.URL, &ch.PublishedAt, &ch.IsRead, &ch.CreatedAt); err != nil {
+			return nil, err
+		}
+		if i, ok := index[seriesID]; ok {
+			result[i].Chapters = append(result[i].Chapters, ch)
+		}
+	}
+	if err := chRows.Err(); err != nil {
+		return nil, err
+	}
 	return result, nil
+}
+
+// GetRecentChapters is the lightweight per-series variant for callers that
+// need a series' most recent chapters without the full view.
+func (s *Store) GetRecentChapters(seriesID int64, limit int) ([]models.Chapter, error) {
+	return s.getRecentChapters(seriesID, limit)
 }
 
 func (s *Store) GetSeriesBySourceURL(sourceURL string) (*models.Series, error) {
@@ -172,6 +213,9 @@ func (s *Store) DeleteSeries(id int64) error {
 
 func (s *Store) GetDashboardStats() (DashboardStats, error) {
 	var stats DashboardStats
+	// The unread subselect stays a bare `COUNT(*) ... WHERE is_read = FALSE`
+	// so the partial index idx_chapters_unread (is_read = FALSE) can satisfy
+	// it with an index-only scan.
 	err := s.db.QueryRow(`
 		SELECT
 			(SELECT COUNT(*) FROM series) as total_series,
@@ -182,6 +226,14 @@ func (s *Store) GetDashboardStats() (DashboardStats, error) {
 		return stats, err
 	}
 	return stats, nil
+}
+
+// GetUnreadChapterCount backs /api/v1/unread-count: unlike GetDashboardStats
+// it doesn't also count the series tables, so it's a single index-scan COUNT.
+func (s *Store) GetUnreadChapterCount() (int, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM chapters WHERE is_read = FALSE`).Scan(&n)
+	return n, err
 }
 
 func (s *Store) SearchSeries(query string) ([]models.Series, error) {

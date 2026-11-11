@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"runtime"
 	"strings"
 	"time"
 
@@ -21,6 +22,7 @@ import (
 	"github.com/linuxnoodle/webfictionpoller/internal/logging"
 	"github.com/linuxnoodle/webfictionpoller/internal/models"
 	"github.com/linuxnoodle/webfictionpoller/internal/plugin"
+	"github.com/linuxnoodle/webfictionpoller/internal/version"
 	"github.com/linuxnoodle/webfictionpoller/internal/worker"
 )
 
@@ -47,6 +49,10 @@ func (s *Server) SetPool(p *worker.WorkerPool) { s.pool = p }
 // presigned MinIO URLs when available. Optional.
 func (s *Server) SetBlobStore(b blob.Store) { s.blob = b }
 
+// processStartedAt captures package-init time (effectively process start)
+// for the /meta endpoint.
+var processStartedAt = time.Now()
+
 // Routes returns the /api/v1 subrouter. authz is the middleware chain that
 // applies to every authenticated route; the /auth/* group is gated separately
 // by HasUsersGate so login is reachable on first run.
@@ -62,6 +68,9 @@ func (s *Server) Routes(authz func(http.Handler) http.Handler, hasUsersGate func
 		r.Get("/auth/me", s.authMe)
 		r.Post("/auth/logout", s.authLogout)
 
+		// Build/runtime metadata.
+		r.Get("/meta", s.serverMeta)
+
 		// Token management (must be authenticated as a user, not just any token).
 		r.Get("/tokens", s.listTokens)
 		r.Post("/tokens", s.issueToken)
@@ -70,6 +79,7 @@ func (s *Server) Routes(authz func(http.Handler) http.Handler, hasUsersGate func
 		// Library + chapter discovery.
 		r.Get("/library", s.libraryIndex)
 		r.Get("/library/{id}", s.libraryDetail)
+		r.Get("/library/{id}/page", s.libraryPage)
 		r.Get("/library/{id}/sources", s.listSeriesSources)
 		r.Post("/library/{id}/sources", s.addSeriesSource)
 		r.Patch("/library/{id}/sources/{sourceID}", s.updateSeriesSource)
@@ -121,7 +131,7 @@ func (s *Server) Routes(authz func(http.Handler) http.Handler, hasUsersGate func
 type loginRequest struct {
 	Username string `json:"username"`
 	Password string `json:"password"`
-	Label    string `json:"label"`    // device label for the issued token
+	Label    string `json:"label"`     // device label for the issued token
 	DeviceID string `json:"device_id"` // optional, client-generated
 }
 
@@ -187,6 +197,19 @@ func (s *Server) authLogout(w http.ResponseWriter, r *http.Request) {
 	api.WriteJSON(w, http.StatusOK, map[string]interface{}{"ok": true})
 }
 
+// serverMeta reports build/runtime metadata: clients can show a version
+// badge and detect server restarts without scraping pages.
+//
+//	GET /api/v1/meta
+func (s *Server) serverMeta(w http.ResponseWriter, r *http.Request) {
+	api.WriteJSON(w, http.StatusOK, map[string]interface{}{
+		"build_version": version.Commit(),
+		"commit":        version.Commit(),
+		"started_at":    processStartedAt.Format(time.RFC3339),
+		"go_version":    runtime.Version(),
+	})
+}
+
 type createTokenRequest struct {
 	Label    string `json:"label"`
 	DeviceID string `json:"device_id"`
@@ -212,9 +235,9 @@ func (s *Server) issueToken(w http.ResponseWriter, r *http.Request) {
 	}
 	// Token plaintext is returned ONCE. Client must store it.
 	api.WriteJSON(w, http.StatusCreated, map[string]interface{}{
-		"token":     plaintext,
-		"id":        tok.ID,
-		"label":     tok.Label,
+		"token":      plaintext,
+		"id":         tok.ID,
+		"label":      tok.Label,
 		"expires_at": derefTime(tok.ExpiresAt),
 		"created_at": tok.CreatedAt,
 	})
@@ -329,6 +352,121 @@ func (s *Server) comicLibraryDetail(w http.ResponseWriter, r *http.Request, id i
 	resp := map[string]interface{}{
 		"series":   toComicSeriesSummary(*ser),
 		"chapters": toComicChapters(chapters),
+	}
+	api.WriteJSON(w, http.StatusOK, resp)
+}
+
+// ---------------------------------------------------------------------------
+// Library page aggregate (atsu /api/manga/page pattern)
+// ---------------------------------------------------------------------------
+
+// libraryPage is the fat aggregate behind a series screen: series header
+// with progress counters, the FULL chapter list, and (for text) the
+// multi-source failover list — one round trip instead of a detail + feed +
+// sources dance. kind defaults to text.
+//
+//	GET /api/v1/library/{id}/page?kind=text|comic
+func (s *Server) libraryPage(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(chi.URLParam(r, "id"))
+	if err != nil {
+		api.WriteError(w, http.StatusBadRequest, "invalid_id", "")
+		return
+	}
+	switch r.URL.Query().Get("kind") {
+	case "", "text":
+		s.textLibraryPage(w, id)
+	case "comic":
+		s.comicLibraryPage(w, id)
+	default:
+		api.WriteError(w, http.StatusBadRequest, "invalid_kind", "kind must be text or comic")
+	}
+}
+
+func (s *Server) textLibraryPage(w http.ResponseWriter, id int64) {
+	page, err := s.store.GetTextSeriesPage(id)
+	if err != nil {
+		api.WriteError(w, http.StatusInternalServerError, "db_error", err.Error())
+		return
+	}
+	if page == nil {
+		api.WriteError(w, http.StatusNotFound, "not_found", "")
+		return
+	}
+
+	// Single pass over the reader-ordered rows: counters + continue point.
+	// last_read = the furthest-progress chapter (latest published that's
+	// read); next_chapter_id = the first unread chapter after it.
+	seriesDTO := textSeriesPageSeries{seriesSummary: toSeriesSummary(page.Series)}
+	lastReadIdx := -1
+	readCount := 0
+	for i, c := range page.Chapters {
+		if c.IsRead {
+			readCount++
+			lastReadIdx = i
+		}
+	}
+	seriesDTO.ChapterCount = len(page.Chapters)
+	seriesDTO.UnreadCount = len(page.Chapters) - readCount
+	if lastReadIdx >= 0 {
+		seriesDTO.LastReadChapterID = page.Chapters[lastReadIdx].ID
+	}
+	nextIdx := -1
+	for i := lastReadIdx + 1; i < len(page.Chapters); i++ {
+		if !page.Chapters[i].IsRead {
+			nextIdx = i
+			break
+		}
+	}
+
+	chapters := make([]textChapterRow, 0, len(page.Chapters))
+	for _, c := range page.Chapters {
+		chapters = append(chapters, textChapterRow{
+			ID:             c.ID,
+			Title:          c.Title,
+			PublishedAt:    c.PublishedAt,
+			IsRead:         c.IsRead,
+			HasContent:     c.HasContent,
+			WordCount:      c.WordCount,
+			Premium:        c.Premium,
+			URL:            c.URL,
+			WordCountLabel: wordCountLabel(c.WordCount),
+			PublishedLabel: publishedLabel(c.PublishedAt),
+		})
+	}
+	sources := page.Sources
+	if sources == nil {
+		sources = []models.SeriesSource{}
+	}
+	resp := map[string]interface{}{
+		"kind":     "text",
+		"series":   seriesDTO,
+		"chapters": chapters,
+		"sources":  sources,
+	}
+	if nextIdx >= 0 {
+		resp["next_chapter_id"] = page.Chapters[nextIdx].ID
+	}
+	api.WriteJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) comicLibraryPage(w http.ResponseWriter, id int64) {
+	page, err := s.store.GetComicSeriesPage(id)
+	if err != nil {
+		api.WriteError(w, http.StatusInternalServerError, "db_error", err.Error())
+		return
+	}
+	if page == nil {
+		api.WriteError(w, http.StatusNotFound, "not_found", "")
+		return
+	}
+	resp := map[string]interface{}{
+		"kind": "comic",
+		"series": comicSeriesPageSeries{
+			comicSeriesSummary: toComicSeriesSummary(page.Series),
+			ChapterCount:       page.TotalChapter,
+			UnreadCount:        page.TotalChapter - page.ReadChapter,
+		},
+		"chapters": toComicChapters(page.Chapters),
 	}
 	api.WriteJSON(w, http.StatusOK, resp)
 }
@@ -471,35 +609,145 @@ func (s *Server) promoteSeriesSource(w http.ResponseWriter, r *http.Request) {
 	api.WriteJSON(w, http.StatusOK, map[string]interface{}{"ok": true})
 }
 
+// Feed pagination/sort knobs for GET /chapters.
+const (
+	feedLimitDefault = 50
+	feedLimitMax     = 100
+)
+
+// feedLimitParam parses the limit query param: numeric values clamp to
+// 1..100; anything missing or malformed falls back to the default of 50.
+func feedLimitParam(s string) int {
+	if n, err := parseIntParam(s); err == nil {
+		if n < 1 {
+			n = 1
+		}
+		if n > feedLimitMax {
+			n = feedLimitMax
+		}
+		return n
+	}
+	return feedLimitDefault
+}
+
+// feedSortKey maps the public sort vocabulary onto the internal time-view
+// keys. "newest"/"oldest" are the canonical API terms; the web UI's internal
+// values ("published"/"received") are accepted too so both clients can share
+// the endpoint. Empty keeps the historical v1 default (arrival order).
+func feedSortKey(s string) string {
+	switch s {
+	case "newest", "published":
+		return "published"
+	case "oldest":
+		return "oldest"
+	default: // "received" and anything else: legacy default
+		return "received"
+	}
+}
+
+// chapterList is the cross-series chapter feed. Two pagination modes:
+//   - cursor (preferred): opaque "<unix>__<id>" keyset token, no OFFSET;
+//   - page (legacy, 1-indexed): offset-based, kept for existing clients.
+//
+// cursor takes precedence when present. Both modes return the same envelope:
+// {"chapters": [...], "next_cursor": "...", "has_more": bool} with
+// next_cursor omitted when there are no further rows. sortBy "received"
+// keys the cursor on created_at; other sorts on published_at.
 func (s *Server) chapterList(w http.ResponseWriter, r *http.Request) {
-	// Reuse the existing time-view query: most recent chapters across active series.
-	pageSize := 50
-	page := 0
-	if p := r.URL.Query().Get("page"); p != "" {
-		if n, err := parseIntParam(p); err == nil && n > 0 {
-			page = n - 1
+	q := r.URL.Query()
+	unreadOnly := q.Get("unread") == "true"
+	limit := feedLimitParam(q.Get("limit"))
+	sortKey := feedSortKey(q.Get("sort"))
+
+	var rows []handlers.ChapterFeedRow
+	hasMore := false
+	if cur := q.Get("cursor"); cur != "" {
+		after, afterID, ok := decodeCursor(cur)
+		if !ok {
+			api.WriteError(w, http.StatusBadRequest, "invalid_cursor", "")
+			return
+		}
+		fetched, err := s.store.GetTimeViewCursor(after, afterID, limit+1, sortKey, unreadOnly)
+		if err != nil {
+			api.WriteError(w, http.StatusInternalServerError, "db_error", err.Error())
+			return
+		}
+		rows = fetched
+	} else {
+		// Legacy offset path. page is 1-indexed; GetTimeView computes
+		// OFFSET = page * pageSize, so fetch exactly `limit` rows and probe
+		// the next page with a 1-row lookup for a precise has_more.
+		page := 0
+		if p := q.Get("page"); p != "" {
+			if n, err := parseIntParam(p); err == nil && n > 0 {
+				page = n - 1
+			}
+		}
+		fetched, err := s.store.GetTimeView(page, limit, sortKey, unreadOnly)
+		if err != nil {
+			api.WriteError(w, http.StatusInternalServerError, "db_error", err.Error())
+			return
+		}
+		if len(fetched) == limit {
+			if probe, err := s.store.GetTimeView(page+1, 1, sortKey, unreadOnly); err == nil && len(probe) > 0 {
+				hasMore = true
+			}
+		}
+		if len(fetched) > 0 {
+			// The offset projection doesn't carry word_count; resolve it in
+			// one batched IN query so labels are complete on this path too.
+			ids := make([]int64, len(fetched))
+			for i := range fetched {
+				ids[i] = fetched[i].ID
+			}
+			wordCounts, err := s.store.GetChapterWordCounts(ids)
+			if err != nil {
+				api.WriteError(w, http.StatusInternalServerError, "db_error", err.Error())
+				return
+			}
+			for i := range fetched {
+				rows = append(rows, handlers.ChapterFeedRow{
+					ChapterWithSeries: fetched[i],
+					WordCount:         wordCounts[fetched[i].ID],
+				})
+			}
 		}
 	}
-	unreadOnly := r.URL.Query().Get("unread") == "true"
-	chapters, err := s.store.GetTimeView(page, pageSize, "received", unreadOnly)
-	if err != nil {
-		api.WriteError(w, http.StatusInternalServerError, "db_error", err.Error())
-		return
+
+	if !hasMore {
+		hasMore = len(rows) > limit
 	}
-	out := make([]chapterFeedItem, 0, len(chapters))
-	for _, c := range chapters {
+	if hasMore {
+		rows = rows[:limit]
+	}
+	out := make([]chapterFeedItem, 0, len(rows))
+	for _, c := range rows {
 		out = append(out, chapterFeedItem{
-			ID:          c.ID,
-			SeriesID:    c.SeriesID,
-			Title:       c.Title,
-			URL:         c.URL,
-			PublishedAt: c.PublishedAt,
-			IsRead:      c.IsRead,
-			SeriesTitle: c.SeriesTitle,
-			Provider:    c.ProviderName,
+			ID:             c.ID,
+			SeriesID:       c.SeriesID,
+			Title:          c.Title,
+			URL:            c.URL,
+			PublishedAt:    c.PublishedAt,
+			IsRead:         c.IsRead,
+			SeriesTitle:    c.SeriesTitle,
+			Provider:       c.ProviderName,
+			WordCountLabel: wordCountLabel(c.WordCount),
+			PublishedLabel: publishedLabel(c.PublishedAt),
 		})
 	}
-	api.WriteJSON(w, http.StatusOK, map[string]interface{}{"chapters": out})
+	resp := map[string]interface{}{
+		"chapters": out,
+		"has_more": hasMore,
+	}
+	if hasMore && len(rows) > 0 {
+		last := rows[len(rows)-1]
+		cursorTime := last.PublishedAt
+		if sortKey == "received" {
+			cursorTime = last.CreatedAt
+		}
+		resp["next_cursor"] = encodeCursor(cursorTime, last.ID)
+	}
+	api.WriteJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) chapterGet(w http.ResponseWriter, r *http.Request) {
@@ -659,12 +907,14 @@ func (s *Server) cacheChapterContent(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) unreadCount(w http.ResponseWriter, r *http.Request) {
-	stats, err := s.store.GetDashboardStats()
+	// Single COUNT over the partial unread index — no need to drag the
+	// series-table counts of GetDashboardStats along.
+	unread, err := s.store.GetUnreadChapterCount()
 	if err != nil {
 		api.WriteError(w, http.StatusInternalServerError, "db_error", err.Error())
 		return
 	}
-	api.WriteJSON(w, http.StatusOK, map[string]interface{}{"unread": stats.UnreadChapter})
+	api.WriteJSON(w, http.StatusOK, map[string]interface{}{"unread": unread})
 }
 
 // ---------------------------------------------------------------------------
@@ -881,10 +1131,10 @@ func (s *Server) downloadTextChapter(w http.ResponseWriter, r *http.Request) {
 	}
 	if meta.Premium {
 		api.WriteJSON(w, http.StatusPaymentRequired, map[string]interface{}{
-			"premium":   true,
-			"cached":    false,
+			"premium":    true,
+			"cached":     false,
 			"chapter_id": id,
-			"title":     meta.Title,
+			"title":      meta.Title,
 		})
 		return
 	}
@@ -1114,11 +1364,11 @@ func (s *Server) providersList(w http.ResponseWriter, r *http.Request) {
 			authModes = append(authModes, string(a))
 		}
 		out = append(out, providerInfo{
-			Name:              m.Name,
-			DisplayName:       m.DisplayName,
-			Kind:              string(m.Kind),
-			Homepage:          m.Homepage,
-			AuthModes:         authModes,
+			Name:                m.Name,
+			DisplayName:         m.DisplayName,
+			Kind:                string(m.Kind),
+			Homepage:            m.Homepage,
+			AuthModes:           authModes,
 			PollIntervalDefault: m.PollIntervalDefault,
 		})
 	}

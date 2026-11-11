@@ -39,7 +39,7 @@ func (s *Store) GetReaderChapters(seriesID int64) ([]models.Chapter, error) {
 		var prem bool
 		if err := rows.Scan(&ch.ID, &ch.SeriesID, &ch.Title, &ch.URL, &ch.PublishedAt, &ch.IsRead, &hasContent, &wc, &prem); err != nil {
 			// Re-seek this row isn't possible; if scan fails it's likely
-		// because the SELECT had fewer columns (fallback query). Re-query.
+			// because the SELECT had fewer columns (fallback query). Re-query.
 			break
 		}
 		if hasContent {
@@ -184,16 +184,25 @@ func (s *Store) SaveReadingProgress(seriesID, chapterID int64, scrollPos float64
 	return err
 }
 
+// GetAdjacentChapterIDs resolves the neighboring chapter ids (same series,
+// published just before/after the given chapter) in a single round trip —
+// previously three queries per reader page load. Missing neighbors scan as 0.
 func (s *Store) GetAdjacentChapterIDs(chapterID int64) (prev, next int64, err error) {
-	var seriesID int64
-	var publishedAt time.Time
-	err = s.db.QueryRow(`SELECT series_id, published_at FROM chapters WHERE id = ?`, chapterID).Scan(&seriesID, &publishedAt)
+	var prevID, nextID sql.NullInt64
+	err = s.db.QueryRow(`
+		SELECT
+			(SELECT p.id FROM chapters p
+			 WHERE p.series_id = c.series_id AND p.published_at < c.published_at
+			 ORDER BY p.published_at DESC, p.id DESC LIMIT 1) AS prev_id,
+			(SELECT n.id FROM chapters n
+			 WHERE n.series_id = c.series_id AND n.published_at > c.published_at
+			 ORDER BY n.published_at ASC, n.id ASC LIMIT 1) AS next_id
+		FROM chapters c WHERE c.id = ?
+	`, chapterID).Scan(&prevID, &nextID)
 	if err != nil {
 		return 0, 0, err
 	}
-	s.db.QueryRow(`SELECT id FROM chapters WHERE series_id = ? AND published_at < ? ORDER BY published_at DESC LIMIT 1`, seriesID, publishedAt).Scan(&prev)
-	s.db.QueryRow(`SELECT id FROM chapters WHERE series_id = ? AND published_at > ? ORDER BY published_at ASC LIMIT 1`, seriesID, publishedAt).Scan(&next)
-	return prev, next, nil
+	return prevID.Int64, nextID.Int64, nil
 }
 
 func (s *Store) GetReaderSettings() (string, error) {
