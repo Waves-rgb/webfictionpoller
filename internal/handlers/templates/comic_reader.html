@@ -6,12 +6,20 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Comic Reader - WebFiction Poller</title>
     <script>var _csrf="{{.CSRFToken}}"</script>
-    <link rel="stylesheet" href="/static/app.css">
+    <link rel="manifest" href="/manifest.webmanifest">
+    <link rel="stylesheet" href="/static/app.css{{assetVer}}">
     <style>
         .bars-visible { transform: translateY(0) !important; }
         .bar-top { transform: translateY(-100%); transition: transform 0.25s ease; }
         .bar-bottom { transform: translateY(100%); transition: transform 0.25s ease; }
+        .page-shimmer {
+            background: linear-gradient(100deg, #141414 40%, #232323 50%, #141414 60%);
+            background-size: 200% 100%;
+            animation: page-shimmer 1.4s linear infinite;
+        }
+        @keyframes page-shimmer { to { background-position: -200% 0; } }
     </style>
+    {{template "boot_js" .}}
 </head>
 <body class="bg-[#0a0a0a] text-white min-h-screen font-sans overflow-x-hidden">
     <div class="fixed inset-0 flex items-center justify-center bg-[#0a0a0a] z-[200]" id="loading">
@@ -24,6 +32,12 @@
             Back
         </a>
         <span class="flex-1 text-sm font-semibold text-white truncate" id="chapter-title">Loading...</span>
+        <select id="preload-select" title="Preload next chapter"
+                class="bg-surface/90 border border-white/10 text-xs text-muted rounded px-1.5 py-1 flex-shrink-0">
+            <option value="none">No preload</option>
+            <option value="partial">Preload 3</option>
+            <option value="full">Preload all</option>
+        </select>
         <span class="text-xs font-medium text-muted/60 tabular-nums" id="page-info">0/0</span>
     </div>
 
@@ -40,14 +54,49 @@
     <script>
     (function() {
         var chapterId = '{{.ChapterID}}';
+        var PRELOAD_KEY = 'wfp.reader.preload';
         var pages = [];
         var chapter = null;
         var prevChapter = 0;
         var nextChapter = 0;
         var seriesId = 0;
-        var loadedImages = 0;
         var lastScrollY = 0;
         var barTimeout = null;
+
+        // Per-render state.
+        var imgs = [];
+        var settledCount = 0;
+        var overlayHidden = false;
+        var warmObserver = null;
+        var preloadTimer = null;
+        var nextWarmedFor = 0;
+
+        // Progress throttle state.
+        var rafPending = false;
+        var progressTimer = null;
+        var lastSentAt = 0;
+        var currentPage = 0;
+
+        // Manifest promise cache (chapterId -> Promise): in-flight or resolved
+        // chapter page listings are reused on navigation (atsu earlyChapter).
+        var manifests = {};
+
+        function getPreloadMode() {
+            try {
+                var v = localStorage.getItem(PRELOAD_KEY);
+                if (v === 'none' || v === 'partial' || v === 'full') return v;
+            } catch (e) {}
+            return 'partial';
+        }
+
+        function fetchManifest(id) {
+            if (!manifests[id]) {
+                manifests[id] = fetch('/api/comics/chapter/' + id + '/pages')
+                    .then(function(r) { return r.json(); });
+                manifests[id].catch(function() { delete manifests[id]; });
+            }
+            return manifests[id];
+        }
 
         function showBars() {
             document.getElementById('top-bar').classList.add('bars-visible');
@@ -61,133 +110,259 @@
             document.getElementById('bottom-bar').classList.remove('bars-visible');
         }
 
-        function updateProgress() {
-            if (pages.length === 0) return;
-            var container = document.getElementById('pages');
-            var imgs = container.querySelectorAll('img');
-            if (imgs.length === 0) return;
+        function showOverlay() {
+            overlayHidden = false;
+            document.getElementById('loading').style.display = 'flex';
+        }
 
-            var scrollTop = window.scrollY;
+        function hideOverlay() {
+            overlayHidden = true;
+            document.getElementById('loading').style.display = 'none';
+        }
+
+        // ---- progress: rAF-throttled UI, 2s rate-limited POST with trailing
+        // send, flushed with keepalive when the tab goes away. ----
+        function computeCurrent() {
+            if (imgs.length === 0) return 0;
             var viewH = window.innerHeight;
             var current = 0;
-
             for (var i = 0; i < imgs.length; i++) {
                 var rect = imgs[i].getBoundingClientRect();
-                if (rect.top < viewH * 0.5) {
-                    current = i;
-                }
+                if (rect.top < viewH * 0.5) current = i;
             }
+            return current;
+        }
 
-            loadedImages = Math.max(loadedImages, current + 1);
-            var info = (current + 1) + '/' + pages.length;
+        function updateProgressUI() {
+            rafPending = false;
+            if (pages.length === 0) return;
+            currentPage = computeCurrent();
+            var info = (currentPage + 1) + '/' + pages.length;
             document.getElementById('page-info').textContent = info;
             document.getElementById('bottom-info').textContent = info;
-            var pct = ((current + 1) / pages.length * 100);
-            document.getElementById('progress-fill').style.width = pct + '%';
+            document.getElementById('progress-fill').style.width = ((currentPage + 1) / pages.length * 100) + '%';
+            scheduleProgressSend(false);
+        }
 
-            if (seriesId > 0) {
-                fetch('/api/comics/progress', {
-                    method: 'POST',
-                    headers: {'Content-Type': 'application/json', 'X-CSRF-Token': _csrf},
-                    body: JSON.stringify({series_id: seriesId, chapter_id: parseInt(chapterId), page_index: current})
-                });
+        function sendProgress(keepalive) {
+            lastSentAt = Date.now();
+            if (seriesId <= 0) return;
+            fetch('/api/comics/progress', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json', 'X-CSRF-Token': _csrf},
+                body: JSON.stringify({series_id: seriesId, chapter_id: parseInt(chapterId, 10), page_index: currentPage}),
+                keepalive: !!keepalive
+            }).catch(function() {});
+        }
+
+        function scheduleProgressSend(flush) {
+            if (flush) {
+                clearTimeout(progressTimer);
+                progressTimer = null;
+                if (seriesId > 0) sendProgress(true);
+                return;
+            }
+            var elapsed = Date.now() - lastSentAt;
+            if (elapsed >= 2000) {
+                clearTimeout(progressTimer);
+                progressTimer = null;
+                sendProgress(false);
+            } else if (!progressTimer) {
+                progressTimer = setTimeout(function() {
+                    progressTimer = null;
+                    sendProgress(false);
+                }, 2000 - elapsed);
             }
         }
 
+        // ---- chapter loading ----
         function loadChapter() {
-            document.getElementById('loading').style.display = 'flex';
-            fetch('/api/comics/chapter/' + chapterId + '/pages')
-                .then(function(r) { return r.json() })
-                .then(function(d) {
-                    chapter = d.chapter;
-                    pages = d.pages || [];
-                    prevChapter = d.prev_chapter || 0;
-                    nextChapter = d.next_chapter || 0;
-                    seriesId = chapter ? chapter.series_id : 0;
+            showOverlay();
+            fetchManifest(chapterId).then(function(d) {
+                chapter = d.chapter;
+                pages = d.pages || [];
+                prevChapter = d.prev_chapter || 0;
+                nextChapter = d.next_chapter || 0;
+                seriesId = chapter ? chapter.series_id : 0;
 
-                    document.getElementById('chapter-title').textContent = chapter ? chapter.title : '';
+                document.getElementById('chapter-title').textContent = chapter ? chapter.title : '';
 
-                    if (chapter) {
-                        fetch('/api/comics/chapter/' + chapterId + '/read', {
-                            method: 'POST',
-                            headers: {'X-CSRF-Token': _csrf}
-                        });
+                if (chapter) {
+                    fetch('/api/comics/chapter/' + chapterId + '/read', {
+                        method: 'POST',
+                        headers: {'X-CSRF-Token': _csrf}
+                    }).catch(function() {});
+                }
+
+                renderPages();
+            }).catch(function() {
+                document.getElementById('chapter-title').textContent = 'Error loading chapter';
+                hideOverlay();
+            });
+        }
+
+        function onImageSettled() {
+            settledCount++;
+            if (!overlayHidden) hideOverlay();
+            if (settledCount === pages.length) schedulePreload(true);
+        }
+
+        // Adjacent decode warming: when page k becomes visible, ask the
+        // browser to decode k-1..k+2 (loaded-but-not-decoded only — calling
+        // decode on an unloaded lazy image would force its fetch) so the next
+        // scroll step paints instantly.
+        function onWarmVisible(entries) {
+            entries.forEach(function(en) {
+                if (!en.isIntersecting) return;
+                var k = parseInt(en.target.dataset.index, 10);
+                if (isNaN(k)) return;
+                for (var j = k - 1; j <= k + 2; j++) {
+                    var im = imgs[j];
+                    if (im && im.complete && im.naturalWidth > 0 && im.decode) {
+                        im.decode().catch(function() {});
                     }
-
-                    renderPages();
-                })
-                .catch(function(e) {
-                    document.getElementById('chapter-title').textContent = 'Error loading chapter';
-                    document.getElementById('loading').style.display = 'none';
-                });
+                }
+            });
         }
 
         function renderPages() {
             var container = document.getElementById('pages');
             container.innerHTML = '';
+            imgs = [];
+            settledCount = 0;
+            overlayHidden = false;
+            if (warmObserver) warmObserver.disconnect();
+            clearTimeout(preloadTimer);
+            nextWarmedFor = 0;
 
             if (pages.length === 0) {
                 container.innerHTML = '<p style="text-align:center;padding:4rem;color:#737373">No pages found</p>';
-                document.getElementById('loading').style.display = 'none';
+                hideOverlay();
                 return;
             }
 
-            var loaded = 0;
+            warmObserver = ('IntersectionObserver' in window) ? new IntersectionObserver(onWarmVisible, {rootMargin: '100% 0px'}) : null;
+
             pages.forEach(function(pg, i) {
+                var wrap = document.createElement('div');
+                wrap.className = 'relative w-full overflow-hidden';
+                wrap.dataset.index = i;
+                if (pg.width > 0 && pg.height > 0) {
+                    // Zero-CLS: reserve the exact box before bytes arrive.
+                    wrap.style.aspectRatio = pg.width + ' / ' + pg.height;
+                } else {
+                    wrap.style.minHeight = '60vh';
+                }
+
+                var shimmer = document.createElement('div');
+                shimmer.className = 'page-shimmer absolute inset-0';
+
                 var img = document.createElement('img');
                 img.loading = (i < 3) ? 'eager' : 'lazy';
+                img.decoding = 'async';
+                if (i === 0) {
+                    img.setAttribute('fetchpriority', 'high');
+                }
                 img.dataset.index = i;
                 img.alt = 'Page ' + (i + 1);
-                img.className = 'w-full block mx-auto transition-opacity duration-300';
+                img.className = 'relative w-full block mx-auto transition-opacity duration-300';
                 img.style.opacity = '0';
                 img.onload = function() {
                     img.style.opacity = '1';
-                    loaded++;
-                    if (loaded === pages.length) {
-                        document.getElementById('loading').style.display = 'none';
-                        updateProgress();
-                    }
+                    shimmer.style.display = 'none';
+                    onImageSettled();
                 };
                 img.onerror = function() {
                     img.style.opacity = '0.3';
                     img.alt = 'Failed to load page ' + (i + 1);
-                    loaded++;
-                    if (loaded === pages.length) {
-                        document.getElementById('loading').style.display = 'none';
-                    }
+                    onImageSettled();
                 };
                 img.src = pg.url;
-                container.appendChild(img);
+
+                wrap.appendChild(shimmer);
+                wrap.appendChild(img);
+                container.appendChild(wrap);
+                imgs.push(img);
+                if (warmObserver) warmObserver.observe(wrap);
             });
 
-            if (pages.length > 0) {
-                var prevBtn = document.createElement('button');
-                prevBtn.className = 'fixed bottom-4 left-4 z-[90] bg-surface/90 backdrop-blur border border-white/5 text-muted px-4 py-2 rounded-lg text-sm font-medium hover:glass-panel hover:text-white transition-colors shadow-lg';
-                prevBtn.innerHTML = '&larr; Prev Chapter';
-                prevBtn.style.display = prevChapter ? '' : 'none';
-                prevBtn.onclick = function() { chapterId = String(prevChapter); loadChapter(); window.scrollTo(0, 0); };
-                container.appendChild(prevBtn);
+            var prevBtn = document.createElement('button');
+            prevBtn.className = 'fixed bottom-4 left-4 z-[90] bg-surface/90 backdrop-blur border border-white/5 text-muted px-4 py-2 rounded-lg text-sm font-medium hover:glass-panel hover:text-white transition-colors shadow-lg';
+            prevBtn.innerHTML = '&larr; Prev Chapter';
+            prevBtn.style.display = prevChapter ? '' : 'none';
+            prevBtn.onclick = function() { goToChapter(prevChapter); };
+            container.appendChild(prevBtn);
 
-                var nextBtn = document.createElement('button');
-                nextBtn.className = 'fixed bottom-4 right-4 z-[90] bg-surface/90 backdrop-blur border border-white/5 text-muted px-4 py-2 rounded-lg text-sm font-medium hover:glass-panel hover:text-white transition-colors shadow-lg';
-                nextBtn.innerHTML = 'Next Chapter &rarr;';
-                nextBtn.style.display = nextChapter ? '' : 'none';
-                nextBtn.onclick = function() { chapterId = String(nextChapter); loadChapter(); window.scrollTo(0, 0); };
-                container.appendChild(nextBtn);
+            var nextBtn = document.createElement('button');
+            nextBtn.className = 'fixed bottom-4 right-4 z-[90] bg-surface/90 backdrop-blur border border-white/5 text-muted px-4 py-2 rounded-lg text-sm font-medium hover:glass-panel hover:text-white transition-colors shadow-lg';
+            nextBtn.innerHTML = 'Next Chapter &rarr;';
+            nextBtn.style.display = nextChapter ? '' : 'none';
+            nextBtn.onclick = function() { goToChapter(nextChapter); };
+            container.appendChild(nextBtn);
 
-                var spacer = document.createElement('div');
-                spacer.style.height = '4rem';
-                container.appendChild(spacer);
+            var spacer = document.createElement('div');
+            spacer.style.height = '4rem';
+            container.appendChild(spacer);
+
+            updateProgressUI();
+            schedulePreload(false);
+        }
+
+        function goToChapter(id) {
+            chapterId = String(id);
+            loadChapter();
+            window.scrollTo(0, 0);
+        }
+
+        // ---- next-chapter preloading ----
+        function schedulePreload(immediate) {
+            if (getPreloadMode() === 'none') return;
+            if (!nextChapter || nextWarmedFor === nextChapter) return;
+            if (immediate) {
+                warmNextChapter();
+            } else {
+                clearTimeout(preloadTimer);
+                preloadTimer = setTimeout(warmNextChapter, 3000);
             }
         }
 
+        function warmNextChapter() {
+            if (getPreloadMode() === 'none' || !nextChapter || nextWarmedFor === nextChapter) return;
+            nextWarmedFor = nextChapter;
+            var mode = getPreloadMode();
+            fetchManifest(nextChapter).then(function(d) {
+                var nextPages = d.pages || [];
+                var n = (mode === 'full') ? nextPages.length : Math.min(3, nextPages.length);
+                for (var i = 0; i < n; i++) {
+                    var im = new Image();
+                    im.decoding = 'async';
+                    im.src = nextPages[i].url;
+                }
+            }).catch(function() {});
+        }
+
+        // ---- preload setting select ----
+        var preloadSelect = document.getElementById('preload-select');
+        preloadSelect.value = getPreloadMode();
+        preloadSelect.addEventListener('change', function() {
+            var v = preloadSelect.value;
+            if (v !== 'none' && v !== 'partial' && v !== 'full') v = 'partial';
+            try { localStorage.setItem(PRELOAD_KEY, v); } catch (e) {}
+            nextWarmedFor = 0;
+            schedulePreload(false);
+        });
+
+        // ---- events ----
         window.addEventListener('scroll', function() {
             var sy = window.scrollY;
             if (Math.abs(sy - lastScrollY) > 50) {
                 showBars();
             }
             lastScrollY = sy;
-            updateProgress();
+            if (!rafPending) {
+                rafPending = true;
+                requestAnimationFrame(updateProgressUI);
+            }
         });
 
         window.addEventListener('click', function(e) {
@@ -201,7 +376,6 @@
             var rect = this.getBoundingClientRect();
             var pct = (e.clientX - rect.left) / rect.width;
             var idx = Math.floor(pct * pages.length);
-            var imgs = document.getElementById('pages').querySelectorAll('img');
             if (imgs[idx]) {
                 imgs[idx].scrollIntoView({behavior: 'smooth', block: 'start'});
             }
@@ -209,17 +383,18 @@
 
         window.addEventListener('keydown', function(e) {
             if (e.key === 'ArrowLeft' && prevChapter) {
-                chapterId = String(prevChapter);
-                loadChapter();
-                window.scrollTo(0, 0);
+                goToChapter(prevChapter);
             } else if (e.key === 'ArrowRight' && nextChapter) {
-                chapterId = String(nextChapter);
-                loadChapter();
-                window.scrollTo(0, 0);
+                goToChapter(nextChapter);
             } else if (e.key === 'Escape') {
                 window.location.href = '/comics';
             }
         });
+
+        document.addEventListener('visibilitychange', function() {
+            if (document.visibilityState === 'hidden') scheduleProgressSend(true);
+        });
+        window.addEventListener('pagehide', function() { scheduleProgressSend(true); });
 
         loadChapter();
     })();

@@ -13,6 +13,7 @@ import (
 
 	"github.com/linuxnoodle/webfictionpoller/internal/models"
 	"github.com/linuxnoodle/webfictionpoller/internal/plugin"
+	"github.com/linuxnoodle/webfictionpoller/internal/version"
 )
 
 var tmpl *template.Template
@@ -60,6 +61,19 @@ func InitTemplates() error {
 		"jsstr": func(s string) string {
 			b, _ := json.Marshal(s)
 			return string(b)
+		},
+		// buildVersion is the server's current build commit. Pages embed it
+		// and poll /api/v1/meta to detect deployments of a newer build,
+		// forcing a reload so users never run stale JS against a new API
+		// (version takeover).
+		"buildVersion": func() string {
+			return version.Commit()
+		},
+		// assetVer versions immutable static assets: /static/* is served
+		// with long-lived caching keyed on the query string, so a new build
+		// changes the URL and busts every cache at once.
+		"assetVer": func() string {
+			return "?v=" + version.Commit()
 		},
 	}).ParseFS(sub, "*.html"))
 	return nil

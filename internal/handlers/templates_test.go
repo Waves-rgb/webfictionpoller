@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"bytes"
+	"encoding/json"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -105,6 +106,12 @@ func TestPagesExecute(t *testing.T) {
 		{"comic_browse", map[string]interface{}{}, true},
 		{"login", map[string]interface{}{}, false},
 		{"setup", map[string]interface{}{}, false},
+		{"reader", map[string]interface{}{
+			"Series":         &models.Series{Title: "X"},
+			"InitChapterID":  "1",
+			"ReaderSettings": `{"font":"serif","preload":"partial"}`,
+		}, false},
+		{"comic_reader", map[string]interface{}{"ChapterID": "1"}, false},
 		// fragments (htmx partials) — render but no nav by design
 		{"time_page_partial", map[string]interface{}{
 			"TimeGroups": []interface{}{}, "TimePage": 1, "HasMoreTime": false,
@@ -122,5 +129,140 @@ func TestPagesExecute(t *testing.T) {
 				t.Errorf("%s.html: nav missing from rendered output", c.name)
 			}
 		})
+	}
+}
+
+// TestHeadAssetsVersioned render-guards the shared head partial: /static/*
+// assets are served with immutable caching keyed on ?v= so every URL must
+// carry the build version, the comic CDN is preconnected, and the boot
+// script ships the version takeover + service worker registration.
+func TestHeadAssetsVersioned(t *testing.T) {
+	if err := InitTemplates(); err != nil {
+		t.Fatalf("InitTemplates: %v", err)
+	}
+	req := httptest.NewRequest("GET", "/", nil)
+	var buf bytes.Buffer
+	if err := tmpl.ExecuteTemplate(&buf, "head_assets", withCSRF(req, nil)); err != nil {
+		t.Fatalf("execute head_assets: %v", err)
+	}
+	out := buf.String()
+	for _, want := range []string{
+		"/static/htmx.min.js?v=",
+		"/static/alpine.min.js?v=",
+		"/static/app.css?v=",
+		`<link rel="preconnect" href="https://uploads.mangadex.org" crossorigin>`,
+		`<link rel="dns-prefetch" href="https://uploads.mangadex.org">`,
+		`<link rel="manifest" href="/manifest.webmanifest">`,
+		"/api/v1/meta",
+		"navigator.serviceWorker.register('/sw.js')",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("head_assets: missing %q", want)
+		}
+	}
+}
+
+// TestReaderChoreographyGuard statically asserts the load-bearing markers of
+// the reader choreography transplant (atsu pattern): shared preload key,
+// aspect-ratio placeholders, decode warming, throttled progress, promise
+// reuse, and retry backoff. Loosely-coupled guard — exact markup may evolve.
+func TestReaderChoreographyGuard(t *testing.T) {
+	comic, err := os.ReadFile(filepath.Join("templates", "comic_reader.html"))
+	if err != nil {
+		t.Fatalf("read comic_reader.html: %v", err)
+	}
+	for _, want := range []string{
+		"wfp.reader.preload",    // shared preload preference key
+		"aspectRatio",           // zero-CLS aspect-ratio placeholder
+		"minHeight = '60vh'",    // fallback for pages without dimensions
+		"fetchpriority",         // first image prioritized
+		"decoding = 'async'",    // async decode on all pages
+		".decode()",             // adjacent decode warming
+		"IntersectionObserver",  // warming + lazy trigger
+		"requestAnimationFrame", // rAF-throttled scroll
+		"keepalive",             // progress flush on tab hide
+		"fetchManifest",         // in-flight manifest promise reuse
+	} {
+		if !bytes.Contains(comic, []byte(want)) {
+			t.Errorf("comic_reader.html: missing choreography marker %q", want)
+		}
+	}
+
+	reader, err := os.ReadFile(filepath.Join("templates", "reader.html"))
+	if err != nil {
+		t.Fatalf("read reader.html: %v", err)
+	}
+	for _, want := range []string{
+		"wfp.reader.preload", // shared preload preference key
+		"chapterPromises",    // atsu in-flight promise reuse
+		"Math.pow(2",         // exponential backoff 2s/4s/8s
+		"__wfpReaderRetry",   // manual retry hook after backoff exhausts
+		"reader-content",     // injected-content img hydration anchor
+		"img.decoding",       // lazy + async decode for chapter images
+	} {
+		if !bytes.Contains(reader, []byte(want)) {
+			t.Errorf("reader.html: missing choreography marker %q", want)
+		}
+	}
+}
+
+// TestStaticPWAGuards asserts the service worker keeps the server-side
+// interpolation contract (build placeholder exactly once) and the PWA
+// manifest is valid JSON with the fields installability requires.
+func TestStaticPWAGuards(t *testing.T) {
+	sw, err := os.ReadFile(filepath.Join("..", "static", "sw.js"))
+	if err != nil {
+		t.Fatalf("read ../static/sw.js: %v", err)
+	}
+	if n := bytes.Count(sw, []byte("__BUILD_VERSION__")); n != 1 {
+		t.Errorf("sw.js: __BUILD_VERSION__ must appear exactly once, got %d", n)
+	}
+	for _, want := range []string{
+		"'wfp-shell-' + VERSION",
+		"self.skipWaiting()",
+		"self.clients.claim()",
+		"/api/",
+		"/opds/",
+		"'/sw-offline'",
+		"/comics/page/",
+		"SKIP_WAITING",
+	} {
+		if !bytes.Contains(sw, []byte(want)) {
+			t.Errorf("sw.js: missing %q", want)
+		}
+	}
+
+	mb, err := os.ReadFile(filepath.Join("..", "static", "manifest.webmanifest"))
+	if err != nil {
+		t.Fatalf("read ../static/manifest.webmanifest: %v", err)
+	}
+	var m struct {
+		Name       string `json:"name"`
+		ShortName  string `json:"short_name"`
+		StartURL   string `json:"start_url"`
+		Display    string `json:"display"`
+		Background string `json:"background_color"`
+		Theme      string `json:"theme_color"`
+		Icons      []struct {
+			Src     string `json:"src"`
+			Sizes   string `json:"sizes"`
+			Type    string `json:"type"`
+			Purpose string `json:"purpose"`
+		} `json:"icons"`
+	}
+	if err := json.Unmarshal(mb, &m); err != nil {
+		t.Fatalf("manifest.webmanifest: invalid JSON: %v", err)
+	}
+	if m.Name != "Webfiction Poller" || m.ShortName != "WFP" {
+		t.Errorf("manifest: name/short_name = %q/%q, want Webfiction Poller/WFP", m.Name, m.ShortName)
+	}
+	if m.StartURL != "/" || m.Display != "standalone" {
+		t.Errorf("manifest: start_url/display = %q/%q, want //standalone", m.StartURL, m.Display)
+	}
+	if m.Background != "#2C2C2C" || m.Theme != "#F7374F" {
+		t.Errorf("manifest: colors = %q/%q, want #2C2C2C/#F7374F", m.Background, m.Theme)
+	}
+	if len(m.Icons) == 0 || m.Icons[0].Type != "image/svg+xml" {
+		t.Errorf("manifest: expected at least one svg icon, got %+v", m.Icons)
 	}
 }

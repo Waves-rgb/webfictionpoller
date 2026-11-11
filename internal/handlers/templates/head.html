@@ -1,6 +1,35 @@
 {{define "head_assets"}}
-    <script src="/static/htmx.min.js"></script>
+    <link rel="preconnect" href="https://uploads.mangadex.org" crossorigin>
+    <link rel="dns-prefetch" href="https://uploads.mangadex.org">
+    <link rel="manifest" href="/manifest.webmanifest">
+    <script src="/static/htmx.min.js{{assetVer}}"></script>
     <script>var _csrf="{{.CSRFToken}}";document.addEventListener('htmx:configRequest',function(e){e.detail.headers['X-CSRF-Token']=_csrf})</script>
-    <script src="/static/alpine.min.js" defer></script>
-    <link rel="stylesheet" href="/static/app.css">
+    <script src="/static/alpine.min.js{{assetVer}}" defer></script>
+    <link rel="stylesheet" href="/static/app.css{{assetVer}}">
+    {{template "boot_js" .}}
+{{end}}
+
+{{define "boot_js"}}
+    <script>
+    // Version takeover: poll build metadata every 60s. A build_version mismatch
+    // means a new binary was deployed — reload once so the browser never runs
+    // stale JS against a new API. Fetch errors (offline, 401 on login page) are
+    // ignored until the next tick.
+    (function() {
+        var BUILD = {{buildVersion}};
+        setInterval(function() {
+            fetch('/api/v1/meta', {cache: 'no-store'}).then(function(r) {
+                if (!r.ok) return null;
+                return r.json();
+            }).then(function(m) {
+                if (m && m.build_version && m.build_version !== BUILD) location.reload();
+            }).catch(function() {});
+        }, 60000);
+    })();
+    // Service worker: register after load so it never competes with first paint.
+    // HTTPS only, plus localhost dev origins.
+    if ('serviceWorker' in navigator && (location.protocol === 'https:' || ['localhost','127.0.0.1'].includes(location.hostname))) {
+        addEventListener('load', function() { navigator.serviceWorker.register('/sw.js').catch(function() {}); });
+    }
+    </script>
 {{end}}
