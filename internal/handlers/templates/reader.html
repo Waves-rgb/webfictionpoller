@@ -13,9 +13,18 @@
     function mkHTML(cls, text) {
         return LT + 'p class=' + String.fromCharCode(39) + cls + String.fromCharCode(39) + GT + text + LT + '/p' + GT;
     }
+    function mkBtn(text, onclick, cls) {
+        return LT + 'button type=' + String.fromCharCode(39) + 'button' + String.fromCharCode(39) +
+               ' onclick=' + String.fromCharCode(39) + onclick + String.fromCharCode(39) +
+               ' class=' + String.fromCharCode(39) + cls + String.fromCharCode(39) + GT +
+               text + LT + '/button' + GT;
+    }
+    // Shared reader preload preference (comic reader reads the same key).
+    var READER_PRELOAD_KEY = 'wfp.reader.preload';
     </script>
-    <script src="/static/alpine.min.js" defer></script>
-    <link rel="stylesheet" href="/static/app.css">
+    <script src="/static/alpine.min.js{{assetVer}}" defer></script>
+    <link rel="manifest" href="/manifest.webmanifest">
+    <link rel="stylesheet" href="/static/app.css{{assetVer}}">
     <style>
         :root {
             --reader-font: Georgia, serif;
@@ -105,6 +114,7 @@
         .comment-body blockquote { border-left: 2px solid var(--reader-border); padding-left: 0.75rem; color: var(--reader-muted); margin: 0.5rem 0; }
         .comment-body a { color: var(--reader-link); }
     </style>
+    {{template "boot_js" .}}
 </head>
 <body class="min-h-screen"
       x-data="{
@@ -128,7 +138,8 @@
               font: 'serif',
               size: 18,
               theme: 'dark',
-              width: 42
+              width: 42,
+              preload: 'partial'
           },
           saveTimer: null,
           fonts: [
@@ -142,10 +153,27 @@
               {id:'warm', name:'Warm'},
               {id:'sepia', name:'Sepia'}
           ],
+          // Chapter prefetch: chapterId -> in-flight/resolved promise. Atsu
+          // pattern — navigating to a warm chapter reuses the promise.
+          chapterPromises: new Map(),
+          prefetchTimer: null,
+          prefetchedFor: 0,
+          retryCount: 0,
           init() {
               var self = this;
+              var server = null;
+              try { server = JSON.parse({{jsstr .ReaderSettings}}); } catch(e) {}
+              if (server && typeof server === 'object') { Object.assign(self.settings, server); }
               var saved = localStorage.getItem('readerSettings');
               if (saved) { try { var s = JSON.parse(saved); Object.assign(self.settings, s); } catch(e){} }
+              // Preload preference: shared localStorage key wins, server copy
+              // seeds it when the key is unset (shared with the comic reader).
+              var pv = null;
+              try { pv = localStorage.getItem(READER_PRELOAD_KEY); } catch(e) {}
+              if (pv !== 'none' && pv !== 'partial' && pv !== 'full') {
+                  pv = (server && (server.preload === 'none' || server.preload === 'partial' || server.preload === 'full')) ? server.preload : 'partial';
+              }
+              self.settings.preload = pv;
               self.applySettings();
               var initId = parseInt('{{.InitChapterID}}') || 0;
               fetch('/api/reader/{{.Series.ID}}/chapters').then(function(r){return r.json()}).then(function(d){
@@ -168,13 +196,18 @@
               document.getElementById('reader-scroll').addEventListener('scroll', function() {
                   clearTimeout(self.saveTimer);
                   self.saveTimer = setTimeout(function() { self.saveProgress() }, 2000);
-                  var st = document.getElementById('reader-scroll').scrollTop;
+                  var scrEl = document.getElementById('reader-scroll');
+                  var st = scrEl.scrollTop;
                   if (st > self.lastScrollTop && st > 60) {
                       self.headerVisible = false;
                   } else {
                       self.headerVisible = true;
                   }
                   self.lastScrollTop = st;
+                  // Near the end (~80% scrolled): warm the next chapter.
+                  if (scrEl.scrollHeight - st - scrEl.clientHeight < scrEl.clientHeight * 0.2) {
+                      self.maybePrefetchNext();
+                  }
               });
               document.addEventListener('keydown', function(e) {
                   if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
@@ -202,6 +235,9 @@
           },
           updateSetting(key, val) {
               this.settings[key] = val;
+              if (key === 'preload') {
+                  try { localStorage.setItem(READER_PRELOAD_KEY, val); } catch(e) {}
+              }
               this.applySettings();
               this.persistSettings();
           },
@@ -213,6 +249,32 @@
                   body: JSON.stringify(this.settings)
               });
           },
+          // Speculatively fetch the next chapter's HTML into chapterPromises.
+          // Triggered 3s after a chapter settles or when scrolled past ~80%.
+          maybePrefetchNext() {
+              var self = this;
+              if (!self.nextId) return;
+              if (self.prefetchedFor === self.currentId) return;
+              // Leave unmarked while preload is off so enabling it mid-chapter
+              // still warms the successor.
+              if (self.settings.preload === 'none') return;
+              self.prefetchedFor = self.currentId;
+              if (self.chapterPromises.has(self.nextId)) return;
+              var p = fetch('/api/reader/chapter/' + self.nextId).then(function(r){return r.json()});
+              self.chapterPromises.set(self.nextId, p);
+              p.catch(function(){}); // warming only; real errors surface on navigation
+              self.trimChapterPromises();
+          },
+          schedulePrefetch() {
+              var self = this;
+              clearTimeout(self.prefetchTimer);
+              self.prefetchTimer = setTimeout(function() { self.maybePrefetchNext(); }, 3000);
+          },
+          trimChapterPromises() {
+              while (this.chapterPromises.size > 2) {
+                  this.chapterPromises.delete(this.chapterPromises.keys().next().value);
+              }
+          },
           loadChapter(id, scrollTo) {
               var self = this;
               if (self.currentId === id) return;
@@ -221,6 +283,8 @@
               self.content = '';
               self.comments = [];
               self.commentsOpen = false;
+              self.retryCount = 0;
+              self.prefetchedFor = 0;
               var el = document.getElementById('reader-scroll');
               if (el) el.scrollTop = 0;
               fetch('/api/chapters/' + id + '/read', {method:'POST', headers:{'X-CSRF-Token': _csrf}}).catch(function(){});
@@ -231,35 +295,77 @@
                       break;
                   }
               }
-              fetch('/api/reader/chapter/' + id).then(function(r){return r.json()}).then(function(d){
-                  if (d.fetching) {
-                      self.content = mkHTML('reader-nocontent', 'Fetching from source site. This page will auto-reload in 10 seconds...');
-                      self.prevId = d.prev_id || null;
-                      self.nextId = d.next_id || null;
-                      self.loading = false;
-                      setTimeout(function() { self.loadChapter(id, scrollTo); }, 10000);
-                      return;
-                  }
-                  if (d.error) {
-                      self.content = mkHTML('reader-error', 'Error: ' + d.error);
-                  } else if (d.premium) {
-                      self.content = mkHTML('reader-premium', 'This chapter is premium (paywalled). Content unavailable.');
-                  } else {
-                      self.content = d.content || mkHTML('reader-nocontent', 'No content available.');
-                  }
+              self.fetchChapter(id, scrollTo);
+          },
+          // Fetch + render a chapter, reusing any warm/in-flight promise.
+          fetchChapter(id, scrollTo) {
+              var self = this;
+              var p = self.chapterPromises.get(id);
+              if (!p) {
+                  p = fetch('/api/reader/chapter/' + id).then(function(r){return r.json()});
+                  self.chapterPromises.set(id, p);
+                  p.catch(function(){});
+                  self.trimChapterPromises();
+              }
+              p.then(function(d){ self.renderChapter(d, id, scrollTo); }).catch(function(err) {
+                  self.chapterPromises.delete(id);
+                  self.content = mkHTML('reader-error', 'Error: ' + err);
+                  self.loading = false;
+              });
+          },
+          renderChapter(d, id, scrollTo) {
+              var self = this;
+              if (self.currentId !== id) return; // user navigated away meanwhile
+              if (d.fetching) {
+                  // Not cached yet: background fetch started server-side.
+                  // Retry with exponential backoff 2s/4s/8s, then offer a
+                  // manual retry button.
+                  self.chapterPromises.delete(id);
                   self.prevId = d.prev_id || null;
                   self.nextId = d.next_id || null;
-                  self.loading = false;
-                  self.$nextTick(function() {
-                      if (scrollTo && scrollTo > 0) {
-                          var scr = document.getElementById('reader-scroll');
-                          if (scr) scr.scrollTop = scrollTo;
-                      }
-                      self.saveProgress();
-                  });
-              }).catch(function(err) {
-                      self.content = mkHTML('reader-error', 'Error: ' + d.error);
-                  self.loading = false;
+                  if (self.retryCount < 3) {
+                      var delay = 2000 * Math.pow(2, self.retryCount);
+                      self.retryCount++;
+                      self.content = mkHTML('reader-nocontent', 'Fetching from source site. Retrying in ' + (delay / 1000) + 's (attempt ' + self.retryCount + ' of 3)...');
+                      self.loading = false;
+                      setTimeout(function() {
+                          if (self.currentId === id) self.fetchChapter(id, scrollTo);
+                      }, delay);
+                  } else {
+                      window.__wfpReaderRetry = function() {
+                          self.retryCount = 0;
+                          self.fetchChapter(id, scrollTo);
+                      };
+                      self.content = mkHTML('reader-nocontent', 'Fetching from source site is taking too long.') + mkBtn('Retry now', 'window.__wfpReaderRetry()', 'btn-secondary mt-2');
+                      self.loading = false;
+                  }
+                  return;
+              }
+              if (d.error) {
+                  self.content = mkHTML('reader-error', 'Error: ' + d.error);
+              } else if (d.premium) {
+                  self.content = mkHTML('reader-premium', 'This chapter is premium (paywalled). Content unavailable.');
+              } else {
+                  self.content = d.content || mkHTML('reader-nocontent', 'No content available.');
+              }
+              self.prevId = d.prev_id || null;
+              self.nextId = d.next_id || null;
+              self.loading = false;
+              self.$nextTick(function() {
+                  if (scrollTo && scrollTo > 0) {
+                      var scr = document.getElementById('reader-scroll');
+                      if (scr) scr.scrollTop = scrollTo;
+                  }
+                  // Hydrate injected chapter images: lazy + async decode.
+                  var cel = document.getElementById('reader-content');
+                  if (cel) {
+                      cel.querySelectorAll('img').forEach(function(img) {
+                          if (!img.loading) img.loading = 'lazy';
+                          if (!img.decoding) img.decoding = 'async';
+                      });
+                  }
+                  self.saveProgress();
+                  self.schedulePrefetch();
               });
           },
           loadComments() {
@@ -359,6 +465,17 @@
                 <span>Wide</span>
             </div>
         </div>
+        <div>
+            <label class="text-xs text-muted/80 uppercase tracking-wider block mb-1.5">Preload Next</label>
+            <select class="glass-panel border border-white/5 rounded px-2 py-1.5 text-sm text-muted focus:outline-none w-full"
+                    :value="settings.preload"
+                    @change="updateSetting('preload', $event.target.value)">
+                <option value="none">Off</option>
+                <option value="partial">Next chapter</option>
+                <option value="full">Aggressive</option>
+            </select>
+            <p class="text-xs text-muted/60 mt-1">Prefetches the next chapter when idle or near the chapter end. Shared with the comic reader.</p>
+        </div>
         <div class="text-xs text-neutral-600 pt-2 border-t border-white/10">
             Keyboard: &larr; prev &middot; &rarr; next
         </div>
@@ -402,7 +519,7 @@
         <div id="reader-scroll" class="flex-1 overflow-y-auto">
             <div class="mx-auto px-4 sm:px-8 py-6 sm:py-10" :style="'max-width:' + settings.width + 'rem'">
                 <div x-show="loading" class="text-center py-20 animate-pulse" style="color: var(--reader-muted)">Loading...</div>
-                <div x-show="!loading && content" class="reader-content max-w-none" :style="'font-family:var(--reader-font);font-size:var(--reader-size);color:var(--reader-fg)'" x-html="content"></div>
+                <div id="reader-content" x-show="!loading && content" class="reader-content max-w-none" :style="'font-family:var(--reader-font);font-size:var(--reader-size);color:var(--reader-fg)'" x-html="content"></div>
                 <div x-show="!loading && !content && chapters.length > 0" class="text-center py-20" style="color: var(--reader-muted)">
                     Select a chapter from the sidebar to start reading.
                 </div>
