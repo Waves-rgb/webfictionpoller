@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"fmt"
@@ -14,6 +15,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/andybalholm/brotli"
 
 	"github.com/alexedwards/scs/postgresstore"
 	"github.com/alexedwards/scs/sqlite3store"
@@ -459,8 +462,16 @@ func securityHeaders(next http.Handler) http.Handler {
 // cache policy. Assets are referenced with ?v=<commit> query strings, so a
 // year of immutable caching is safe: the URL changes whenever the content
 // does across builds.
+// serveStaticAsset returns a handler for one embedded asset. The assets are
+// fixed bytes, so the brotli/gzip variants are rendered once at startup
+// (atsu.moe pre-renders at upload; same principle) instead of paying encoder
+// CPU on every cold request. The ETag is the strong sha256 of the identity
+// bytes; all variants share it, which is safe because it is only a validator,
+// never a content descriptor.
 func serveStaticAsset(contentType string, body []byte) http.HandlerFunc {
 	etag := strongAssetETag(body)
+	br := brotliBytes(body)
+	gz := gzipBytes(body)
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", contentType)
 		w.Header().Set("Etag", etag)
@@ -470,9 +481,70 @@ func serveStaticAsset(contentType string, body []byte) http.HandlerFunc {
 			w.WriteHeader(http.StatusNotModified)
 			return
 		}
-		w.WriteHeader(http.StatusOK)
-		w.Write(body)
+		switch negotiateEncoding(r.Header.Get("Accept-Encoding")) {
+		case "br":
+			w.Header().Set("Content-Encoding", "br")
+			w.WriteHeader(http.StatusOK)
+			w.Write(br)
+		case "gzip":
+			w.Header().Set("Content-Encoding", "gzip")
+			w.WriteHeader(http.StatusOK)
+			w.Write(gz)
+		default:
+			w.WriteHeader(http.StatusOK)
+			w.Write(body)
+		}
 	}
+}
+
+// negotiateEncoding picks the best pre-rendered representation: brotli, then
+// gzip, then identity. q=0 disables an encoding.
+func negotiateEncoding(header string) string {
+	best, bestQ := "", -1.0
+	for _, part := range strings.Split(header, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		token, q := part, 1.0
+		if i := strings.IndexByte(part, ';'); i >= 0 {
+			token = strings.TrimSpace(part[:i])
+			for _, param := range strings.Split(part[i+1:], ";") {
+				param = strings.TrimSpace(param)
+				if strings.HasPrefix(param, "q=") {
+					if v, err := strconv.ParseFloat(param[2:], 64); err == nil {
+						q = v
+					}
+				}
+			}
+		}
+		if token != "br" && token != "gzip" {
+			continue
+		}
+		if q > bestQ || (q == bestQ && token == "br" && best != "br") {
+			best, bestQ = token, q
+		}
+	}
+	if bestQ <= 0 {
+		return ""
+	}
+	return best
+}
+
+func brotliBytes(body []byte) []byte {
+	var buf bytes.Buffer
+	w := brotli.NewWriterOptions(&buf, brotli.WriterOptions{Quality: 5})
+	w.Write(body)
+	w.Close()
+	return buf.Bytes()
+}
+
+func gzipBytes(body []byte) []byte {
+	var buf bytes.Buffer
+	w := gzip.NewWriter(&buf)
+	w.Write(body)
+	w.Close()
+	return buf.Bytes()
 }
 
 // strongAssetETag returns a strong validator holding the first 16 hex digits
