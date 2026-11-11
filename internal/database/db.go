@@ -186,6 +186,10 @@ var migrations = []migration{
 		WHERE NOT EXISTS (SELECT 1 FROM series_sources ss WHERE ss.series_id = s.id)`},
 	{"chapter_word_count", "ALTER TABLE chapters ADD COLUMN word_count INTEGER NOT NULL DEFAULT 0"},
 	{"chapter_premium", "ALTER TABLE chapters ADD COLUMN premium BOOLEAN NOT NULL DEFAULT 0"},
+	{"comic_page_width", "ALTER TABLE comic_pages ADD COLUMN width INTEGER NOT NULL DEFAULT 0"},
+	{"comic_page_height", "ALTER TABLE comic_pages ADD COLUMN height INTEGER NOT NULL DEFAULT 0"},
+	{"chapters_unread_idx", "CREATE INDEX IF NOT EXISTS idx_chapters_unread ON chapters(is_read) WHERE is_read = 0"},
+	{"chapters_feed_idx", "CREATE INDEX IF NOT EXISTS idx_chapters_feed ON chapters(published_at DESC, id DESC)"},
 }
 
 // pgMigrations maps a migration `name` (from the shared `migrations` list)
@@ -200,6 +204,12 @@ var migrations = []migration{
 var pgMigrations = map[string]string{
 	// Example for the next schema change:
 	// "my_new_column": "ALTER TABLE chapters ADD COLUMN IF NOT EXISTS foo TEXT DEFAULT ''",
+	"comic_page_width":  "ALTER TABLE comic_pages ADD COLUMN IF NOT EXISTS width INTEGER NOT NULL DEFAULT 0",
+	"comic_page_height": "ALTER TABLE comic_pages ADD COLUMN IF NOT EXISTS height INTEGER NOT NULL DEFAULT 0",
+	// chapters.is_read is a BOOLEAN on Postgres, so the partial-index
+	// predicate uses `false` where SQLite uses `0`.
+	"chapters_unread_idx": "CREATE INDEX IF NOT EXISTS idx_chapters_unread ON chapters(is_read) WHERE is_read = false",
+	"chapters_feed_idx":   "CREATE INDEX IF NOT EXISTS idx_chapters_feed ON chapters(published_at DESC, id DESC)",
 }
 
 //go:embed pgschema.sql

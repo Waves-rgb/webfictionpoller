@@ -92,7 +92,7 @@ func (h *Handler) ComicSearchAPI(w http.ResponseWriter, r *http.Request) {
 				names = append(names, n)
 			}
 			writeJSON(w, http.StatusBadRequest, map[string]interface{}{
-				"error":    "provider parameter required",
+				"error":     "provider parameter required",
 				"providers": names,
 			})
 			return
@@ -180,14 +180,25 @@ func (h *Handler) ComicLibraryAPI(w http.ResponseWriter, r *http.Request) {
 		DownloadedChapters int `json:"downloaded_chapters"`
 	}
 
+	// One batched GROUP BY instead of a per-series count query (N+1).
+	ids := make([]int64, len(series))
+	for i, s := range series {
+		ids[i] = s.ID
+	}
+	counts, err := h.store.GetComicChapterCountsBatch(ids)
+	if err != nil {
+		internalError(w, r, err)
+		return
+	}
+
 	var result []seriesWithStats
 	for _, s := range series {
-		total, read, downloaded, _ := h.store.GetComicChapterCounts(s.ID)
+		c := counts[s.ID] // missing key = zero counts
 		result = append(result, seriesWithStats{
 			ComicSeries:        s,
-			TotalChapters:      total,
-			ReadChapters:       read,
-			DownloadedChapters: downloaded,
+			TotalChapters:      c.Total,
+			ReadChapters:       c.Read,
+			DownloadedChapters: c.Downloaded,
 		})
 	}
 
@@ -238,6 +249,35 @@ func (h *Handler) ComicReaderPage(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// comicPageEntry is the wire shape of one page in the
+// /api/comics/chapter/{id}/pages listing. Width/height/aspect_ratio feed
+// aspect-ratio placeholders in the reader so pages reserve their box before
+// the image loads (zero CLS). aspect_ratio is width/height as a full-precision
+// float64, 0 when dimensions are unknown.
+type comicPageEntry struct {
+	Index       int     `json:"index"`
+	URL         string  `json:"url"`
+	Width       int     `json:"width"`
+	Height      int     `json:"height"`
+	AspectRatio float64 `json:"aspect_ratio"`
+	ContentType string  `json:"content_type,omitempty"`
+}
+
+func newComicPageEntry(chapterID int64, p models.ComicPage) comicPageEntry {
+	ar := 0.0
+	if p.Height > 0 {
+		ar = float64(p.Width) / float64(p.Height)
+	}
+	return comicPageEntry{
+		Index:       p.Index,
+		URL:         "/comics/page/" + strconv.FormatInt(chapterID, 10) + "/" + strconv.Itoa(p.Index),
+		Width:       p.Width,
+		Height:      p.Height,
+		AspectRatio: ar,
+		ContentType: p.ContentType,
+	}
+}
+
 func (h *Handler) ComicChapterPagesAPI(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	if err != nil {
@@ -258,16 +298,12 @@ func (h *Handler) ComicChapterPagesAPI(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if len(pages) > 0 && pages[0].ImageURL != "" {
-		type pageInfo struct {
-			Index int    `json:"index"`
-			URL   string `json:"url"`
-		}
-		var ps []pageInfo
+		var ps []comicPageEntry
 		for _, p := range pages {
-			ps = append(ps, pageInfo{Index: p.Index, URL: "/comics/page/" + strconv.FormatInt(id, 10) + "/" + strconv.Itoa(p.Index)})
+			ps = append(ps, newComicPageEntry(id, p))
 		}
 		if ps == nil {
-			ps = []pageInfo{}
+			ps = []comicPageEntry{}
 		}
 
 		prev, next, _ := h.store.GetAdjacentComicChapterIDs(id)
@@ -306,17 +342,13 @@ func (h *Handler) ComicChapterPagesAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	type pageInfo struct {
-		Index int    `json:"index"`
-		URL   string `json:"url"`
-	}
-	var ps []pageInfo
+	var ps []comicPageEntry
 	for _, pg := range providerPages {
 		h.store.SaveComicPage(id, pg.Index, pg.ImageURL, nil, "")
-		ps = append(ps, pageInfo{Index: pg.Index, URL: "/comics/page/" + strconv.FormatInt(id, 10) + "/" + strconv.Itoa(pg.Index)})
+		ps = append(ps, newComicPageEntry(id, pg))
 	}
 	if ps == nil {
-		ps = []pageInfo{}
+		ps = []comicPageEntry{}
 	}
 
 	prev, next, _ := h.store.GetAdjacentComicChapterIDs(id)
@@ -327,6 +359,36 @@ func (h *Handler) ComicChapterPagesAPI(w http.ResponseWriter, r *http.Request) {
 		"prev_chapter": prev,
 		"next_chapter": next,
 	})
+}
+
+// comicPageCacheControl marks served pages as permanently cacheable: one URL
+// holds one immutable entry for its lifetime (atsú-style), so browsers never
+// revalidate within a year.
+const comicPageCacheControl = "public, max-age=31536000, immutable"
+
+// comicPageETag is the strong validator for a served comic page. Page URLs are
+// stable and content for a (chapter, page) pair never changes, so the tag
+// never needs to change either.
+func comicPageETag(chapterID int64, pageIndex int) string {
+	return fmt.Sprintf(`"cp-%d-%d"`, chapterID, pageIndex)
+}
+
+// etagMatches reports whether an If-None-Match header value matches the given
+// strong ETag. Handles `*`, comma-separated lists and weak (W/) candidates.
+func etagMatches(headerVal, etag string) bool {
+	if headerVal == "" {
+		return false
+	}
+	if strings.TrimSpace(headerVal) == "*" {
+		return true
+	}
+	for _, part := range strings.Split(headerVal, ",") {
+		candidate := strings.TrimPrefix(strings.TrimSpace(part), "W/")
+		if candidate == etag {
+			return true
+		}
+	}
+	return false
 }
 
 func (h *Handler) ComicServePage(w http.ResponseWriter, r *http.Request) {
@@ -341,6 +403,17 @@ func (h *Handler) ComicServePage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	etag := comicPageETag(chapterID, pageIndex)
+
+	// One URL = one immutable entry: if the client already holds this page,
+	// answer 304 before touching the blob store or upstream.
+	if etagMatches(r.Header.Get("If-None-Match"), etag) {
+		w.Header().Set("ETag", etag)
+		w.Header().Set("Cache-Control", comicPageCacheControl)
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+
 	data, contentType, err := h.store.GetComicPageData(chapterID, pageIndex)
 	if err != nil {
 		internalError(w, r, err)
@@ -348,8 +421,23 @@ func (h *Handler) ComicServePage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if data != nil && len(data) > 0 {
+		// Lazy dimension backfill: pages cached before width/height were
+		// captured get their dims decoded from the bytes now (blob path and
+		// legacy DB BLOB path both land here) and persisted in the background —
+		// never blocking the response.
+		_, rowW, rowH := h.store.GetComicPageMeta(chapterID, pageIndex)
+		if rowW == 0 || rowH == 0 {
+			if imgW, imgH := decodeImageDims(data); imgW > 0 && imgH > 0 {
+				go func() {
+					if err := h.store.BackfillComicPageDims(chapterID, pageIndex, imgW, imgH); err != nil {
+						logging.Error("[comic] backfill dims %d/%d: %v", chapterID, pageIndex, err)
+					}
+				}()
+			}
+		}
 		w.Header().Set("Content-Type", contentType)
-		w.Header().Set("Cache-Control", "public, max-age=86400")
+		w.Header().Set("ETag", etag)
+		w.Header().Set("Cache-Control", comicPageCacheControl)
 		w.Write(data)
 		return
 	}
@@ -433,7 +521,8 @@ func (h *Handler) ComicServePage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	go func() {
-		if err := h.store.SaveComicPage(chapterID, pageIndex, targetURL, imgData, ct); err != nil {
+		imgW, imgH := decodeImageDims(imgData)
+		if err := h.store.SaveComicPageWithDims(chapterID, pageIndex, targetURL, imgData, ct, imgW, imgH); err != nil {
 			logging.Error("[comic] failed to cache page %d/%d: %v", chapterID, pageIndex, err)
 		}
 		allCached := true
@@ -453,7 +542,8 @@ func (h *Handler) ComicServePage(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	w.Header().Set("Content-Type", ct)
-	w.Header().Set("Cache-Control", "public, max-age=86400")
+	w.Header().Set("ETag", etag)
+	w.Header().Set("Cache-Control", comicPageCacheControl)
 	w.Write(imgData)
 }
 
@@ -736,7 +826,7 @@ func (h *Handler) ComicChapterCBZAPI(w http.ResponseWriter, r *http.Request) {
 		if ctx.Err() != nil {
 			return
 		}
-		ext := extensionForPageIndex(pg.Index)
+		ext := extensionForContentType(pg.ContentType)
 		name := fmt.Sprintf("%05d.%s", pg.Index, ext)
 		fw, err := zw.Create(name)
 		if err != nil {
@@ -765,7 +855,8 @@ func (h *Handler) ComicChapterCBZAPI(w http.ResponseWriter, r *http.Request) {
 }
 
 // fetchAndCacheComicPage downloads one page from upstream and writes it to
-// the store (blob + metadata).
+// the store (blob + metadata), decoding image dimensions from the downloaded
+// bytes before saving so manifests can serve aspect-ratio placeholders.
 func fetchAndCacheComicPage(ctx context.Context, store *Store, provider comics.ComicProvider, chapterID int64, pg models.ComicPage) error {
 	req, err := http.NewRequestWithContext(ctx, "GET", pg.ImageURL, nil)
 	if err != nil {
@@ -787,7 +878,8 @@ func fetchAndCacheComicPage(ctx context.Context, store *Store, provider comics.C
 	if ct == "" {
 		ct = http.DetectContentType(data)
 	}
-	return store.SaveComicPage(chapterID, pg.Index, pg.ImageURL, data, ct)
+	width, height := decodeImageDims(data)
+	return store.SaveComicPageWithDims(chapterID, pg.Index, pg.ImageURL, data, ct, width, height)
 }
 
 func writeComicInfoXML(w io.Writer, chapter *models.ComicChapter, pages []models.ComicPage) {
@@ -820,9 +912,21 @@ func sanitizeForFilename(s string) string {
 	return b.String()
 }
 
-func extensionForPageIndex(idx int) string {
-	_ = idx
-	// We don't store per-page extension yet; default to jpg. Future: read from
-	// comic_pages.content_type and map.
-	return "jpg"
+// extensionForContentType maps a stored page content type to the filename
+// extension used inside CBZ archives. Parameters (e.g. "; charset=binary")
+// are ignored; unknown types default to jpg.
+func extensionForContentType(contentType string) string {
+	if i := strings.Index(contentType, ";"); i >= 0 {
+		contentType = contentType[:i]
+	}
+	switch strings.TrimSpace(contentType) {
+	case "image/webp":
+		return "webp"
+	case "image/png":
+		return "png"
+	case "image/gif":
+		return "gif"
+	default:
+		return "jpg" // covers image/jpeg and anything unrecognized
+	}
 }
