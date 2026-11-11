@@ -58,12 +58,20 @@ const openAPIYAMLJSON = `{
       }
     },
     "/chapters/{id}": {"get": {"summary": "Chapter metadata", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}}]}},
+    "/read/chapter/{id}": {
+      "get": {
+        "summary": "Comic reader manifest: chapter header, full page list with dimensions/aspect ratios and local image URLs, adjacent chapter ids, downloaded flag",
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}}],
+        "responses": {"200": {"description": "Chapter manifest", "content": {"application/json": {"schema": {"type": "object", "properties": {"chapter": {"type": "object", "properties": {"id": {"type": "integer"}, "series_id": {"type": "integer"}, "title": {"type": "string"}, "chapter_num": {"type": "string"}, "volume_num": {"type": "string"}}}, "pages": {"type": "array", "items": {"type": "object", "properties": {"index": {"type": "integer"}, "url": {"type": "string"}, "width": {"type": "integer"}, "height": {"type": "integer"}, "aspect_ratio": {"type": "number"}, "content_type": {"type": "string"}}}}, "prev_chapter_id": {"type": "integer"}, "next_chapter_id": {"type": "integer"}, "downloaded": {"type": "boolean"}}}}}}, "404": {"description": "Unknown chapter"}}
+      }
+    },
     "/chapters/{id}/content": {"get": {"summary": "Cached chapter HTML", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}}]}},
     "/chapters/{id}/read": {"post": {"summary": "Mark chapter read", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}}]}},
     "/unread-count": {"get": {"summary": "Total unread chapters (single indexed COUNT)"}},
     "/meta": {
       "get": {
-        "summary": "Build/runtime metadata: build_version, commit, started_at (RFC3339 process start), go_version",
+        "summary": "Build/runtime metadata: build_version, commit, started_at (RFC3339 process start), go_version. Public (no auth) so version-takeover polls can run from any page state",
+        "security": [],
         "responses": {"200": {"description": "Server metadata", "content": {"application/json": {"schema": {"type": "object", "properties": {"build_version": {"type": "string"}, "commit": {"type": "string"}, "started_at": {"type": "string", "format": "date-time"}, "go_version": {"type": "string"}}}}}}}
       }
     },

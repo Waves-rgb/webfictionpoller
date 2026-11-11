@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -19,21 +21,22 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/justinas/nosurf"
 
-	"github.com/linuxnoodle/webfictionpoller/internal/auth"
-	apiv1 "github.com/linuxnoodle/webfictionpoller/internal/api/v1"
 	"github.com/linuxnoodle/webfictionpoller/internal/api"
+	apiv1 "github.com/linuxnoodle/webfictionpoller/internal/api/v1"
+	"github.com/linuxnoodle/webfictionpoller/internal/auth"
 	"github.com/linuxnoodle/webfictionpoller/internal/blob"
 	"github.com/linuxnoodle/webfictionpoller/internal/comics"
 	"github.com/linuxnoodle/webfictionpoller/internal/crypto"
 	"github.com/linuxnoodle/webfictionpoller/internal/database"
 	"github.com/linuxnoodle/webfictionpoller/internal/db"
 	"github.com/linuxnoodle/webfictionpoller/internal/handlers"
+	"github.com/linuxnoodle/webfictionpoller/internal/httpx"
 	"github.com/linuxnoodle/webfictionpoller/internal/logging"
 	"github.com/linuxnoodle/webfictionpoller/internal/models"
 	"github.com/linuxnoodle/webfictionpoller/internal/plugin"
-	"github.com/linuxnoodle/webfictionpoller/internal/providers"
 	_ "github.com/linuxnoodle/webfictionpoller/internal/provider/text/dreamy"
 	_ "github.com/linuxnoodle/webfictionpoller/internal/provider/text/noveldex"
+	"github.com/linuxnoodle/webfictionpoller/internal/providers"
 	"github.com/linuxnoodle/webfictionpoller/internal/static"
 	"github.com/linuxnoodle/webfictionpoller/internal/worker"
 )
@@ -200,6 +203,10 @@ func main() {
 	r.Group(func(r chi.Router) {
 		r.Use(sessionManager.LoadAndSave)
 		r.Use(securityHeaders)
+		// Web-UI documents revalidate on every navigation so deploys are
+		// picked up immediately; JSON partials and static assets are gated by
+		// content type and left untouched.
+		r.Use(htmlCachePolicy)
 
 		r.Get("/favicon.ico", func(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, "/static/favicons/royalroad.ico", http.StatusFound)
@@ -209,23 +216,26 @@ func main() {
 		r.Get("/setup", setupPage(db))
 		r.Post("/setup", setupHandler(db, sessionManager))
 
-		r.Get("/static/app.css", func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "text/css; charset=utf-8")
-			w.Header().Set("Cache-Control", "public, max-age=86400")
-			w.Write(static.CSS)
-		})
+		r.Get("/static/app.css", serveStaticAsset("text/css; charset=utf-8", static.CSS))
+		r.Get("/static/htmx.min.js", serveStaticAsset("application/javascript; charset=utf-8", static.HTMX))
+		r.Get("/static/alpine.min.js", serveStaticAsset("application/javascript; charset=utf-8", static.Alpine))
 
-		r.Get("/static/htmx.min.js", func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
-			w.Header().Set("Cache-Control", "public, max-age=86400")
-			w.Write(static.HTMX)
-		})
-
-		r.Get("/static/alpine.min.js", func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
-			w.Header().Set("Cache-Control", "public, max-age=86400")
-			w.Write(static.Alpine)
-		})
+		// TODO(wave3): mount /sw.js + /manifest.webmanifest from internal/static.
+		// The frontend wave embeds both files (e.g. //go:embed sw.js manifest.webmanifest
+		// exposing static.SW / static.Manifest); wire them here with the same
+		// serveStaticAsset treatment (strong ETag + immutable) for sw.js and
+		// Cache-Control: no-cache for the manifest, e.g.:
+		//
+		//	r.Get("/sw.js", func(w http.ResponseWriter, r *http.Request) {
+		//		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+		//		w.Header().Set("Cache-Control", "no-cache")
+		//		w.Write(static.SW)
+		//	})
+		//	r.Get("/manifest.webmanifest", func(w http.ResponseWriter, r *http.Request) {
+		//		w.Header().Set("Content-Type", "application/manifest+json")
+		//		w.Header().Set("Cache-Control", "no-cache")
+		//		w.Write(static.Manifest)
+		//	})
 
 		r.Get("/static/favicons/{provider}", faviconCache.ServeHTTP)
 
@@ -322,7 +332,12 @@ func main() {
 		})
 	})
 
-	csrfHandler := nosurf.New(r)
+	// Middleware chain, outermost first:
+	//   nosurf → httpx.Compress → httpx.ServerTiming → Logger → Recoverer → routes
+	// nosurf only inspects requests, so compression/timing wrapping is safe.
+	// Compress buffers small bodies and skips binary types, so nosurf's
+	// cookie-setting responses pass through untouched.
+	csrfHandler := nosurf.New(httpx.Compress(httpx.ServerTiming(r)))
 	csrfHandler.SetBaseCookie(http.Cookie{
 		Path:     "/",
 		MaxAge:   31536000,
@@ -435,6 +450,100 @@ func securityHeaders(next http.Handler) http.Handler {
 			w.Header().Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
 		}
 		next.ServeHTTP(w, r)
+	})
+}
+
+// serveStaticAsset returns a handler for one embedded asset. The ETag is the
+// strong sha256 of the bytes (first 16 hex digits), computed once at startup;
+// matching If-None-Match requests get an empty 304 that keeps the ETag and
+// cache policy. Assets are referenced with ?v=<commit> query strings, so a
+// year of immutable caching is safe: the URL changes whenever the content
+// does across builds.
+func serveStaticAsset(contentType string, body []byte) http.HandlerFunc {
+	etag := strongAssetETag(body)
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", contentType)
+		w.Header().Set("Etag", etag)
+		w.Header().Set("Cache-Control", httpx.CacheImmutable)
+		w.Header().Set("Vary", "Accept-Encoding")
+		if etagMatches(r.Header.Get("If-None-Match"), etag) {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		w.Write(body)
+	}
+}
+
+// strongAssetETag returns a strong validator holding the first 16 hex digits
+// of the SHA-256 of body.
+func strongAssetETag(body []byte) string {
+	sum := sha256.Sum256(body)
+	return fmt.Sprintf(`"%x"`, sum[:8])
+}
+
+// etagMatches reports whether an If-None-Match header value matches etag:
+// comma-separated lists are honoured, weak markers ignored, "*" matches all.
+func etagMatches(ifNoneMatch, etag string) bool {
+	for _, entry := range strings.Split(ifNoneMatch, ",") {
+		entry = strings.TrimPrefix(strings.TrimSpace(entry), "W/")
+		if entry == "*" || entry == etag {
+			return true
+		}
+	}
+	return false
+}
+
+// htmlCacheWriter stamps the document cache policy on text/html responses
+// just before they commit. Handlers keep control: an explicit Cache-Control
+// already set downstream is never overridden, and non-HTML content types
+// (JSON partials, favicons) pass through untouched.
+type htmlCacheWriter struct {
+	w       http.ResponseWriter
+	stamped bool
+}
+
+func (h *htmlCacheWriter) Header() http.Header { return h.w.Header() }
+
+func (h *htmlCacheWriter) WriteHeader(code int) {
+	h.stamp()
+	h.w.WriteHeader(code)
+}
+
+func (h *htmlCacheWriter) Write(p []byte) (int, error) {
+	h.stamp()
+	return h.w.Write(p)
+}
+
+// Flush implements http.Flusher, stamping first so the header rides along
+// with the first committed bytes.
+func (h *htmlCacheWriter) Flush() {
+	h.stamp()
+	if f, ok := h.w.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+// Unwrap lets http.ResponseController reach the wrapped writer.
+func (h *htmlCacheWriter) Unwrap() http.ResponseWriter { return h.w }
+
+func (h *htmlCacheWriter) stamp() {
+	if h.stamped {
+		return
+	}
+	h.stamped = true
+	ct := h.w.Header().Get("Content-Type")
+	if strings.HasPrefix(ct, "text/html") && h.w.Header().Get("Cache-Control") == "" {
+		h.w.Header().Set("Cache-Control", httpx.CacheHTML)
+	}
+}
+
+// htmlCachePolicy wraps the web-UI route group: documents render fresh on
+// every navigation (no-cache, must-revalidate) while the API and OPDS mounts
+// — outside this group — and static assets (non-HTML types) are unaffected.
+func htmlCachePolicy(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next.ServeHTTP(&htmlCacheWriter{w: w}, r)
 	})
 }
 
@@ -691,8 +800,8 @@ type scheduler struct {
 	pool           *worker.WorkerPool
 	logDir         string
 
-	mu        sync.Mutex
-	lastPoll  map[string]time.Time
+	mu       sync.Mutex
+	lastPoll map[string]time.Time
 }
 
 func newScheduler(interval time.Duration, store *handlers.Store, pool *worker.WorkerPool, logDir string) *scheduler {

@@ -72,6 +72,7 @@ type Store interface {
 	GetComicChapters(seriesID int64) ([]models.ComicChapter, error)
 	GetComicChapterByID(id int64) (*models.ComicChapter, error)
 	GetComicChapterPages(chapterID int64) ([]models.ComicPage, error)
+	GetAdjacentComicChapterIDs(chapterID int64) (prev, next int64, err error)
 	GetComicPageReader(ctx context.Context, chapterID int64, pageIndex int) (io.ReadCloser, string, error)
 	ComicPageBlobStored(ctx context.Context, chapterID int64, pageIndex int) bool
 
