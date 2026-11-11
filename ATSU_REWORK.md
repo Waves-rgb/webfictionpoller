@@ -1,0 +1,62 @@
+# ATSU_REWORK — Transplanting the atsu.moe performance architecture
+
+**Source model:** reverse-engineering of https://atsu.moe (see `~/Projects/atsumaru-reverse/REPORT.md` + `findings/`).
+**Scope:** rework webfiction_poller's internals & architecture for efficiency, responsiveness, reliability — following the atsu.moe model of *choreography, not magic*: one round-trip per screen, keyset pagination, zero-CLS image manifests, immutable caching + version takeover, prefetching the next unit of consumption.
+
+## Terminology mapping (requesting/API conventions)
+
+| atsu.moe convention | webfiction_poller equivalent adopted here |
+|---|---|
+| `GET /api/manga/page?id=` — fat aggregate (meta + chapters + recs, one round-trip) | `GET /api/v1/library/{id}/page?kind=` — series + full minimal chapter list + sources + read-state, one round-trip |
+| `GET /api/read/chapter?mangaId=&chapterId=` → page manifest with `width/height/aspectRatio` | `GET /api/v1/read/chapter/{id}` (comic) → pages with `width/height/aspect_ratio` + prev/next |
+| `allChapters` full-list-in-one-response (350 tiny rows) | included in the library page aggregate (`has_more_chapters` always resolvable) |
+| Keyset cursor `"<score>_<cuid2>"`, `nextCursor` | `"<unix>__<id>"` over `(published_at, id)` on `GET /api/v1/chapters`; `next_cursor` + `has_more` in response |
+| Query param vocabulary: `limit`, `cursor`, `sort`, `page` (random-access lists keep page) | same vocabulary across `/api/v1`; `page` retained for back-compat |
+| Server-side humanization (`views: "17.4M"`) | `word_count_label` ("3.4k words"), `published_label` ("2h ago") on chapter DTOs |
+| `GET /api` → `{buildVersion, upSince, deploymentSlot}` | `GET /api/v1/meta` → `{build_version, commit, started_at, go_version}`; clients poll + reload on change (version takeover) |
+| `max-age=31536000, immutable` on one-URL-one-entry images | comic pages + static assets (URL versioned via `?v=<BuildCommit>`) |
+| HTML `no-cache, must-revalidate`; dynamic API uncached but 304-able | same + weak ETag on API GETs (`If-None-Match` → 304) |
+| Compression: brotli preferred, gzip fallback, skip <1KB, text types only | `internal/httpx` compress middleware (q-value negotiation) |
+| `server-timing: cfOrigin;dur=` on every response | `Server-Timing: app;dur=` middleware |
+| Reader settings: PRELOADING `none / partial / full` | same enum persisted in reader settings, drives next-chapter prefetch |
+| SW precache + navigation fallback + reload-on-activate | hand-rolled `/sw.js` (~100 lines), cache keyed by build commit |
+
+## Workstreams & waves
+
+Execution is file-disjoint across parallel subagents in isolated git worktrees; waves merge sequentially.
+
+### Wave 1 (parallel)
+
+**1A — `internal/httpx` (new package)**: compress middleware (brotli via andybalholm/brotli + gzip via klauspost/compress, `Accept-Encoding` q-negotiation, skip bodies <1KB, text/html|css|js|json only, `Vary: Accept-Encoding`); weak-ETag/304 response helper for API GETs; `Server-Timing` middleware; shared tuned outbound `http.Client`/`Transport` constructor. Self-contained unit tests.
+
+**1B — API rework (`internal/api/v1` + text store)**: aggregate `GET /library/{id}/page`; keyset `GET /chapters?cursor=&limit=` (+ legacy `page`); `GET /meta`; preformatted labels; OpenAPI update; store N+1 fixes (dashboard `GetSeriesView` emptiness without per-series 30-chapter fetch; `GetTimeView` keyset query); unread-count on partial index.
+
+**1C — comic image pipeline (`internal/database`, `internal/models`, comic store/handlers)**: `comic_pages.width/height` columns (SQLite + PG parity migrations) captured at fetch via `image.DecodeConfig` (+ x/image/webp), lazy backfill on serve; batched chapter upserts; comic library N+1 fix (GROUP BY counts); `/comics/page/*` serving gets strong ETag + `immutable`.
+
+### Wave 2 (parallel, after wave-1 merge)
+
+**2D — frontend choreography (templates + static)**: zero-CLS aspect-ratio placeholders in comic reader (kills the full-chapter spinner); PRELOADING setting (none/partial/full) driving next-chapter manifest+image prefetch in both readers; in-flight promise reuse for text reader (`window.earlyChapter` pattern); throttled progress posts (rAF/IntersectionObserver instead of unthrottled scroll); lazy images in injected chapter HTML; versioned asset URLs `?v=<BuildCommit>`; inline theme/version-takeover boot script; service worker + PWA manifest embedded in `internal/static`.
+
+**2E — wiring**: `cmd/main.go` middleware chain (Server-Timing → Compress → Logger → Recoverer → …), static asset cache policy, `/sw.js` + `/manifest.webmanifest` routes; `GET /api/v1/read/chapter/{id}` comic manifest endpoint (post-1C model); OPDS cover caching; safefetch/providers shared client swap.
+
+### Wave 3 (integration)
+
+Merge, wire SW routes, `go build && go vet && gofmt && go test ./...` green, README + this doc updated, milestone commits.
+
+## Cache policy matrix (adopted)
+
+| Resource | Policy |
+|---|---|
+| `/static/*` (embedded, `?v=<commit>`) | `public, max-age=31536000, immutable` |
+| `/comics/page/{cid}/{i}` | strong ETag `"cp-<cid>-<i>"`, `public, max-age=31536000, immutable` |
+| HTML templates | `no-cache, must-revalidate` |
+| API GETs | weak ETag (sha256 body prefix), `private, no-cache`, honor `If-None-Match` → 304 |
+| OPDS covers | ETag + `max-age=604800` |
+| SW | never intercepts `/api/`; SWR for cached pages; network-first navigation w/ offline fallback |
+
+## Explicitly deferred
+
+- HTTP/3/QUIC + `alt-svc` (production sits behind a reverse proxy that terminates TLS)
+- Typesense-class full-text local search index
+- base62/cuid2 ID re-scheme (breaking, zero payoff for a private deployment)
+- Renaming existing DTO fields (iOS client plan consumes them; new fields are additive)
