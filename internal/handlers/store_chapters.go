@@ -8,13 +8,32 @@ import (
 	"github.com/linuxnoodle/webfictionpoller/internal/models"
 )
 
-func (s *Store) GetTimeView(page, pageSize int, sortBy string, unreadOnly bool) ([]models.ChapterWithSeries, error) {
-	orderCol := "c.published_at"
-	if sortBy == "received" {
-		orderCol = "c.created_at"
+// timeViewOrder resolves the time-view ordering column and direction from a
+// sortBy key. Vocabulary (shared by the offset and keyset paths):
+//   - "received"  → created_at DESC  (arrival order; v1 feed legacy default)
+//   - "oldest"    → published_at ASC
+//   - anything else (incl. "published") → published_at DESC
+//
+// The id tiebreak makes the order total, which the keyset cursor relies on.
+func timeViewOrder(sortBy string) (orderCol string, asc bool) {
+	switch sortBy {
+	case "received":
+		return "c.created_at", false
+	case "oldest":
+		return "c.published_at", true
+	default:
+		return "c.published_at", false
 	}
+}
+
+func (s *Store) GetTimeView(page, pageSize int, sortBy string, unreadOnly bool) ([]models.ChapterWithSeries, error) {
+	orderCol, asc := timeViewOrder(sortBy)
 	offset := page * pageSize
 
+	dir := "DESC"
+	if asc {
+		dir = "ASC"
+	}
 	whereClause := "s.status IN ('active', 'binge')"
 	if unreadOnly {
 		whereClause += " AND c.is_read = FALSE"
@@ -25,9 +44,9 @@ func (s *Store) GetTimeView(page, pageSize int, sortBy string, unreadOnly bool) 
 		FROM chapters c
 		JOIN series s ON c.series_id = s.id
 		WHERE %s
-		ORDER BY %s DESC
+		ORDER BY %s %s, c.id %s
 		LIMIT ? OFFSET ?
-	`, whereClause, orderCol), pageSize, offset)
+	`, whereClause, orderCol, dir, dir), pageSize, offset)
 	if err != nil {
 		return nil, err
 	}
@@ -44,6 +63,90 @@ func (s *Store) GetTimeView(page, pageSize int, sortBy string, unreadOnly bool) 
 		result = append(result, cws)
 	}
 	return result, nil
+}
+
+// ChapterFeedRow is a time-view row plus word_count (the models projection
+// doesn't carry it) so feed handlers can attach humanized labels.
+type ChapterFeedRow struct {
+	models.ChapterWithSeries
+	WordCount int
+}
+
+// GetTimeViewCursor is the keyset-paginated sibling of GetTimeView: no
+// OFFSET, so deep pages stay cheap. Rows strictly follow (orderCol, id)
+// after the supplied cursor position; callers page by passing the last row's
+// (timestamp, id) back in. limit is honored exactly — request limit+1 when
+// you need a has_more signal.
+func (s *Store) GetTimeViewCursor(after time.Time, afterID int64, limit int, sortBy string, unreadOnly bool) ([]ChapterFeedRow, error) {
+	orderCol, asc := timeViewOrder(sortBy)
+
+	op, dir := "<", "DESC"
+	if asc {
+		op, dir = ">", "ASC"
+	}
+	// Row-value-safe keyset predicate, expanded as OR-of-comparisons: older
+	// SQLite builds lack row-value `(a, b) < (?, ?)` support, and the
+	// expanded form is portable across both dialects after ? rebinding.
+	//
+	// SQLite wrinkle: chapters.created_at is filled by the bare
+	// CURRENT_TIMESTAMP default ("YYYY-MM-DD HH:MM:SS", no zone) while bound
+	// time args serialize with an offset — a direct text comparison would
+	// misjudge equality. datetime() normalizes both sides to instants; it
+	// truncates to seconds, but created_at is second-precision anyway.
+	// Postgres compares timestamptz natively and needs no wrapping.
+	cursorCol, cursorArg := orderCol, "?"
+	if orderCol == "c.created_at" && !s.db.IsPostgres() {
+		cursorCol, cursorArg = "datetime(c.created_at)", "datetime(?)"
+	}
+	cursorPred := fmt.Sprintf("(%s %s %s OR (%s = %s AND c.id %s ?))", cursorCol, op, cursorArg, cursorCol, cursorArg, op)
+
+	whereClause := "s.status IN ('active', 'binge')"
+	if unreadOnly {
+		whereClause += " AND c.is_read = FALSE"
+	}
+
+	query := fmt.Sprintf(`
+		SELECT c.id, c.series_id, c.title, c.url, c.published_at, c.is_read, c.created_at,
+		       COALESCE(c.word_count, 0),
+		       s.title, s.author, s.provider_name, s.rating, s.source_url
+		FROM chapters c
+		JOIN series s ON c.series_id = s.id
+		WHERE %s AND %s
+		ORDER BY %s %s, c.id %s
+		LIMIT ?
+	`, whereClause, cursorPred, orderCol, dir, dir)
+	rows, err := s.db.Query(query, after, after, afterID, limit)
+	if err != nil {
+		// Pre-migration DB without word_count: retry without the column.
+		query = fmt.Sprintf(`
+			SELECT c.id, c.series_id, c.title, c.url, c.published_at, c.is_read, c.created_at,
+			       0,
+			       s.title, s.author, s.provider_name, s.rating, s.source_url
+			FROM chapters c
+			JOIN series s ON c.series_id = s.id
+			WHERE %s AND %s
+			ORDER BY %s %s, c.id %s
+			LIMIT ?
+		`, whereClause, cursorPred, orderCol, dir, dir)
+		rows, err = s.db.Query(query, after, after, afterID, limit)
+		if err != nil {
+			return nil, err
+		}
+	}
+	defer rows.Close()
+
+	result := make([]ChapterFeedRow, 0, limit)
+	for rows.Next() {
+		var row ChapterFeedRow
+		if err := rows.Scan(&row.ID, &row.SeriesID, &row.Title, &row.URL, &row.PublishedAt,
+			&row.IsRead, &row.CreatedAt, &row.WordCount,
+			&row.SeriesTitle, &row.SeriesAuthor,
+			&row.ProviderName, &row.SeriesRating, &row.SeriesSourceURL); err != nil {
+			return nil, err
+		}
+		result = append(result, row)
+	}
+	return result, rows.Err()
 }
 
 func (s *Store) getRecentChapters(seriesID int64, limit int) ([]models.Chapter, error) {

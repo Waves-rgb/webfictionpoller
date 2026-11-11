@@ -7,6 +7,7 @@
 //   - Every handler reads the authenticated userID from the request context
 //     (set by api.Authenticator).
 //   - Errors use the structured {error, detail} envelope via writeAPIError.
+//
 // Package v1 hosts the canonical, versioned JSON API. All routes are mounted
 // under /api/v1 by the parent api package's Router function.
 //
@@ -27,14 +28,17 @@ import (
 	"io"
 	"time"
 
+	"github.com/linuxnoodle/webfictionpoller/internal/handlers"
 	"github.com/linuxnoodle/webfictionpoller/internal/models"
 )
 
-// Store captures every persistence operation the v1 handlers need. Declared
-// here (not imported) so this package doesn't depend on handlers; any backend
-// implementing these methods satisfies v1. handlers.Store implements it today
-// via structural typing; a future split into domain stores can satisfy it
-// equally well by composing them.
+// Store captures every persistence operation the v1 handlers need. handlers
+// satisfies it via structural typing (no handlers-side import of v1), so any
+// persistence backend implementing these methods satisfies v1. Row types for
+// the fat aggregates (handlers.TextSeriesPage etc.) come from the handlers
+// package — models is the shared leaf, but these projections are store-level
+// concerns; v1 already depends on handlers for ChapterContentMeta, so no new
+// dependency edge is introduced.
 //
 // Methods are grouped by domain for readability — they remain a single
 // interface because the handlers freely mix reads across domains (e.g.
@@ -48,12 +52,19 @@ type Store interface {
 	// --- Text chapters ---
 	GetReaderChapters(seriesID int64) ([]models.Chapter, error)
 	GetTimeView(page, pageSize int, sortBy string, unreadOnly bool) ([]models.ChapterWithSeries, error)
+	GetTimeViewCursor(after time.Time, afterID int64, limit int, sortBy string, unreadOnly bool) ([]handlers.ChapterFeedRow, error)
 	GetChapterWithProvider(chapterID int64) (*models.ChapterWithSeries, error)
 	GetChapterArchivedContent(id int64) (string, error)
 	MarkChapterRead(chapterID int64) (string, error)
+	GetChapterWordCounts(ids []int64) (map[int64]int, error)
 
 	// --- Dashboard ---
 	GetDashboardStats() (models.DashboardStats, error)
+	GetUnreadChapterCount() (int, error)
+
+	// --- Fat aggregates (atsu /api/manga/page pattern) ---
+	GetTextSeriesPage(seriesID int64) (*handlers.TextSeriesPage, error)
+	GetComicSeriesPage(seriesID int64) (*handlers.ComicSeriesPage, error)
 
 	// --- Comic series / chapters / pages ---
 	ListComicSeries() ([]models.ComicSeries, error)
