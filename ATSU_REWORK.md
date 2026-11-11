@@ -74,3 +74,43 @@ Merge, wire SW routes, `go build && go vet && gofmt && go test ./...` green, REA
 - Known accepted wart: `published_label`/`word_count_label` age between requests → ETag churn on `/chapters` (never a *stale* 304; bytes are hashed at write time).
 - Pre-existing gofmt drift in 10 untouched files left as-is (baseline state).
 
+## Deployment benchmark (live instance, CT 104 — 2026-11-10)
+
+Old image (ghcr `:latest`, built Oct 27) vs reworked build, same Postgres
+(678 series / 32,057 chapters), benchmarked from the LAN with
+`scripts/bench.go` (`go run scripts/bench.go -url … -n … -c … [-H …] [-etag …]`).
+Two follow-up fixes came out of the first measurement round and are included
+in the deployed build: pre-rendered static br/gzip variants (per-request
+brotli cost 10–15 ms CPU on cold hits) and a 5-min bcrypt token-verification
+cache (bcrypt cost-10 was ~50–100 ms on EVERY authed request — the dominant
+API latency, old and new alike).
+
+Authenticated (bearer, warm token cache):
+
+| Endpoint | OLD p50 | NEW p50 | OLD→NEW bytes |
+|---|---|---|---|
+| `GET /api/v1/library` | 349.5 ms | **41.9 ms** (8.3×) | 202,158 → 38,117 (−81%) |
+| `GET /api/v1/unread-count` | 203.8 ms | **0.6 ms** (~340×) | 13 → 13 |
+| `GET /api/v1/chapters?page=1` | 253.4 ms | **112.9 ms** (2.2×) | 13,054 → 2,921 (−78%) |
+| `GET /api/v1/chapters?cursor=…` (new) | — | 72.1 ms | — → 3,459 |
+| `GET /api/v1/chapters?unread=true` | 179.4 ms | **6.6 ms** (~27×) | 292 → 1,095 |
+| `GET /api/v1/library` +ETag 304 (new) | — | 14.5 ms | — → **0 bytes** |
+
+Anonymous:
+
+| Endpoint | OLD p50 | NEW p50 | OLD→NEW bytes |
+|---|---|---|---|
+| `/login` (HTML) | 0.6 ms | 3.7 ms | 1,616 → 572 (−65%) |
+| `/static/app.css` | 5.3 ms | **0.9 ms** | 60,747 → 8,804 (−86%) |
+| `/static/htmx.min.js` | 4.6 ms | **1.5 ms** | 50,917 → 15,954 (−69%) |
+| `/static/alpine.min.js` | 4.2 ms | **1.5 ms** | 44,758 → 15,840 (−65%) |
+| `/static/app.css` +ETag 304 (new) | full re-dl | **0.5 ms / 0 bytes** | — |
+
+Notes: `/login` trades ~3 ms of per-request brotli CPU for −65% bytes (real
+browsers see this once, then the SW/immutable cache takes over). Remaining
+known costs: the chapters-feed JOIN (offset 113 ms / keyset 72 ms — next
+candidate: covering index or denormalized series_title on chapters), and
+library 304s still regenerate the body before hashing (inherent to body-hash
+ETags; validator-ETags on a version counter would skip that).
+
+
