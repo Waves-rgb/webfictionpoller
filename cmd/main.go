@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"fmt"
@@ -38,6 +39,7 @@ import (
 	_ "github.com/linuxnoodle/webfictionpoller/internal/provider/text/noveldex"
 	"github.com/linuxnoodle/webfictionpoller/internal/providers"
 	"github.com/linuxnoodle/webfictionpoller/internal/static"
+	"github.com/linuxnoodle/webfictionpoller/internal/version"
 	"github.com/linuxnoodle/webfictionpoller/internal/worker"
 )
 
@@ -220,22 +222,20 @@ func main() {
 		r.Get("/static/htmx.min.js", serveStaticAsset("application/javascript; charset=utf-8", static.HTMX))
 		r.Get("/static/alpine.min.js", serveStaticAsset("application/javascript; charset=utf-8", static.Alpine))
 
-		// TODO(wave3): mount /sw.js + /manifest.webmanifest from internal/static.
-		// The frontend wave embeds both files (e.g. //go:embed sw.js manifest.webmanifest
-		// exposing static.SW / static.Manifest); wire them here with the same
-		// serveStaticAsset treatment (strong ETag + immutable) for sw.js and
-		// Cache-Control: no-cache for the manifest, e.g.:
-		//
-		//	r.Get("/sw.js", func(w http.ResponseWriter, r *http.Request) {
-		//		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
-		//		w.Header().Set("Cache-Control", "no-cache")
-		//		w.Write(static.SW)
-		//	})
-		//	r.Get("/manifest.webmanifest", func(w http.ResponseWriter, r *http.Request) {
-		//		w.Header().Set("Content-Type", "application/manifest+json")
-		//		w.Header().Set("Cache-Control", "no-cache")
-		//		w.Write(static.Manifest)
-		//	})
+		// The service worker and PWA manifest are revalidated on every fetch
+		// (no-cache): a new build swaps the interpolated VERSION, and the new
+		// SW's activation deletes every older precache in one sweep.
+		r.Get("/sw.js", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+			w.Header().Set("Cache-Control", "no-cache")
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+			w.Write(bytes.ReplaceAll(static.SW, []byte("__BUILD_VERSION__"), []byte(version.Commit())))
+		})
+		r.Get("/manifest.webmanifest", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/manifest+json")
+			w.Header().Set("Cache-Control", "no-cache")
+			w.Write(static.Manifest)
+		})
 
 		r.Get("/static/favicons/{provider}", faviconCache.ServeHTTP)
 

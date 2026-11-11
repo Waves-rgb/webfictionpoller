@@ -23,6 +23,30 @@ The app is built around a **plugin registry** with capability interfaces:
   `HTMLFetcher`, `Searcher`, `PageLister`, `LoginAuth`, etc.). Consumers
   query the registry via `WithCapability` rather than branching on type.
 
+### performance architecture (atsu.moe model)
+
+The serving and reading stack follows the choreography model reverse-engineered
+from atsu.moe (see `ATSU_REWORK.md`):
+
+- **Transport**: brotli/gzip with q-value negotiation (`internal/httpx`), skips
+  bodies < 1 KB; `Server-Timing: app;dur` on every response; shared pooled
+  outbound HTTP client for all provider/page fetches (SSRF-guarded).
+- **Caching**: static assets and comic pages are one-URL-one-entry immutable
+  (`max-age=31536000`) with strong ETags + 304s; asset URLs carry `?v=<commit>`;
+  HTML is `no-cache, must-revalidate`; hot API GETs get weak ETags + 304
+  revalidation.
+- **API**: one round-trip aggregates (`GET /api/v1/library/{id}/page`),
+  keyset cursor pagination (`?cursor=<ts>__<id>&limit=`, `next_cursor`/`has_more`),
+  humanized server-side labels (`word_count_label`, `published_label`), and a
+  public `GET /api/v1/meta` build-version feed driving client reload-on-deploy.
+- **Readers**: per-page `width/height/aspect_ratio` manifests captured at fetch
+  time (zero-CLS aspect-ratio placeholders), next-chapter manifest+image
+  prefetch (user-tunable: none/partial/full) with in-flight promise reuse,
+  adjacent-strip `img.decode()` warming, throttled progress beacons.
+- **Offline/PWA**: service worker precaches the app shell, cache-first for
+  immutable pages (offline comic reading), network-first navigation with an
+  offline fallback; web app manifest included.
+
 ## supported sites (compiled-in)
 
 | Site | Method | Auth |
@@ -139,9 +163,12 @@ OpenAPI spec at `/api/v1/openapi.json`.
 | `/api/v1/auth/me` | GET | Current user |
 | `/api/v1/tokens` | GET/POST | List / issue bearer tokens |
 | `/api/v1/tokens/{id}` | DELETE | Revoke a token |
+| `/api/v1/meta` | GET | Build version/uptime (public, `no-store`) — reload-on-deploy feed |
 | `/api/v1/library?kind=text\|comic` | GET | Tracked series |
 | `/api/v1/library/{id}?kind=...` | GET | Series detail + chapters |
-| `/api/v1/chapters?unread=true` | GET | Chapter feed |
+| `/api/v1/library/{id}/page?kind=...` | GET | One round-trip aggregate: series + full chapter list + sources + read-state |
+| `/api/v1/chapters?unread=true` | GET | Chapter feed — keyset: `?cursor=&limit=&sort=newest\|oldest` → `next_cursor`/`has_more` (legacy `page=` still works) |
+| `/api/v1/read/chapter/{id}` | GET | Comic chapter page manifest (width/height/aspect_ratio per page, prev/next) |
 | `/api/v1/chapters/{id}` | GET | Chapter metadata |
 | `/api/v1/chapters/{id}/content` | GET | Cached chapter HTML |
 | `/api/v1/chapters/{id}/read` | POST | Mark chapter read |

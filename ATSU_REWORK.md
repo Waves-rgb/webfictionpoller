@@ -1,5 +1,7 @@
 # ATSU_REWORK — Transplanting the atsu.moe performance architecture
 
+**Status: COMPLETE (2026-11-10).** All waves executed, merged to master, full suite green (`go test ./...` = 14 pkgs ok), and verified live on the wire (17-point smoke test: br/gzip negotiation, 304 round-trips on static + API, Server-Timing, immutable assets, meta/version-takeover feed, aggregate + keyset endpoints with real rows, SW interpolation).
+
 **Source model:** reverse-engineering of https://atsu.moe (see `~/Projects/atsumaru-reverse/REPORT.md` + `findings/`).
 **Scope:** rework webfiction_poller's internals & architecture for efficiency, responsiveness, reliability — following the atsu.moe model of *choreography, not magic*: one round-trip per screen, keyset pagination, zero-CLS image manifests, immutable caching + version takeover, prefetching the next unit of consumption.
 
@@ -60,3 +62,15 @@ Merge, wire SW routes, `go build && go vet && gofmt && go test ./...` green, REA
 - Typesense-class full-text local search index
 - base62/cuid2 ID re-scheme (breaking, zero payoff for a private deployment)
 - Renaming existing DTO fields (iOS client plan consumes them; new fields are additive)
+
+## As-built notes (deviations from the plan worth remembering)
+
+- Cursor tokens are `<unix-nanos>__<chapterID>` (nanos, not secs — same-second truncation provably skipped rows; `datetime()`-wrapped comparison on SQLite because `created_at` is stored naive).
+- `GetSeriesView` keeps its `Chapters` field (30 per series) but via ONE window-function query — a test depends on the shape.
+- `SaveComicPage` kept its old signature (pinned by the v1 Store interface); dims decode happens inside it; `SaveComicPageWithDims` added for explicit callers. Zero-dim re-saves never clobber captured dims (`CASE WHEN EXCLUDED.width > 0`).
+- safefetch's SSRF guard became a RoundTripper on the shared transport — it now also checks every redirect hop (strictly safer than the old dial-time check).
+- `/api/v1/meta` is public + `no-store` (version takeover polls it from pre-auth pages).
+- sw.js serves with `no-cache` and the `__BUILD_VERSION__` placeholder interpolated to `version.Commit()` per request; cache name `wfp-shell-<commit>`.
+- Known accepted wart: `published_label`/`word_count_label` age between requests → ETag churn on `/chapters` (never a *stale* 304; bytes are hashed at write time).
+- Pre-existing gofmt drift in 10 untouched files left as-is (baseline state).
+

@@ -54,6 +54,10 @@ func (s *Server) SetBlobStore(b blob.Store) { s.blob = b }
 // for the /meta endpoint.
 var processStartedAt = time.Now()
 
+// comicPageClientV1 fetches page images from upstream providers on the
+// shared pooled transport (mirrors handlers.comicPageClient).
+var comicPageClientV1 = httpx.NewOutboundClient(30 * time.Second)
+
 // Routes returns the /api/v1 subrouter. authz is the middleware chain that
 // applies to every authenticated route; the /auth/* group is gated separately
 // by HasUsersGate so login is reachable on first run.
@@ -1381,7 +1385,7 @@ func fetchAndCacheComicPageV1(ctx context.Context, store Store, provider comics.
 	if err != nil {
 		return err
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := comicPageClientV1.Do(req)
 	if err != nil {
 		return err
 	}
