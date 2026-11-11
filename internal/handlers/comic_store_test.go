@@ -3,12 +3,27 @@ package handlers
 import (
 	"bytes"
 	"context"
+	"fmt"
+	"image"
+	"image/png"
 	"os"
+	"strconv"
 	"testing"
 
 	"github.com/linuxnoodle/webfictionpoller/internal/blob"
 	"github.com/linuxnoodle/webfictionpoller/internal/models"
 )
+
+// testPNGBytes encodes a minimal w×h PNG so dimension decode paths run
+// against real image headers without network fixtures.
+func testPNGBytes(t *testing.T, w, h int) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, w, h))); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
 
 // newTestStoreWithBlob builds a Store backed by both a test DB (Postgres when
 // WFP_TEST_PG is set, else a temp SQLite file) and a temp filesystem blob
@@ -45,7 +60,9 @@ func addComicSeriesForTest(t *testing.T, s *Store, title string) (seriesID, chap
 		t.Fatal(err)
 	}
 	if _, err := s.UpsertComicChapters(sid, []models.ComicChapter{
-		{SourceID: "ch-1", Title: "Ch 1", ChapterNum: "1"},
+		// comic_chapters.source_id is globally unique, so namespace it by the
+		// series title — tests adding more than one series must not collide.
+		{SourceID: "ch-1-" + title, Title: "Ch 1", ChapterNum: "1"},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -199,5 +216,223 @@ func TestLegacyPathStoresInDBWhenNoBlob(t *testing.T) {
 	}
 	if !bytes.Equal(got, payload) {
 		t.Errorf("legacy roundtrip mismatch: %q vs %q", got, payload)
+	}
+}
+
+func TestUpsertComicChaptersBatchedIdempotent(t *testing.T) {
+	s, _ := newTestStoreWithBlob(t)
+	sid, err := s.AddComicSeries(models.ComicSeries{
+		SourceID:     "src-batch",
+		Title:        "Batch",
+		SourceURL:    "https://mangadex.org/title/src-batch",
+		ProviderName: "mangadex",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 150 chapters crosses the 100-row chunking boundary.
+	const n = 150
+	chapters := make([]models.ComicChapter, n)
+	for i := range chapters {
+		chapters[i] = models.ComicChapter{
+			SourceID:   fmt.Sprintf("ch-%03d", i),
+			Title:      fmt.Sprintf("Ch %d", i),
+			ChapterNum: strconv.Itoa(i),
+			Pages:      10,
+		}
+	}
+
+	inserted, err := s.UpsertComicChapters(sid, chapters)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inserted != n {
+		t.Fatalf("first upsert inserted %d, want %d", inserted, n)
+	}
+	got, err := s.GetComicChapters(sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != n {
+		t.Fatalf("after first upsert: %d chapters, want %d", len(got), n)
+	}
+
+	// User state must survive re-upsert.
+	firstID := got[0].ID
+	if err := s.MarkComicChapterRead(firstID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Second call: same chapters (with a changed title on one) + one new row.
+	chapters[7].Title = "Ch 7 (renamed)"
+	chapters = append(chapters, models.ComicChapter{SourceID: "ch-extra", Title: "Extra", ChapterNum: "999"})
+	inserted, err = s.UpsertComicChapters(sid, chapters)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inserted != 1 {
+		t.Fatalf("second upsert inserted %d, want 1", inserted)
+	}
+	got, err = s.GetComicChapters(sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != n+1 {
+		t.Fatalf("after second upsert: %d chapters, want %d (no dupes)", len(got), n+1)
+	}
+	bySource := make(map[string]models.ComicChapter, len(got))
+	for _, ch := range got {
+		bySource[ch.SourceID] = ch
+	}
+	if bySource["ch-007"].Title != "Ch 7 (renamed)" {
+		t.Errorf("existing chapter not updated: title %q", bySource["ch-007"].Title)
+	}
+	if !bySource["ch-000"].IsRead {
+		t.Error("is_read state lost after re-upsert")
+	}
+}
+
+func TestGetComicChapterCountsBatchMatchesPerSeries(t *testing.T) {
+	s, _ := newTestStoreWithBlob(t)
+
+	var ids []int64
+	want := map[int64]ComicChapterCounts{}
+	for _, series := range []string{"CountsA", "CountsB"} {
+		sid, chapterID := addComicSeriesForTest(t, s, series) // 1 chapter each
+		// CountsA gets 2 more chapters; CountsB gets none.
+		if series == "CountsA" {
+			if _, err := s.UpsertComicChapters(sid, []models.ComicChapter{
+				{SourceID: "ch-2", Title: "Ch 2", ChapterNum: "2"},
+				{SourceID: "ch-3", Title: "Ch 3", ChapterNum: "3"},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.MarkComicChapterRead(chapterID); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.MarkComicChapterDownloaded(chapterID); err != nil {
+				t.Fatal(err)
+			}
+			want[sid] = ComicChapterCounts{Total: 3, Read: 1, Downloaded: 1}
+		} else {
+			want[sid] = ComicChapterCounts{Total: 1}
+		}
+		ids = append(ids, sid)
+	}
+	// A series id with no chapters at all: batch must simply omit it.
+	ids = append(ids, 999999)
+
+	batch, err := s.GetComicChapterCountsBatch(ids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(batch) != len(want) {
+		t.Fatalf("batch returned %d series, want %d", len(batch), len(want))
+	}
+	for sid, w := range want {
+		got := batch[sid]
+		if got != w {
+			t.Errorf("series %d batch counts = %+v, want %+v", sid, got, w)
+		}
+		// Cross-check against the per-series query the batch replaces.
+		total, read, downloaded, err := s.GetComicChapterCounts(sid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if total != w.Total || read != w.Read || downloaded != w.Downloaded {
+			t.Errorf("series %d per-series counts (%d,%d,%d) disagree with batch %+v",
+				sid, total, read, downloaded, w)
+		}
+	}
+	if _, ok := batch[999999]; ok {
+		t.Error("chapter-less series should be absent from batch map")
+	}
+}
+
+func TestSaveComicPageWithDimsRoundTrip(t *testing.T) {
+	s, _ := newTestStoreWithBlob(t)
+	_, chapterID := addComicSeriesForTest(t, s, "DimsRoundTrip")
+
+	if err := s.SaveComicPageWithDims(chapterID, 0, "https://up/img/0.jpg", []byte("x"), "image/webp", 800, 1200); err != nil {
+		t.Fatal(err)
+	}
+	pages, err := s.GetComicChapterPages(chapterID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pages) != 1 {
+		t.Fatalf("expected 1 page, got %d", len(pages))
+	}
+	p := pages[0]
+	if p.Width != 800 || p.Height != 1200 {
+		t.Errorf("dims roundtrip: got %dx%d, want 800x1200", p.Width, p.Height)
+	}
+	if p.ContentType != "image/webp" {
+		t.Errorf("content type = %q, want image/webp", p.ContentType)
+	}
+}
+
+func TestSaveComicPageDecodesDimsFromBytes(t *testing.T) {
+	s, _ := newTestStoreWithBlob(t)
+	_, chapterID := addComicSeriesForTest(t, s, "DimsDecode")
+
+	// Legacy signature: dims must be sniffed from the encoded image.
+	if err := s.SaveComicPage(chapterID, 0, "u", testPNGBytes(t, 3, 2), "image/png"); err != nil {
+		t.Fatal(err)
+	}
+	pages, err := s.GetComicChapterPages(chapterID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pages) != 1 || pages[0].Width != 3 || pages[0].Height != 2 {
+		t.Fatalf("expected decoded dims 3x2, got %+v", pages)
+	}
+}
+
+func TestSaveComicPageWithDimsZeroDoesNotClobber(t *testing.T) {
+	s, _ := newTestStoreWithBlob(t)
+	_, chapterID := addComicSeriesForTest(t, s, "DimsClobber")
+
+	if err := s.SaveComicPageWithDims(chapterID, 0, "u", nil, "", 640, 960); err != nil {
+		t.Fatal(err)
+	}
+	// Metadata-only re-save (page enumeration) must not zero known dims.
+	if err := s.SaveComicPageWithDims(chapterID, 0, "u2", nil, "", 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	_, w, h := s.GetComicPageMeta(chapterID, 0)
+	if w != 640 || h != 960 {
+		t.Errorf("dims clobbered by zero-dim save: got %dx%d, want 640x960", w, h)
+	}
+}
+
+func TestBackfillComicPageDims(t *testing.T) {
+	s, _ := newTestStoreWithBlob(t)
+	_, chapterID := addComicSeriesForTest(t, s, "DimsBackfill")
+
+	// Page saved before dims existed: 0x0.
+	if err := s.SaveComicPageWithDims(chapterID, 0, "u", []byte("x"), "image/jpeg", 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.BackfillComicPageDims(chapterID, 0, 3, 2); err != nil {
+		t.Fatal(err)
+	}
+	_, w, h := s.GetComicPageMeta(chapterID, 0)
+	if w != 3 || h != 2 {
+		t.Fatalf("backfill: got %dx%d, want 3x2", w, h)
+	}
+
+	// A later backfill must not overwrite recorded dims, and zero dims are a
+	// no-op.
+	if err := s.BackfillComicPageDims(chapterID, 0, 9, 9); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.BackfillComicPageDims(chapterID, 0, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	_, w, h = s.GetComicPageMeta(chapterID, 0)
+	if w != 3 || h != 2 {
+		t.Errorf("backfill overwrote dims: got %dx%d, want 3x2", w, h)
 	}
 }

@@ -6,14 +6,39 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"image"
 	"io"
 	"io/fs"
 	"net/http"
+	"strings"
 	"time"
+
+	// Image format registration for decodeImageDims: DecodeConfig only needs
+	// the header, so decoding dimensions of even huge pages stays cheap.
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
+
+	_ "golang.org/x/image/webp"
 
 	"github.com/linuxnoodle/webfictionpoller/internal/blob"
 	"github.com/linuxnoodle/webfictionpoller/internal/comics"
 )
+
+// decodeImageDims returns the pixel dimensions of an encoded image without
+// decoding the bitmap (image.DecodeConfig reads only the header). AVIF is not
+// registered, so AVIF pages yield 0x0 — callers tolerate that and rely on the
+// lazy backfill path remaining zero.
+func decodeImageDims(data []byte) (width, height int) {
+	if len(data) == 0 {
+		return 0, 0
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return 0, 0
+	}
+	return cfg.Width, cfg.Height
+}
 
 func (s *Store) AddComicSeries(series comics.ComicSeries) (int64, error) {
 	var id int64
@@ -109,20 +134,114 @@ func (s *Store) GetComicChapterCounts(seriesID int64) (total, read, downloaded i
 	return
 }
 
-func (s *Store) UpsertComicChapters(seriesID int64, chapters []comics.ComicChapter) (int, error) {
-	inserted := 0
-	for _, ch := range chapters {
-		result, err := s.db.Exec(`
-			INSERT INTO comic_chapters (series_id, source_id, title, chapter_num, volume_num, source_url, pages, published_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-			ON CONFLICT DO NOTHING
-		`, seriesID, ch.SourceID, ch.Title, ch.ChapterNum, ch.VolumeNum, ch.SourceURL, ch.Pages, ch.PublishedAt)
+// ComicChapterCounts holds the per-series chapter tallies returned by
+// GetComicChapterCountsBatch.
+type ComicChapterCounts struct {
+	Total      int
+	Read       int
+	Downloaded int
+}
+
+// GetComicChapterCountsBatch returns total/read/downloaded chapter counts for
+// every requested series in one GROUP BY query, replacing the per-series N+1
+// pattern in the library listing. Series with no chapters are absent from the
+// map — callers treat a missing key as zero counts.
+func (s *Store) GetComicChapterCountsBatch(seriesIDs []int64) (map[int64]ComicChapterCounts, error) {
+	result := make(map[int64]ComicChapterCounts, len(seriesIDs))
+	const chunk = 500 // keep the IN-list under SQLite's 999-parameter limit
+	for start := 0; start < len(seriesIDs); start += chunk {
+		end := min(start+chunk, len(seriesIDs))
+		batch := seriesIDs[start:end]
+
+		var sb strings.Builder
+		sb.WriteString(`
+			SELECT series_id, COUNT(*),
+				COALESCE(SUM(CASE WHEN is_read THEN 1 ELSE 0 END), 0),
+				COALESCE(SUM(CASE WHEN downloaded THEN 1 ELSE 0 END), 0)
+			FROM comic_chapters WHERE series_id IN (`)
+		args := make([]interface{}, 0, len(batch))
+		for i, id := range batch {
+			if i > 0 {
+				sb.WriteString(", ")
+			}
+			sb.WriteString("?")
+			args = append(args, id)
+		}
+		sb.WriteString(") GROUP BY series_id")
+
+		rows, err := s.db.Query(sb.String(), args...)
 		if err != nil {
-			return inserted, err
+			return nil, err
 		}
-		if n, _ := result.RowsAffected(); n > 0 {
-			inserted++
+		for rows.Next() {
+			var id int64
+			var c ComicChapterCounts
+			if err := rows.Scan(&id, &c.Total, &c.Read, &c.Downloaded); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			result[id] = c
 		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+	}
+	return result, nil
+}
+
+// UpsertComicChapters inserts new chapters and updates existing ones (matched
+// by the globally-unique comic_chapters.source_id) using batched multi-VALUES
+// INSERT statements instead of one INSERT per row. Chunking at 100 rows keeps
+// the placeholder count (rows * 8 columns) under SQLite's 999-variable limit.
+// Returns the number of newly inserted rows; user state (is_read, downloaded)
+// is never touched by the update.
+func (s *Store) UpsertComicChapters(seriesID int64, chapters []comics.ComicChapter) (int, error) {
+	if len(chapters) == 0 {
+		return 0, nil
+	}
+	var before int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM comic_chapters WHERE series_id = ?`, seriesID).Scan(&before); err != nil {
+		return 0, err
+	}
+
+	const chunk = 100
+	for start := 0; start < len(chapters); start += chunk {
+		end := min(start+chunk, len(chapters))
+		batch := chapters[start:end]
+
+		var sb strings.Builder
+		sb.WriteString(`
+			INSERT INTO comic_chapters (series_id, source_id, title, chapter_num, volume_num, source_url, pages, published_at)
+			VALUES `)
+		args := make([]interface{}, 0, len(batch)*8)
+		for i, ch := range batch {
+			if i > 0 {
+				sb.WriteString(", ")
+			}
+			sb.WriteString("(?, ?, ?, ?, ?, ?, ?, ?)")
+			args = append(args, seriesID, ch.SourceID, ch.Title, ch.ChapterNum, ch.VolumeNum, ch.SourceURL, ch.Pages, ch.PublishedAt)
+		}
+		sb.WriteString(`
+			ON CONFLICT (source_id) DO UPDATE SET
+				title = EXCLUDED.title,
+				chapter_num = EXCLUDED.chapter_num,
+				volume_num = EXCLUDED.volume_num,
+				source_url = EXCLUDED.source_url,
+				pages = EXCLUDED.pages,
+				published_at = EXCLUDED.published_at`)
+		if _, err := s.db.Exec(sb.String(), args...); err != nil {
+			return 0, err
+		}
+	}
+
+	var after int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM comic_chapters WHERE series_id = ?`, seriesID).Scan(&after); err != nil {
+		return 0, err
+	}
+	inserted := after - before
+	if inserted < 0 {
+		inserted = 0
 	}
 	return inserted, nil
 }
@@ -174,21 +293,38 @@ func (s *Store) MarkComicChapterDownloaded(chapterID int64) error {
 	return err
 }
 
+// SaveComicPage stores one comic page with dimensions decoded from the image
+// bytes (zero when undecodable). Kept with this exact signature because the
+// api/v1 Store interface pins it — new callers that already know the
+// dimensions should prefer SaveComicPageWithDims to avoid the header sniff.
 func (s *Store) SaveComicPage(chapterID int64, pageIndex int, imageURL string, data []byte, contentType string) error {
-	// Always record metadata (page_index + image_url + content_type) in the DB
-	// so listings stay queryable. Image bytes go to the blob store when present;
-	// we fall back to the legacy comic_pages.data BLOB column only when no
-	// blob store is wired (tests, very old installs).
+	width, height := decodeImageDims(data)
+	return s.SaveComicPageWithDims(chapterID, pageIndex, imageURL, data, contentType, width, height)
+}
+
+// SaveComicPageWithDims is SaveComicPage with explicit pixel dimensions.
+// Zero width/height are allowed (metadata-only saves pass none); they are
+// backfilled lazily on first serve (see BackfillComicPageDims).
+func (s *Store) SaveComicPageWithDims(chapterID int64, pageIndex int, imageURL string, data []byte, contentType string, width, height int) error {
+	// Always record metadata (page_index + image_url + content_type + dims) in
+	// the DB so listings stay queryable. Image bytes go to the blob store when
+	// present; we fall back to the legacy comic_pages.data BLOB column only when
+	// no blob store is wired (tests, very old installs).
 	hasBlob := s.blob != nil && len(data) > 0
 	var dataArg interface{}
 	if !hasBlob {
 		dataArg = data // legacy path: store bytes inline
 	}
 	if _, err := s.db.Exec(`
-		INSERT INTO comic_pages (chapter_id, page_index, image_url, data, content_type)
-		VALUES (?, ?, ?, ?, ?)
-		ON CONFLICT (chapter_id, page_index) DO UPDATE SET image_url = EXCLUDED.image_url, data = EXCLUDED.data, content_type = EXCLUDED.content_type
-	`, chapterID, pageIndex, imageURL, dataArg, contentType); err != nil {
+		INSERT INTO comic_pages (chapter_id, page_index, image_url, data, content_type, width, height)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (chapter_id, page_index) DO UPDATE SET
+			image_url = EXCLUDED.image_url,
+			data = EXCLUDED.data,
+			content_type = EXCLUDED.content_type,
+			width = CASE WHEN EXCLUDED.width > 0 THEN EXCLUDED.width ELSE comic_pages.width END,
+			height = CASE WHEN EXCLUDED.height > 0 THEN EXCLUDED.height ELSE comic_pages.height END
+	`, chapterID, pageIndex, imageURL, dataArg, contentType, width, height); err != nil {
 		return err
 	}
 	if hasBlob {
@@ -198,6 +334,21 @@ func (s *Store) SaveComicPage(chapterID int64, pageIndex int, imageURL string, d
 		}
 	}
 	return nil
+}
+
+// BackfillComicPageDims persists dimensions for a page saved before they were
+// captured (lazy backfill on serve). The `width = 0 AND height = 0` guard
+// means already-recorded dimensions are never overwritten, and a failed
+// decode (0x0) never writes.
+func (s *Store) BackfillComicPageDims(chapterID int64, pageIndex, width, height int) error {
+	if width <= 0 || height <= 0 {
+		return nil
+	}
+	_, err := s.db.Exec(`
+		UPDATE comic_pages SET width = ?, height = ?
+		WHERE chapter_id = ? AND page_index = ? AND width = 0 AND height = 0
+	`, width, height, chapterID, pageIndex)
+	return err
 }
 
 func (s *Store) GetComicPageData(chapterID int64, pageIndex int) ([]byte, string, error) {
@@ -261,6 +412,14 @@ func (s *Store) GetComicPageReader(ctx context.Context, chapterID int64, pageInd
 	return io.NopCloser(bytes.NewReader(data)), ct, nil
 }
 
+// GetComicPageMeta returns the stored metadata for one page: content type and
+// pixel dimensions. Best-effort — a missing row surfaces as zero values,
+// mirroring comicPageContentType.
+func (s *Store) GetComicPageMeta(chapterID int64, pageIndex int) (contentType string, width, height int) {
+	_ = s.db.QueryRow(`SELECT content_type, width, height FROM comic_pages WHERE chapter_id = ? AND page_index = ?`, chapterID, pageIndex).Scan(&contentType, &width, &height)
+	return contentType, width, height
+}
+
 // comicPageContentType looks up the stored content_type for a page. Used to
 // avoid re-detecting MIME on every serve.
 func (s *Store) comicPageContentType(chapterID int64, pageIndex int) string {
@@ -296,7 +455,7 @@ func PageBlobName(pageIndex int) string {
 
 func (s *Store) GetComicChapterPages(chapterID int64) ([]comics.ComicPage, error) {
 	rows, err := s.db.Query(`
-		SELECT page_index, image_url FROM comic_pages WHERE chapter_id = ?
+		SELECT page_index, image_url, width, height, content_type FROM comic_pages WHERE chapter_id = ?
 		ORDER BY page_index ASC
 	`, chapterID)
 	if err != nil {
@@ -307,7 +466,7 @@ func (s *Store) GetComicChapterPages(chapterID int64) ([]comics.ComicPage, error
 	var pages []comics.ComicPage
 	for rows.Next() {
 		var p comics.ComicPage
-		if err := rows.Scan(&p.Index, &p.ImageURL); err != nil {
+		if err := rows.Scan(&p.Index, &p.ImageURL, &p.Width, &p.Height, &p.ContentType); err != nil {
 			return nil, err
 		}
 		pages = append(pages, p)

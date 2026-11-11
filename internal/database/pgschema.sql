@@ -47,6 +47,8 @@ CREATE TABLE IF NOT EXISTS chapters (
 CREATE INDEX IF NOT EXISTS idx_chapters_series_id   ON chapters(series_id);
 CREATE INDEX IF NOT EXISTS idx_chapters_is_read     ON chapters(is_read);
 CREATE INDEX IF NOT EXISTS idx_chapters_published_at ON chapters(published_at);
+CREATE INDEX IF NOT EXISTS idx_chapters_unread      ON chapters(is_read) WHERE is_read = false;
+CREATE INDEX IF NOT EXISTS idx_chapters_feed        ON chapters(published_at DESC, id DESC);
 
 CREATE TABLE IF NOT EXISTS provider_configs (
     id                 BIGSERIAL PRIMARY KEY,
@@ -134,6 +136,8 @@ CREATE TABLE IF NOT EXISTS comic_pages (
     image_url    TEXT NOT NULL,
     data         BYTEA,
     content_type TEXT NOT NULL DEFAULT '',
+    width        INTEGER NOT NULL DEFAULT 0,
+    height       INTEGER NOT NULL DEFAULT 0,
     UNIQUE(chapter_id, page_index)
 );
 CREATE INDEX IF NOT EXISTS idx_comic_pages_chapter ON comic_pages(chapter_id);

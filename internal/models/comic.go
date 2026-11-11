@@ -22,7 +22,7 @@ type ComicSeries struct {
 type ComicChapter struct {
 	ID          int64  `json:"id"`
 	SeriesID    int64  `json:"series_id"`
-	SourceID    string  `json:"source_id"`
+	SourceID    string `json:"source_id"`
 	Title       string `json:"title"`
 	ChapterNum  string `json:"chapter_num,omitempty"`
 	VolumeNum   string `json:"volume_num,omitempty"`
@@ -34,8 +34,11 @@ type ComicChapter struct {
 }
 
 type ComicPage struct {
-	Index    int    `json:"index"`
-	ImageURL string `json:"image_url"`
+	Index       int    `json:"index"`
+	ImageURL    string `json:"image_url"`
+	Width       int    `json:"width"`
+	Height      int    `json:"height"`
+	ContentType string `json:"content_type,omitempty"`
 }
 
 type MangasPage struct {
