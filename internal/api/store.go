@@ -10,10 +10,12 @@ package api
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
@@ -48,9 +50,36 @@ type APIToken struct {
 // composes cleanly with the eventual Store refactor (Phase 2 remainder).
 type TokenStore struct {
 	db *db.DB
+
+	// verification cache: sha256(plaintext) → recently-verified token.
+	// bcrypt at rest stays the source of truth; the cache only skips the
+	// ~50ms re-hash for tokens already proven this TTL window. Entries are
+	// evicted on revoke and expire with the token.
+	mu    sync.Mutex
+	cache map[string]*cachedToken
 }
 
-func NewTokenStore(database *db.DB) *TokenStore { return &TokenStore{db: database} }
+// tokenCacheTTL bounds how long a verified plaintext may skip bcrypt.
+const tokenCacheTTL = 5 * time.Minute
+
+// markUsedInterval throttles last_used_at writes (previously one UPDATE per
+// authenticated request).
+const markUsedInterval = time.Minute
+
+type cachedToken struct {
+	tok          APIToken
+	verifiedAt   time.Time
+	lastMarkUsed time.Time
+}
+
+func NewTokenStore(database *db.DB) *TokenStore {
+	return &TokenStore{db: database, cache: make(map[string]*cachedToken)}
+}
+
+func tokenCacheKey(plaintext string) string {
+	sum := sha256.Sum256([]byte(plaintext))
+	return hex.EncodeToString(sum[:])
+}
 
 // IssueToken creates a new token for userID with the given label, persists
 // the bcrypt hash, and returns the plaintext token exactly once. Callers
@@ -98,7 +127,9 @@ func (s *TokenStore) IssueToken(ctx context.Context, userID int64, label, device
 
 // LookupToken finds the non-revoked, non-expired token whose hash matches
 // plaintext. The plaintext is compared in constant time at the bcrypt layer;
-// on a hit, last_used_at is updated and the record is returned.
+// on a hit, last_used_at is updated and the record is returned. Tokens
+// verified within tokenCacheTTL skip the bcrypt round via an in-memory
+// sha256-keyed cache (revocations evict immediately).
 //
 // Returns (nil, nil) when the token does not exist or has been revoked —
 // callers must not distinguish those cases from the client side.
@@ -106,6 +137,29 @@ func (s *TokenStore) LookupToken(ctx context.Context, plaintext string) (*APITok
 	if !strings.HasPrefix(plaintext, TokenPrefix) {
 		return nil, nil
 	}
+	now := time.Now()
+	key := tokenCacheKey(plaintext)
+
+	s.mu.Lock()
+	if e, ok := s.cache[key]; ok {
+		if now.Sub(e.verifiedAt) > tokenCacheTTL {
+			delete(s.cache, key)
+		} else if e.tok.ExpiresAt != nil && now.After(*e.tok.ExpiresAt) {
+			delete(s.cache, key)
+		} else {
+			tok := e.tok
+			if now.Sub(e.lastMarkUsed) > markUsedInterval {
+				e.lastMarkUsed = now
+				s.mu.Unlock()
+				s.markUsed(ctx, tok.ID)
+			} else {
+				s.mu.Unlock()
+			}
+			return &tok, nil
+		}
+	}
+	s.mu.Unlock()
+
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, user_id, token_hash, label, device_id, created_at, last_used_at, expires_at, revoked_at
 		FROM api_tokens
@@ -118,7 +172,7 @@ func (s *TokenStore) LookupToken(ctx context.Context, plaintext string) (*APITok
 	// running bcrypt (slow) and BEFORE issuing the markUsed UPDATE. With
 	// SetMaxOpenConns(1) holding the connection across these would deadlock.
 	type candidate struct {
-		t  APIToken
+		t   APIToken
 		raw []byte
 	}
 	var candidates []candidate
@@ -140,6 +194,9 @@ func (s *TokenStore) LookupToken(ctx context.Context, plaintext string) (*APITok
 			continue
 		}
 		if bcrypt.CompareHashAndPassword(c.raw, []byte(plaintext)) == nil {
+			s.mu.Lock()
+			s.cache[key] = &cachedToken{tok: c.t, verifiedAt: now, lastMarkUsed: now}
+			s.mu.Unlock()
 			s.markUsed(ctx, c.t.ID)
 			return &c.t, nil
 		}
@@ -188,6 +245,15 @@ func (s *TokenStore) RevokeToken(ctx context.Context, tokenID, userID int64) err
 	if n == 0 {
 		return ErrTokenNotFound
 	}
+	// Evict any cached verification for this token so revocation is
+	// effective on the very next request, not after the TTL.
+	s.mu.Lock()
+	for k, e := range s.cache {
+		if e.tok.ID == tokenID {
+			delete(s.cache, k)
+		}
+	}
+	s.mu.Unlock()
 	return nil
 }
 

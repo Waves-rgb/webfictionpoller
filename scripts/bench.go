@@ -32,9 +32,9 @@ func (h *headerFlags) Set(v string) error {
 }
 
 type result struct {
-	ttfb  time.Duration
-	total time.Duration
-	bytes int64
+	ttfb   time.Duration
+	total  time.Duration
+	bytes  int64
 	status int
 }
 
