@@ -307,6 +307,48 @@ type comicSeriesPageSeries struct {
 	UnreadCount  int `json:"unread_count"`
 }
 
+// --- Comic reading manifest (atsu /api/read/chapter pattern) ---
+
+// readChapterChapter is the minimal chapter header for the reader manifest.
+type readChapterChapter struct {
+	ID         int64  `json:"id"`
+	SeriesID   int64  `json:"series_id"`
+	Title      string `json:"title"`
+	ChapterNum string `json:"chapter_num,omitempty"`
+	VolumeNum  string `json:"volume_num,omitempty"`
+}
+
+// readChapterPage is one manifest page row. URL points at the local
+// /comics/page/{chapterID}/{index} image endpoint (ETag + immutable), and
+// the dimensions power aspect-ratio placeholders before images arrive.
+type readChapterPage struct {
+	Index       int     `json:"index"`
+	URL         string  `json:"url"`
+	Width       int     `json:"width"`
+	Height      int     `json:"height"`
+	AspectRatio float64 `json:"aspect_ratio"`
+	ContentType string  `json:"content_type,omitempty"`
+}
+
+// readChapterResponse is the whole reader screen in one payload. The
+// adjacent-chapter ids are omitted entirely when there is no such chapter.
+type readChapterResponse struct {
+	Chapter       readChapterChapter `json:"chapter"`
+	Pages         []readChapterPage  `json:"pages"`
+	PrevChapterID int64              `json:"prev_chapter_id,omitempty"`
+	NextChapterID int64              `json:"next_chapter_id,omitempty"`
+	Downloaded    bool               `json:"downloaded"`
+}
+
+// aspectRatio returns width/height, or 0 when the height is unknown so the
+// client falls back to a default placeholder shape.
+func aspectRatio(w, h int) float64 {
+	if h <= 0 {
+		return 0
+	}
+	return float64(w) / float64(h)
+}
+
 // --- Parsing helpers (kept here so the server file imports stay minimal) ---
 
 func parseID(s string) (int64, error) {

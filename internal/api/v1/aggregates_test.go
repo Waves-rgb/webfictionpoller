@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -22,10 +24,14 @@ func TestMetaEndpoint(t *testing.T) {
 	srv, _, db, _, _ := setupServer(t)
 	mux := newAuthenticatedMux(t, srv, db)
 
-	// No token -> 401 (meta lives in the authed group like every other route).
+	// /meta is public next to /openapi.json: version-takeover polls run from
+	// any page state, before a token exists.
 	resp := do(t, mux, "GET", "/api/v1/meta", "", nil)
-	if resp.Code != http.StatusUnauthorized {
-		t.Fatalf("meta without token: %d (want 401)", resp.Code)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("meta without token: %d (want 200 public), body=%s", resp.Code, resp.Body.String())
+	}
+	if cc := resp.Header().Get("Cache-Control"); cc != "no-store" {
+		t.Errorf("meta Cache-Control = %q, want no-store", cc)
 	}
 
 	tok := issueTestToken(t, db)
@@ -321,6 +327,152 @@ func TestLibraryPageComicAggregate(t *testing.T) {
 	}
 	if page.Chapters[0].Pages != 10 {
 		t.Errorf("chapters[0].pages = %d, want 10", page.Chapters[0].Pages)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// GET /api/v1/read/chapter/{id} — comic reader manifest
+// ---------------------------------------------------------------------------
+
+type manifestPage struct {
+	Index       int     `json:"index"`
+	URL         string  `json:"url"`
+	Width       int     `json:"width"`
+	Height      int     `json:"height"`
+	AspectRatio float64 `json:"aspect_ratio"`
+	ContentType string  `json:"content_type"`
+}
+
+type manifestResponse struct {
+	Chapter struct {
+		ID         int64  `json:"id"`
+		SeriesID   int64  `json:"series_id"`
+		Title      string `json:"title"`
+		ChapterNum string `json:"chapter_num"`
+	} `json:"chapter"`
+	Pages         []manifestPage `json:"pages"`
+	PrevChapterID int64          `json:"prev_chapter_id"`
+	NextChapterID int64          `json:"next_chapter_id"`
+	Downloaded    bool           `json:"downloaded"`
+}
+
+func TestReadChapterManifest(t *testing.T) {
+	srv, _, db, store, _, _ := setupServerWithStore(t)
+	mux := newAuthenticatedMux(t, srv, db)
+
+	// Requires auth like every reader endpoint.
+	resp := do(t, mux, "GET", "/api/v1/read/chapter/1", "", nil)
+	if resp.Code != http.StatusUnauthorized {
+		t.Fatalf("read/chapter without token: %d (want 401)", resp.Code)
+	}
+
+	sid, err := store.AddComicSeries(models.ComicSeries{
+		SourceID:     "rc-1",
+		Title:        "Manifest Test",
+		SourceURL:    "https://mangadex.org/title/rc-1",
+		ProviderName: "mangadex",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.UpsertComicChapters(sid, []models.ComicChapter{
+		{SourceID: "rcc-1", Title: "Ch 1", ChapterNum: "1"},
+		{SourceID: "rcc-2", Title: "Ch 2", ChapterNum: "2"},
+		{SourceID: "rcc-3", Title: "Ch 3", ChapterNum: "3"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	chapters, err := store.GetComicChapters(sid)
+	if err != nil || len(chapters) != 3 {
+		t.Fatalf("comic chapters: %v %d", err, len(chapters))
+	}
+	mid := chapters[1].ID
+	// Page 0 with dimensions, page 1 without (aspect_ratio must fall back
+	// to 0), plus a distinct content type per page.
+	if err := store.SaveComicPageWithDims(mid, 0, "https://img.example/p0", []byte("fake0"), "image/webp", 800, 1200); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveComicPageWithDims(mid, 1, "https://img.example/p1", []byte("fake1"), "image/jpeg", 0, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	tok := issueTestToken(t, db)
+	resp = do(t, mux, "GET", "/api/v1/read/chapter/"+itoa(mid), tok, nil)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("read/chapter: %d, body=%s", resp.Code, resp.Body.String())
+	}
+	var m manifestResponse
+	if err := json.Unmarshal(resp.Body.Bytes(), &m); err != nil {
+		t.Fatal(err)
+	}
+	if m.Chapter.ID != mid || m.Chapter.SeriesID != sid {
+		t.Errorf("chapter header wrong: %+v", m.Chapter)
+	}
+	if m.Chapter.Title != "Ch 2" || m.Chapter.ChapterNum != "2" {
+		t.Errorf("chapter title/num = %q/%q", m.Chapter.Title, m.Chapter.ChapterNum)
+	}
+	if len(m.Pages) != 2 {
+		t.Fatalf("pages len = %d, want 2", len(m.Pages))
+	}
+	if got := m.Pages[0].URL; got != "/comics/page/"+itoa(mid)+"/0" {
+		t.Errorf("pages[0].url = %q", got)
+	}
+	if m.Pages[0].Width != 800 || m.Pages[0].Height != 1200 {
+		t.Errorf("pages[0] dims = %dx%d, want 800x1200", m.Pages[0].Width, m.Pages[0].Height)
+	}
+	if want := 800.0 / 1200.0; m.Pages[0].AspectRatio != want {
+		t.Errorf("pages[0].aspect_ratio = %v, want %v", m.Pages[0].AspectRatio, want)
+	}
+	if m.Pages[0].ContentType != "image/webp" {
+		t.Errorf("pages[0].content_type = %q, want image/webp", m.Pages[0].ContentType)
+	}
+	if m.Pages[1].AspectRatio != 0 {
+		t.Errorf("pages[1].aspect_ratio = %v, want 0 for unknown height", m.Pages[1].AspectRatio)
+	}
+	if m.PrevChapterID != chapters[0].ID {
+		t.Errorf("prev_chapter_id = %d, want %d", m.PrevChapterID, chapters[0].ID)
+	}
+	if m.NextChapterID != chapters[2].ID {
+		t.Errorf("next_chapter_id = %d, want %d", m.NextChapterID, chapters[2].ID)
+	}
+	if m.Downloaded {
+		t.Error("downloaded = true, want false")
+	}
+
+	// Served via WriteJSONCached: weak ETag present and a matching
+	// If-None-Match short-circuits to an empty 304.
+	etag := resp.Header().Get("Etag")
+	if etag == "" {
+		t.Fatal("Etag header missing on read/chapter response")
+	}
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/read/chapter/"+itoa(mid), nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("If-None-Match", etag)
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, req)
+	if w.Code != http.StatusNotModified {
+		t.Fatalf("If-None-Match round trip: %d (want 304)", w.Code)
+	}
+	if w.Body.Len() != 0 {
+		t.Errorf("304 body = %q, want empty", w.Body.String())
+	}
+
+	// First chapter omits prev_chapter_id entirely (omitempty on 0).
+	resp = do(t, mux, "GET", "/api/v1/read/chapter/"+itoa(chapters[0].ID), tok, nil)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("first chapter: %d, body=%s", resp.Code, resp.Body.String())
+	}
+	if strings.Contains(resp.Body.String(), "prev_chapter_id") {
+		t.Errorf("first chapter body contains prev_chapter_id: %s", resp.Body.String())
+	}
+	if !strings.Contains(resp.Body.String(), "next_chapter_id") {
+		t.Error("first chapter body missing next_chapter_id")
+	}
+
+	// Unknown chapter -> 404.
+	resp = do(t, mux, "GET", "/api/v1/read/chapter/99999", tok, nil)
+	if resp.Code != http.StatusNotFound {
+		t.Errorf("unknown chapter: %d (want 404)", resp.Code)
 	}
 }
 

@@ -11,14 +11,21 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
 	"github.com/linuxnoodle/webfictionpoller/internal/comics"
 	"github.com/linuxnoodle/webfictionpoller/internal/download"
+	"github.com/linuxnoodle/webfictionpoller/internal/httpx"
 	"github.com/linuxnoodle/webfictionpoller/internal/logging"
 	"github.com/linuxnoodle/webfictionpoller/internal/models"
 )
+
+// comicPageClient fetches page images from upstream providers. Package-level
+// so every chapter download shares one pooled, tuned transport instead of
+// http.DefaultClient's per-process defaults.
+var comicPageClient = httpx.NewOutboundClient(30 * time.Second)
 
 var comicProviders = map[string]comics.ComicProvider{}
 
@@ -862,7 +869,7 @@ func fetchAndCacheComicPage(ctx context.Context, store *Store, provider comics.C
 	if err != nil {
 		return err
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := comicPageClient.Do(req)
 	if err != nil {
 		return err
 	}

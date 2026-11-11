@@ -19,6 +19,7 @@ import (
 	"github.com/linuxnoodle/webfictionpoller/internal/db"
 	"github.com/linuxnoodle/webfictionpoller/internal/download"
 	"github.com/linuxnoodle/webfictionpoller/internal/handlers"
+	"github.com/linuxnoodle/webfictionpoller/internal/httpx"
 	"github.com/linuxnoodle/webfictionpoller/internal/logging"
 	"github.com/linuxnoodle/webfictionpoller/internal/models"
 	"github.com/linuxnoodle/webfictionpoller/internal/plugin"
@@ -60,6 +61,10 @@ func (s *Server) Routes(authz func(http.Handler) http.Handler, hasUsersGate func
 	r := chi.NewRouter()
 	r.Get("/openapi.json", s.openAPISpec)
 
+	// /meta is public: version-takeover polls run from any page state, before
+	// a token exists, and the payload carries nothing sensitive.
+	r.Get("/meta", s.serverMeta)
+
 	// /auth/login is always public — it's how clients obtain a token.
 	r.Post("/auth/login", s.authLogin)
 
@@ -67,9 +72,6 @@ func (s *Server) Routes(authz func(http.Handler) http.Handler, hasUsersGate func
 		r.Use(authz)
 		r.Get("/auth/me", s.authMe)
 		r.Post("/auth/logout", s.authLogout)
-
-		// Build/runtime metadata.
-		r.Get("/meta", s.serverMeta)
 
 		// Token management (must be authenticated as a user, not just any token).
 		r.Get("/tokens", s.listTokens)
@@ -90,6 +92,7 @@ func (s *Server) Routes(authz func(http.Handler) http.Handler, hasUsersGate func
 		r.Get("/chapters/{id}/content", s.chapterContent)
 		r.Post("/chapters/{id}/cache", s.cacheChapterContent)
 		r.Post("/chapters/{id}/read", s.chapterMarkRead)
+		r.Get("/read/chapter/{id}", s.readChapter)
 		r.Get("/unread-count", s.unreadCount)
 
 		// Polling status / triggers.
@@ -198,10 +201,13 @@ func (s *Server) authLogout(w http.ResponseWriter, r *http.Request) {
 }
 
 // serverMeta reports build/runtime metadata: clients can show a version
-// badge and detect server restarts without scraping pages.
+// badge and detect server restarts without scraping pages. Public (no auth)
+// because version-takeover polls fire from any page state, including logged
+// out; no-store because started_at must never be served stale.
 //
 //	GET /api/v1/meta
 func (s *Server) serverMeta(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	api.WriteJSON(w, http.StatusOK, map[string]interface{}{
 		"build_version": version.Commit(),
 		"commit":        version.Commit(),
@@ -292,7 +298,7 @@ func (s *Server) libraryIndex(w http.ResponseWriter, r *http.Request) {
 		for _, ser := range series {
 			out = append(out, toSeriesSummary(ser))
 		}
-		api.WriteJSON(w, http.StatusOK, map[string]interface{}{"series": out, "kind": "text"})
+		httpx.WriteJSONCached(w, r, http.StatusOK, map[string]interface{}{"series": out, "kind": "text"})
 	case "comic":
 		series, err := s.store.ListComicSeries()
 		if err != nil {
@@ -303,7 +309,7 @@ func (s *Server) libraryIndex(w http.ResponseWriter, r *http.Request) {
 		for _, ser := range series {
 			out = append(out, toComicSeriesSummary(ser))
 		}
-		api.WriteJSON(w, http.StatusOK, map[string]interface{}{"series": out, "kind": "comic"})
+		httpx.WriteJSONCached(w, r, http.StatusOK, map[string]interface{}{"series": out, "kind": "comic"})
 	default:
 		api.WriteError(w, http.StatusBadRequest, "invalid_kind", "kind must be text or comic")
 	}
@@ -335,7 +341,7 @@ func (s *Server) libraryDetail(w http.ResponseWriter, r *http.Request) {
 		"series":   toSeriesSummary(*ser),
 		"chapters": toReaderChapters(chapters),
 	}
-	api.WriteJSON(w, http.StatusOK, resp)
+	httpx.WriteJSONCached(w, r, http.StatusOK, resp)
 }
 
 func (s *Server) comicLibraryDetail(w http.ResponseWriter, r *http.Request, id int64) {
@@ -353,7 +359,7 @@ func (s *Server) comicLibraryDetail(w http.ResponseWriter, r *http.Request, id i
 		"series":   toComicSeriesSummary(*ser),
 		"chapters": toComicChapters(chapters),
 	}
-	api.WriteJSON(w, http.StatusOK, resp)
+	httpx.WriteJSONCached(w, r, http.StatusOK, resp)
 }
 
 // ---------------------------------------------------------------------------
@@ -374,15 +380,15 @@ func (s *Server) libraryPage(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.URL.Query().Get("kind") {
 	case "", "text":
-		s.textLibraryPage(w, id)
+		s.textLibraryPage(w, r, id)
 	case "comic":
-		s.comicLibraryPage(w, id)
+		s.comicLibraryPage(w, r, id)
 	default:
 		api.WriteError(w, http.StatusBadRequest, "invalid_kind", "kind must be text or comic")
 	}
 }
 
-func (s *Server) textLibraryPage(w http.ResponseWriter, id int64) {
+func (s *Server) textLibraryPage(w http.ResponseWriter, r *http.Request, id int64) {
 	page, err := s.store.GetTextSeriesPage(id)
 	if err != nil {
 		api.WriteError(w, http.StatusInternalServerError, "db_error", err.Error())
@@ -446,10 +452,10 @@ func (s *Server) textLibraryPage(w http.ResponseWriter, id int64) {
 	if nextIdx >= 0 {
 		resp["next_chapter_id"] = page.Chapters[nextIdx].ID
 	}
-	api.WriteJSON(w, http.StatusOK, resp)
+	httpx.WriteJSONCached(w, r, http.StatusOK, resp)
 }
 
-func (s *Server) comicLibraryPage(w http.ResponseWriter, id int64) {
+func (s *Server) comicLibraryPage(w http.ResponseWriter, r *http.Request, id int64) {
 	page, err := s.store.GetComicSeriesPage(id)
 	if err != nil {
 		api.WriteError(w, http.StatusInternalServerError, "db_error", err.Error())
@@ -468,7 +474,7 @@ func (s *Server) comicLibraryPage(w http.ResponseWriter, id int64) {
 		},
 		"chapters": toComicChapters(page.Chapters),
 	}
-	api.WriteJSON(w, http.StatusOK, resp)
+	httpx.WriteJSONCached(w, r, http.StatusOK, resp)
 }
 
 // ---------------------------------------------------------------------------
@@ -492,7 +498,7 @@ func (s *Server) listSeriesSources(w http.ResponseWriter, r *http.Request) {
 	if sources == nil {
 		sources = []models.SeriesSource{}
 	}
-	api.WriteJSON(w, http.StatusOK, map[string]interface{}{"sources": sources})
+	httpx.WriteJSONCached(w, r, http.StatusOK, map[string]interface{}{"sources": sources})
 }
 
 type addSourceRequest struct {
@@ -747,7 +753,7 @@ func (s *Server) chapterList(w http.ResponseWriter, r *http.Request) {
 		}
 		resp["next_cursor"] = encodeCursor(cursorTime, last.ID)
 	}
-	api.WriteJSON(w, http.StatusOK, resp)
+	httpx.WriteJSONCached(w, r, http.StatusOK, resp)
 }
 
 func (s *Server) chapterGet(w http.ResponseWriter, r *http.Request) {
@@ -761,7 +767,7 @@ func (s *Server) chapterGet(w http.ResponseWriter, r *http.Request) {
 		api.WriteError(w, http.StatusNotFound, "not_found", "")
 		return
 	}
-	api.WriteJSON(w, http.StatusOK, chapterFeedItem{
+	httpx.WriteJSONCached(w, r, http.StatusOK, chapterFeedItem{
 		ID:          ch.ID,
 		SeriesID:    ch.SeriesID,
 		Title:       ch.Title,
@@ -914,7 +920,68 @@ func (s *Server) unreadCount(w http.ResponseWriter, r *http.Request) {
 		api.WriteError(w, http.StatusInternalServerError, "db_error", err.Error())
 		return
 	}
-	api.WriteJSON(w, http.StatusOK, map[string]interface{}{"unread": unread})
+	httpx.WriteJSONCached(w, r, http.StatusOK, map[string]interface{}{"unread": unread})
+}
+
+// ---------------------------------------------------------------------------
+// Comic reading manifest (atsu /api/read/chapter pattern)
+// ---------------------------------------------------------------------------
+
+// readChapter is the comic reader manifest: the chapter header, the full
+// ordered page list with dimensions and aspect ratios (so the client can
+// lay out placeholders before any image arrives), adjacent-chapter
+// navigation, and the downloaded flag — one round trip per chapter screen.
+//
+//	GET /api/v1/read/chapter/{id}
+func (s *Server) readChapter(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(chi.URLParam(r, "id"))
+	if err != nil {
+		api.WriteError(w, http.StatusBadRequest, "invalid_id", "")
+		return
+	}
+	chapter, err := s.store.GetComicChapterByID(id)
+	if err != nil {
+		api.WriteError(w, http.StatusInternalServerError, "db_error", err.Error())
+		return
+	}
+	if chapter == nil {
+		api.WriteError(w, http.StatusNotFound, "chapter_not_found", "")
+		return
+	}
+	pages, err := s.store.GetComicChapterPages(id)
+	if err != nil {
+		api.WriteError(w, http.StatusInternalServerError, "db_error", err.Error())
+		return
+	}
+	pageRows := make([]readChapterPage, 0, len(pages))
+	for _, pg := range pages {
+		pageRows = append(pageRows, readChapterPage{
+			Index:       pg.Index,
+			URL:         fmt.Sprintf("/comics/page/%d/%d", id, pg.Index),
+			Width:       pg.Width,
+			Height:      pg.Height,
+			AspectRatio: aspectRatio(pg.Width, pg.Height),
+			ContentType: pg.ContentType,
+		})
+	}
+	prev, next, err := s.store.GetAdjacentComicChapterIDs(id)
+	if err != nil {
+		api.WriteError(w, http.StatusInternalServerError, "db_error", err.Error())
+		return
+	}
+	httpx.WriteJSONCached(w, r, http.StatusOK, readChapterResponse{
+		Chapter: readChapterChapter{
+			ID:         chapter.ID,
+			SeriesID:   chapter.SeriesID,
+			Title:      chapter.Title,
+			ChapterNum: chapter.ChapterNum,
+			VolumeNum:  chapter.VolumeNum,
+		},
+		Pages:         pageRows,
+		PrevChapterID: prev,
+		NextChapterID: next,
+		Downloaded:    chapter.Downloaded,
+	})
 }
 
 // ---------------------------------------------------------------------------
@@ -926,7 +993,7 @@ func (s *Server) pollStatus(w http.ResponseWriter, r *http.Request) {
 		api.WriteError(w, http.StatusServiceUnavailable, "pool_not_configured", "")
 		return
 	}
-	api.WriteJSON(w, http.StatusOK, s.pool.PollProgress())
+	httpx.WriteJSONCached(w, r, http.StatusOK, s.pool.PollProgress())
 }
 
 func (s *Server) pollNow(w http.ResponseWriter, r *http.Request) {
@@ -950,7 +1017,7 @@ func (s *Server) providerMetrics(w http.ResponseWriter, r *http.Request) {
 		api.WriteError(w, http.StatusServiceUnavailable, "pool_not_configured", "")
 		return
 	}
-	api.WriteJSON(w, http.StatusOK, map[string]interface{}{
+	httpx.WriteJSONCached(w, r, http.StatusOK, map[string]interface{}{
 		"providers": s.pool.MetricsSnapshots(),
 	})
 }
@@ -1372,7 +1439,7 @@ func (s *Server) providersList(w http.ResponseWriter, r *http.Request) {
 			PollIntervalDefault: m.PollIntervalDefault,
 		})
 	}
-	api.WriteJSON(w, http.StatusOK, map[string]interface{}{"providers": out})
+	httpx.WriteJSONCached(w, r, http.StatusOK, map[string]interface{}{"providers": out})
 }
 
 // ---------------------------------------------------------------------------
@@ -1545,7 +1612,7 @@ func (s *Server) discoverCategories(w http.ResponseWriter, r *http.Request) {
 
 	browser, ok := p.(plugin.SeriesBrowser)
 	if !ok {
-		api.WriteJSON(w, http.StatusOK, []interface{}{})
+		httpx.WriteJSONCached(w, r, http.StatusOK, []interface{}{})
 		return
 	}
 
@@ -1553,7 +1620,7 @@ func (s *Server) discoverCategories(w http.ResponseWriter, r *http.Request) {
 	if cats == nil {
 		cats = []plugin.BrowseCategory{}
 	}
-	api.WriteJSON(w, http.StatusOK, cats)
+	httpx.WriteJSONCached(w, r, http.StatusOK, cats)
 }
 
 // ---------------------------------------------------------------------------

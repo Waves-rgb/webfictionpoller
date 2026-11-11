@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/linuxnoodle/webfictionpoller/internal/httpx"
 	"github.com/linuxnoodle/webfictionpoller/internal/logging"
 )
 
@@ -16,7 +17,21 @@ func doGet(client *http.Client, url string) (*http.Response, error) {
 	return doWithRetry(client, "GET", url, nil)
 }
 
+// outbound swaps the caller's ad-hoc client (bare &http.Client{Timeout: X})
+// onto the shared tuned transport from httpx while keeping its timeout and
+// cookie jar, so every provider fetch pools connections with the rest of the
+// process. Clients that already carry a custom transport are left alone.
+func outbound(client *http.Client) *http.Client {
+	if client == nil || client.Transport != nil {
+		return client
+	}
+	c := *client
+	c.Transport = httpx.NewOutboundClient(client.Timeout).Transport
+	return &c
+}
+
 func doWithRetry(client *http.Client, method, url string, body io.Reader) (*http.Response, error) {
+	client = outbound(client)
 	var lastErr error
 	for attempt := 0; attempt <= maxRetries; attempt++ {
 		if attempt > 0 {

@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"html"
 	"io"
@@ -146,6 +147,18 @@ func (c *Catalog) ServeCover(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Cover bytes are proxied from the source site on every request, so a
+	// body hash would mean re-fetching upstream before every revalidation —
+	// the opposite of what we want. Hash the source URL instead: a stable
+	// validator that lets If-None-Match short-circuit the upstream fetch.
+	etag := strongETag([]byte(s.ImageURL))
+	w.Header().Set("Etag", etag)
+	w.Header().Set("Cache-Control", "public, max-age=604800")
+	if etagMatches(r.Header.Get("If-None-Match"), etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+
 	resp, err := safefetch.Get(s.ImageURL)
 	if err != nil || resp.StatusCode != 200 {
 		http.Error(w, "fetch failed", http.StatusInternalServerError)
@@ -159,7 +172,6 @@ func (c *Catalog) ServeCover(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", ct)
-	w.Header().Set("Cache-Control", "public, max-age=86400")
 	io.Copy(w, io.LimitReader(resp.Body, 5<<20))
 }
 
@@ -226,9 +238,36 @@ func (c *Catalog) ServeImage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Strong validator from the stored bytes: readers revalidate with
+	// If-None-Match and skip the transfer when nothing changed.
+	etag := strongETag(data)
 	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Etag", etag)
 	w.Header().Set("Cache-Control", "public, max-age=604800")
+	if etagMatches(r.Header.Get("If-None-Match"), etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
 	w.Write(data)
+}
+
+// strongETag returns a strong validator holding the first 16 hex digits of
+// the SHA-256 of body.
+func strongETag(body []byte) string {
+	sum := sha256.Sum256(body)
+	return fmt.Sprintf(`"%x"`, sum[:8])
+}
+
+// etagMatches reports whether an If-None-Match header value matches etag:
+// comma-separated lists are honoured, weak markers ignored, "*" matches all.
+func etagMatches(ifNoneMatch, etag string) bool {
+	for _, entry := range strings.Split(ifNoneMatch, ",") {
+		entry = strings.TrimPrefix(strings.TrimSpace(entry), "W/")
+		if entry == "*" || entry == etag {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *Catalog) generateEPUB(series *models.Series, chapters []models.Chapter) ([]byte, error) {
