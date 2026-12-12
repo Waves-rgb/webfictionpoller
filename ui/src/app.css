@@ -1490,10 +1490,18 @@
     }
   }
 
-  /* A narrow phone (under 24rem, so 360 and 375 with it) cannot give the
-   * source filter room beside the unread switch and the rendition: the
-   * controls pair up on four rows instead, the primary action still last. */
+  /* Under 24rem the columns close up, so the source filter keeps room for
+   * its longest default label ("All sources"). */
   @media (width < 24rem) {
+    .toolbar {
+      column-gap: 4px;
+    }
+  }
+
+  /* Under 22.5rem the source filter cannot keep that room beside the
+   * unread switch and the rendition: the controls pair up on four rows
+   * instead, the primary action still last. */
+  @media (width < 22.5rem) {
     .toolbar {
       grid-template-columns: minmax(0, 1fr) auto;
     }
