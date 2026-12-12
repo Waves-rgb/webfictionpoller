@@ -18,7 +18,7 @@ use wf_store::{
     ProgressOrigin,
 };
 use wf_store::{Kind, LibraryStatus, PublishStatus, Store};
-use wiremock::matchers::{body_partial_json, method, path, query_param};
+use wiremock::matchers::{body_partial_json, header, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::PROVIDER;
@@ -31,7 +31,7 @@ use crate::oauth::{
     start_authorization,
 };
 use crate::rich::{ProgressWriteRow, RichClient};
-use crate::sync::{ConflictKind, SyncReport, Winner, run_account};
+use crate::sync::{Conflict, ConflictKind, SyncReport, Winner, run_account};
 
 // ---------------------------------------------------------------------------
 // harness
@@ -547,6 +547,42 @@ async fn rejected_refresh_disconnects_the_account() {
     drop(dir);
 }
 
+#[tokio::test]
+async fn a_transient_refresh_failure_does_not_disconnect_the_account() {
+    let (dir, store) = test_store().await;
+    let server = MockServer::start().await;
+    let config = config_at(&server.uri());
+    let account_id = make_account(&store, "official").await;
+    let cipher = SecretCipher::new(config.encryption_key.clone()).unwrap();
+    seed_tokens(&store, &cipher, account_id, true).await;
+    store
+        .sync()
+        .account_set_status(account_id, "connected", None, None, Timestamp::now())
+        .await
+        .unwrap();
+
+    // The token endpoint is down for a moment: that is not a lost grant.
+    Mock::given(method("POST"))
+        .and(path("/api/oauth/token"))
+        .respond_with(ResponseTemplate::new(503).set_body_string("maintenance"))
+        .mount(&server)
+        .await;
+
+    let core = HttpCore::new(&config).unwrap();
+    let handle = TokenHandle::load(&store, &config, account_id, cipher, core)
+        .await
+        .unwrap();
+    let err = handle.access().await.unwrap_err();
+    assert!(matches!(err, Error::Status { status: 503, .. }), "{err}");
+    let account = store.sync().account_get(account_id).await.unwrap().unwrap();
+    assert_eq!(
+        account.status, "connected",
+        "a network failure must not read as a dead grant"
+    );
+    assert!(account.last_error.is_empty());
+    drop(dir);
+}
+
 // ---------------------------------------------------------------------------
 // official client behaviour
 // ---------------------------------------------------------------------------
@@ -659,6 +695,85 @@ async fn other_statuses_map_to_typed_errors() {
     let api = AtsuApi::new(core, &config, handle).unwrap();
     let err = api.library().await.unwrap_err();
     assert!(matches!(err, Error::Status { status: 503, .. }), "{err}");
+    drop(dir);
+}
+
+#[tokio::test]
+async fn a_refreshed_token_is_used_for_the_retry() {
+    let (dir, store) = test_store().await;
+    let server = MockServer::start().await;
+    let config = config_at(&server.uri());
+    let account_id = make_account(&store, "official").await;
+    let cipher = SecretCipher::new(config.encryption_key.clone()).unwrap();
+    seed_tokens(&store, &cipher, account_id, false).await;
+
+    // The stored token was rotated away on the site; the refreshed one works.
+    let page = json!([
+        {"series": {"id": "a1", "title": "A"}, "status": "Reading", "addedAt": rfc(T_LOCAL)}
+    ]);
+    Mock::given(method("GET"))
+        .and(path("/api/v1/me/library"))
+        .and(header("authorization", "Bearer atsu_at_valid"))
+        .respond_with(ResponseTemplate::new(401).set_body_string("Unauthorized"))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/me/library"))
+        .and(header("authorization", "Bearer atsu_at_second"))
+        .respond_with(list_page(&page))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/oauth/token"))
+        .respond_with(token_response("atsu_at_second", "atsu_rt_second"))
+        .mount(&server)
+        .await;
+
+    let core = HttpCore::new(&config).unwrap();
+    let handle = TokenHandle::load(&store, &config, account_id, cipher, core.clone())
+        .await
+        .unwrap();
+    let api = AtsuApi::new(core, &config, handle).unwrap();
+
+    let library = api.library().await.unwrap();
+    assert_eq!(library.len(), 1, "the retry must carry the refreshed token");
+    assert_eq!(requests_matching(&server, "/api/oauth/token").await, 1);
+    assert_eq!(requests_matching(&server, "/api/v1/me/library").await, 2);
+    drop(dir);
+}
+
+#[tokio::test]
+async fn a_rate_limit_without_retry_after_still_pauses_the_client() {
+    let (dir, store) = test_store().await;
+    let server = MockServer::start().await;
+    let config = config_at(&server.uri());
+    let account_id = make_account(&store, "official").await;
+    let cipher = SecretCipher::new(config.encryption_key.clone()).unwrap();
+    seed_tokens(&store, &cipher, account_id, false).await;
+
+    Mock::given(method("GET"))
+        .and(path("/api/v1/me"))
+        .respond_with(ResponseTemplate::new(429).set_body_string("slow down"))
+        .mount(&server)
+        .await;
+
+    let core = HttpCore::new(&config).unwrap();
+    let handle = TokenHandle::load(&store, &config, account_id, cipher, core.clone())
+        .await
+        .unwrap();
+    let api = AtsuApi::new(core, &config, handle).unwrap();
+
+    let err = api.me().await.unwrap_err();
+    let Error::RateLimited { retry_after } = err else {
+        panic!("expected RateLimited, got {err:?}");
+    };
+    assert_eq!(retry_after, Some(Duration::from_secs(60)));
+    // Refused again without a second wire request.
+    assert!(matches!(
+        api.me().await.unwrap_err(),
+        Error::RateLimited { .. }
+    ));
+    assert_eq!(requests_matching(&server, "/api/v1/me").await, 1);
     drop(dir);
 }
 
@@ -923,13 +1038,38 @@ async fn existing_links_and_local_sources_resolve_without_identity_lookups() {
 }
 
 // ---------------------------------------------------------------------------
-// sync: last-write-wins
+// sync: merging
 // ---------------------------------------------------------------------------
+
+fn at(seconds: i64) -> Timestamp {
+    Timestamp::from_secs(seconds)
+}
+
+async fn chapters_of(store: &Store, ext: &str) -> Vec<Chapter> {
+    let source = store
+        .sources()
+        .by_provider_ext(PROVIDER, ext)
+        .await
+        .unwrap()
+        .expect("the series has a local atsu.moe source");
+    store.chapters().list_for_source(source.id).await.unwrap()
+}
+
+fn conflict_of(report: &SyncReport, kind: ConflictKind, winner: Winner) -> Option<&Conflict> {
+    report
+        .conflicts
+        .iter()
+        .find(|c| c.kind == kind && c.winner == winner)
+}
+
+async fn links_of(store: &Store, account_id: i64) -> Vec<wf_store::SyncLink> {
+    store.sync().links_for_account(account_id).await.unwrap()
+}
 
 /// Sets up the official sync with one series (`lww01`): locally chapters
 /// ch1..ch3 exist, read through ch2 at `T_LOCAL`; the remote library row
-/// carries `library_status`/`added_at` and the remote history reports
-/// `chapter_key` read at `read_at`.
+/// carries `library_status`, bookmarked at `added_at`, and the remote history
+/// reports `chapter_key` (number `chapter_number`) read at `read_at`.
 #[allow(clippy::too_many_arguments)]
 async fn lww_setup(
     library_status: &str,
@@ -937,6 +1077,7 @@ async fn lww_setup(
     chapter_key: &str,
     chapter_number: f64,
     read_at: i64,
+    completed: bool,
 ) -> (
     MockServer,
     TempDir,
@@ -960,42 +1101,33 @@ async fn lww_setup(
     .await;
     store
         .library()
-        .track(
-            work_id.into(),
-            LibraryStatus::Reading,
-            Timestamp::from_secs(T_LOCAL),
-        )
+        .track(work_id.into(), LibraryStatus::Reading, at(T_LOCAL))
         .await
         .unwrap();
     let chapters = seed_chapters(&store, source_id, 3, 20).await;
-    mark_read(&store, &chapters[0], Timestamp::from_secs(T_LOCAL)).await;
-    mark_read(&store, &chapters[1], Timestamp::from_secs(T_LOCAL)).await;
+    mark_read(&store, &chapters[0], at(T_LOCAL)).await;
+    mark_read(&store, &chapters[1], at(T_LOCAL)).await;
 
     Mock::given(method("POST"))
         .and(path("/api/oauth/token"))
         .respond_with(token_response("atsu_at_lww", "atsu_rt_lww"))
         .mount(&server)
         .await;
-    // One library response; tests that need a different one mount their own.
-    Mock::given(method("GET"))
-        .and(path("/api/v1/me/library"))
-        .respond_with(list_page(&json!([
+    mount_lists(
+        &server,
+        json!([
             {"series": {"id": "lww01", "title": "LWW Work"}, "status": library_status, "addedAt": rfc(added_at)}
-        ])))
-        .mount(&server)
-        .await;
-    Mock::given(method("GET"))
-        .and(path("/api/v1/me/history"))
-        .respond_with(list_page(&json!([
+        ]),
+        json!([
             {
                 "series": {"id": "lww01", "title": "LWW Work"},
                 "chapter": {"id": chapter_key, "title": "Chapter", "number": chapter_number},
-                "completed": true,
+                "completed": completed,
                 "readAt": rfc(read_at)
             }
-        ])))
-        .mount(&server)
-        .await;
+        ]),
+    )
+    .await;
     Mock::given(method("GET"))
         .and(path("/api/manga/page"))
         .and(query_param("id", "lww01"))
@@ -1017,131 +1149,445 @@ async fn lww_setup(
     (server, dir, store, config, account_id, work_id, chapters)
 }
 
-#[tokio::test]
-async fn lww_remote_newer_applies_local_side() {
-    let (_server, dir, store, config, account_id, work_id, chapters) =
-        lww_setup("Reading", T_LOCAL, "ch3", 3.0, T_REMOTE_NEWER).await;
-    let report = run_account(&store, &config, account_id).await.unwrap();
-
-    assert_eq!(report.progress_applied, 1, "report: {}", show!(report));
-    let conflict = report
-        .conflicts
-        .iter()
-        .find(|c| c.kind == ConflictKind::Progress && c.winner == Winner::Remote)
-        .expect("the remote-wins resolution must be reported");
-    assert_eq!(conflict.work_id.0, work_id);
-    assert_eq!(
-        conflict.remote_at,
-        Some(Timestamp::from_secs(T_REMOTE_NEWER))
-    );
-
-    // Everything through chapter 3 became read at the remote timestamp.
-    let source = store
-        .sources()
-        .by_provider_ext(PROVIDER, "lww01")
-        .await
-        .unwrap()
-        .unwrap();
-    let after = store.chapters().list_for_source(source.id).await.unwrap();
-    for chapter in &after {
-        assert_eq!(
-            chapter.read_at,
-            Some(Timestamp::from_secs(T_REMOTE_NEWER)),
-            "chapter {}",
-            chapter.ch_key
-        );
-        assert_eq!(chapter.progress_origin, Some(ProgressOrigin::Atsu));
-    }
-    let row: LibraryRow = store.library().get(work_id.into()).await.unwrap().unwrap();
-    assert_eq!(row.last_read_at, Some(Timestamp::from_secs(T_REMOTE_NEWER)));
-    assert_eq!(row.read_count, 3);
-    drop(dir);
-    drop(chapters);
+/// Mounts one library page and one history page.
+async fn mount_lists(server: &MockServer, library: Value, history: Value) {
+    Mock::given(method("GET"))
+        .and(path("/api/v1/me/library"))
+        .respond_with(list_page(&library))
+        .mount(server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/me/history"))
+        .respond_with(list_page(&history))
+        .mount(server)
+        .await;
 }
 
 #[tokio::test]
-async fn lww_local_newer_wins_and_reports_the_conflict() {
-    let (_server, dir, store, config, account_id, work_id, chapters) =
-        lww_setup("Reading", T_LOCAL, "ch2", 2.0, T_REMOTE_OLDER).await;
+async fn remote_ahead_is_recorded_once_and_a_quiet_round_reports_nothing() {
+    let (server, dir, store, config, account_id, work_id, chapters) =
+        lww_setup("Reading", T_LOCAL, "ch3", 3.0, T_REMOTE_NEWER, true).await;
     let report = run_account(&store, &config, account_id).await.unwrap();
 
-    let conflict = report
-        .conflicts
-        .iter()
-        .find(|c| c.kind == ConflictKind::Progress && c.winner == Winner::Local)
-        .expect("local-wins conflict must be reported");
-    assert_eq!(conflict.work_id.0, work_id);
-    assert_eq!(conflict.local_at, Some(Timestamp::from_secs(T_LOCAL)));
-    assert_eq!(
-        conflict.remote_at,
-        Some(Timestamp::from_secs(T_REMOTE_OLDER))
+    assert_eq!(report.progress_applied, 1, "report: {}", show!(report));
+    let conflict = conflict_of(&report, ConflictKind::Progress, Winner::Remote)
+        .expect("the applied reading must be reported once");
+    assert_eq!(conflict.remote_at, Some(at(T_REMOTE_NEWER)));
+    assert!(
+        conflict.detail.contains("read through chapter ch3"),
+        "{}",
+        conflict.detail
     );
-    assert_eq!(report.progress_applied, 0, "report: {}", show!(report));
 
-    // Local state untouched: chapter 3 stays unread.
-    let source = store
-        .sources()
-        .by_provider_ext(PROVIDER, "lww01")
-        .await
-        .unwrap()
-        .unwrap();
-    let after = store.chapters().list_for_source(source.id).await.unwrap();
-    assert_eq!(after[0].read_at, Some(Timestamp::from_secs(T_LOCAL)));
-    assert_eq!(after[1].read_at, Some(Timestamp::from_secs(T_LOCAL)));
-    assert_eq!(after[2].read_at, None, "chapter 3 must stay unread");
+    // Chapters already read keep when and where they were first read; the
+    // new one takes atsu.moe's reading time, not the time of this sync.
+    let after = chapters_of(&store, "lww01").await;
+    assert_eq!(after[0].read_at, Some(at(T_LOCAL)));
     assert_eq!(after[0].progress_origin, Some(ProgressOrigin::Local));
+    assert_eq!(after[1].read_at, Some(at(T_LOCAL)));
+    assert_eq!(after[1].progress_origin, Some(ProgressOrigin::Local));
+    assert_eq!(after[2].read_at, Some(at(T_REMOTE_NEWER)));
+    assert_eq!(after[2].progress_origin, Some(ProgressOrigin::Atsu));
+    let row: LibraryRow = store.library().get(work_id.into()).await.unwrap().unwrap();
+    assert_eq!(row.last_read_at, Some(at(T_REMOTE_NEWER)));
+    assert_eq!(row.read_count, 3);
+    assert_eq!(row.unread_count, 0);
+    assert_eq!(row.current_chapter_id, Some(chapters[2].id));
+    assert!((row.current_progress - 1.0).abs() < 1e-9);
 
-    // The link is dirty: local changes wait for a push-capable path.
-    let links = store.sync().links_for_account(account_id).await.unwrap();
-    assert!(links[0].dirty, "local-wins conflict must dirty the link");
-    // The official path says plainly that it cannot push.
+    // Nothing moved on either side: the next round applies nothing, reports
+    // nothing, leaves the link clean, and asks the site nothing new.
+    let again = run_account(&store, &config, account_id).await.unwrap();
+    assert_eq!(again.progress_applied, 0, "report: {}", show!(again));
+    assert_eq!(again.status_applied, 0, "report: {}", show!(again));
+    assert!(again.conflicts.is_empty(), "report: {}", show!(again));
+    let links = links_of(&store, account_id).await;
+    assert_eq!(links.len(), 1);
+    assert!(!links[0].dirty, "nothing is waiting to be pushed");
+    assert_eq!(links[0].remote_status.as_deref(), Some("Reading"));
+    let after2 = chapters_of(&store, "lww01").await;
+    for (before, now) in after.iter().zip(&after2) {
+        assert_eq!(
+            (before.read_at, before.progress_at, before.progress_origin),
+            (now.read_at, now.progress_at, now.progress_origin),
+            "chapter {} was rewritten by a quiet round",
+            now.ch_key
+        );
+    }
+    // Linked through its local source, the series was never asked about.
+    assert_eq!(requests_matching(&server, "/api/manga/page").await, 0);
+    drop(dir);
+}
+
+#[tokio::test]
+async fn unfinished_remote_chapter_is_opened_never_marked_read() {
+    let (_server, dir, store, config, account_id, work_id, chapters) =
+        lww_setup("Reading", T_LOCAL, "ch3", 3.0, T_REMOTE_NEWER, false).await;
+    let report = run_account(&store, &config, account_id).await.unwrap();
+
+    assert_eq!(report.progress_applied, 1, "report: {}", show!(report));
+    let conflict = conflict_of(&report, ConflictKind::Progress, Winner::Remote)
+        .expect("the opened chapter must be reported once");
+    assert!(
+        conflict.detail.contains("started chapter ch3"),
+        "{}",
+        conflict.detail
+    );
+
+    // atsu.moe is inside chapter 3: it stays unread here, and the
+    // continue-reading position moves onto it.
+    let after = chapters_of(&store, "lww01").await;
+    assert_eq!(after[2].read_at, None, "an unfinished chapter is not read");
+    assert!(after[2].progress.abs() < 1e-9);
+    assert_eq!(after[2].progress_origin, Some(ProgressOrigin::Atsu));
+    let row: LibraryRow = store.library().get(work_id.into()).await.unwrap().unwrap();
+    assert_eq!(row.read_count, 2);
+    assert_eq!(row.unread_count, 1);
+    assert_eq!(row.current_chapter_id, Some(chapters[2].id));
+    assert!(row.current_progress.abs() < 1e-9);
+
+    // And the next round does not report it again.
+    let again = run_account(&store, &config, account_id).await.unwrap();
+    assert_eq!(again.progress_applied, 0, "report: {}", show!(again));
+    assert!(again.conflicts.is_empty(), "report: {}", show!(again));
+    drop(dir);
+}
+
+#[tokio::test]
+async fn the_position_moves_forward_to_atsu_and_never_back() {
+    let (_server, dir, store, config, account_id, work_id, chapters) =
+        lww_setup("Reading", T_LOCAL, "ch2", 2.0, T_REMOTE_NEWER, true).await;
+    // The owner is already inside chapter 3 here and skipped chapter 2.
+    store
+        .progress()
+        .set_progress(
+            &[chapters[2].id],
+            0.4,
+            None,
+            ProgressOrigin::Local,
+            at(T_LOCAL),
+        )
+        .await
+        .unwrap();
+    store
+        .progress()
+        .mark_unread(chapters[1].id, at(T_LOCAL))
+        .await
+        .unwrap();
+
+    let report = run_account(&store, &config, account_id).await.unwrap();
+
+    // atsu.moe read the skipped chapter 2 later than anything done here: it
+    // is filled in, read at atsu.moe's time.
+    let after = chapters_of(&store, "lww01").await;
+    assert_eq!(after[1].read_at, Some(at(T_REMOTE_NEWER)));
+    assert_eq!(report.progress_applied, 1, "report: {}", show!(report));
+    // The position stays where the owner is: chapter 3 at 40 %.
+    let row: LibraryRow = store.library().get(work_id.into()).await.unwrap().unwrap();
+    assert_eq!(row.current_chapter_id, Some(chapters[2].id));
+    assert!(
+        (row.current_progress - 0.4).abs() < 1e-9,
+        "{}",
+        row.current_progress
+    );
+    assert_eq!(after[2].read_at, None);
+    drop(dir);
+}
+
+#[tokio::test]
+async fn a_chapter_skipped_here_is_not_read_by_an_older_remote_read() {
+    let (_server, dir, store, config, account_id, _work_id, chapters) =
+        lww_setup("Reading", T_LOCAL, "ch2", 2.0, T_REMOTE_OLDER, true).await;
+    // The owner skipped chapter 2 here and read on; that was after the
+    // atsu.moe reading happened.
+    store
+        .progress()
+        .mark_unread(chapters[1].id, at(T_LOCAL))
+        .await
+        .unwrap();
+    mark_read(&store, &chapters[2], at(T_LOCAL)).await;
+
+    let report = run_account(&store, &config, account_id).await.unwrap();
+
+    let after = chapters_of(&store, "lww01").await;
+    assert_eq!(after[1].read_at, None, "a deliberate skip is kept");
+    assert_eq!(report.progress_applied, 0, "report: {}", show!(report));
+    assert!(report.conflicts.is_empty(), "report: {}", show!(report));
+    drop(dir);
+}
+
+#[tokio::test]
+async fn local_ahead_is_reported_once_and_only_when_pushing() {
+    let (server, dir, store, config, account_id, _work_id, chapters) =
+        lww_setup("Reading", T_LOCAL, "ch2", 2.0, T_REMOTE_OLDER, true).await;
+
+    // Pull only, and both sides sit on chapter 2: nothing is outstanding.
+    let pull = run_account(&store, &config, account_id).await.unwrap();
+    assert!(pull.conflicts.is_empty(), "report: {}", show!(pull));
+    assert!(!links_of(&store, account_id).await[0].dirty);
+
+    // The owner reads on here. With pushing asked for, that reading cannot
+    // reach atsu.moe: it is said once, and then carried by the link.
+    mark_read(&store, &chapters[2], Timestamp::now()).await;
+    let pushing = config.clone().with_direction(SyncDirection::Both);
+    let report = run_account(&store, &pushing, account_id).await.unwrap();
+    let conflict = conflict_of(&report, ConflictKind::Progress, Winner::Local)
+        .expect("unpushable local reading must be reported");
+    assert_eq!(
+        conflict.local_at,
+        chapters_of(&store, "lww01").await[2].read_at
+    );
     assert!(
         report.notes.iter().any(|n| n.contains("no write scopes")),
         "report: {}",
         show!(report)
     );
+    assert!(links_of(&store, account_id).await[0].dirty);
+    assert_eq!(report.pushed, 0);
+
+    let again = run_account(&store, &pushing, account_id).await.unwrap();
+    assert!(again.conflicts.is_empty(), "report: {}", show!(again));
+    assert!(links_of(&store, account_id).await[0].dirty, "still waiting");
+    assert_eq!(
+        requests_matching(&server, "/api/read/syncProgress").await,
+        0
+    );
     drop(dir);
-    drop(chapters);
 }
 
 #[tokio::test]
-async fn lww_status_resolves_each_direction() {
-    let (_server, dir, store, config, account_id, work_id, _chapters) =
-        lww_setup("PlanToRead", T_REMOTE_NEWER, "ch3", 3.0, T_REMOTE_OLDER).await;
-    let report = run_account(&store, &config, account_id).await.unwrap();
-    let row = store.library().get(work_id.into()).await.unwrap().unwrap();
+async fn remote_status_changes_arrive_and_local_changes_stand() {
+    let (server, dir, store, config, account_id, work_id, _chapters) =
+        lww_setup("Reading", T_REMOTE_OLDER, "ch3", 3.0, T_REMOTE_OLDER, true).await;
+
+    // Both sides say Reading.
+    let first = run_account(&store, &config, account_id).await.unwrap();
+    assert_eq!(first.status_applied, 0, "report: {}", show!(first));
+    assert!(conflict_of(&first, ConflictKind::Status, Winner::Remote).is_none());
+
+    // The owner drops the series on atsu.moe. The bookmark date does not
+    // move; only the status did.
+    server.reset().await;
+    mount_lists(
+        &server,
+        json!([
+            {"series": {"id": "lww01", "title": "LWW Work"}, "status": "Dropped", "addedAt": rfc(T_REMOTE_OLDER)}
+        ]),
+        json!([
+            {
+                "series": {"id": "lww01", "title": "LWW Work"},
+                "chapter": {"id": "ch3", "title": "Chapter", "number": 3},
+                "completed": true,
+                "readAt": rfc(T_REMOTE_OLDER)
+            }
+        ]),
+    )
+    .await;
+    let dropped = run_account(&store, &config, account_id).await.unwrap();
+    let row: LibraryRow = store.library().get(work_id.into()).await.unwrap().unwrap();
     assert_eq!(
         row.status,
-        LibraryStatus::PlanToRead,
-        "remote newer status must apply"
+        LibraryStatus::Dropped,
+        "report: {}",
+        show!(dropped)
     );
-    assert!(report.status_applied >= 1, "report: {}", show!(report));
+    assert_eq!(dropped.status_applied, 1);
+    assert!(conflict_of(&dropped, ConflictKind::Status, Winner::Remote).is_some());
 
-    // Now the local row is newer than the remote stamp: it wins, and the
-    // disagreement is reported with winner Local.
-    // Stamp the local change clearly after the remote bookmark stamp.
+    // Unchanged on both sides: quiet.
+    let quiet = run_account(&store, &config, account_id).await.unwrap();
+    assert!(quiet.conflicts.is_empty(), "report: {}", show!(quiet));
+
+    // The owner picks it up again here, after atsu.moe's state was seen.
+    // That decision stands, and pulling only makes it no one's conflict.
     store
         .library()
-        .set_status(
-            work_id.into(),
-            LibraryStatus::CaughtUp,
-            Timestamp::now().plus(Duration::from_secs(7200)),
-        )
+        .set_status(work_id.into(), LibraryStatus::CaughtUp, Timestamp::now())
         .await
         .unwrap();
-    let report2 = run_account(&store, &config, account_id).await.unwrap();
-    let row = store.library().get(work_id.into()).await.unwrap().unwrap();
+    let resumed = run_account(&store, &config, account_id).await.unwrap();
+    let row: LibraryRow = store.library().get(work_id.into()).await.unwrap().unwrap();
+    assert_eq!(row.status, LibraryStatus::CaughtUp);
+    assert!(
+        resumed
+            .conflicts
+            .iter()
+            .all(|c| c.kind != ConflictKind::Status),
+        "report: {}",
+        show!(resumed)
+    );
+    drop(dir);
+}
+
+#[tokio::test]
+async fn a_first_status_is_taken_only_from_a_newer_bookmark() {
+    // The bookmark predates the last local change: the local status stands
+    // and the difference is reported once.
+    let (_server, dir, store, config, account_id, work_id, _chapters) = lww_setup(
+        "Completed",
+        T_REMOTE_OLDER,
+        "ch3",
+        3.0,
+        T_REMOTE_OLDER,
+        true,
+    )
+    .await;
+    let report = run_account(&store, &config, account_id).await.unwrap();
+    let row: LibraryRow = store.library().get(work_id.into()).await.unwrap().unwrap();
     assert_eq!(
         row.status,
-        LibraryStatus::CaughtUp,
-        "local newer status must win"
+        LibraryStatus::Reading,
+        "report: {}",
+        show!(report)
     );
-    let conflict = report2
-        .conflicts
+    assert_eq!(report.status_applied, 0);
+    assert!(conflict_of(&report, ConflictKind::Status, Winner::Local).is_some());
+
+    // The same difference is no news next round.
+    let again = run_account(&store, &config, account_id).await.unwrap();
+    assert!(again.conflicts.is_empty(), "report: {}", show!(again));
+    drop(dir);
+}
+
+#[tokio::test]
+async fn an_unknown_remote_status_leaves_the_local_status_alone() {
+    let (_server, dir, store, config, account_id, work_id, _chapters) =
+        lww_setup("Paused", T_REMOTE_NEWER, "ch3", 3.0, T_REMOTE_NEWER, true).await;
+    let report = run_account(&store, &config, account_id).await.unwrap();
+    let row: LibraryRow = store.library().get(work_id.into()).await.unwrap().unwrap();
+    assert_eq!(row.status, LibraryStatus::Reading, "never guess a status");
+    assert_eq!(report.status_applied, 0);
+    assert!(
+        report.notes.iter().any(|n| n.contains("does not know")),
+        "report: {}",
+        show!(report)
+    );
+    drop(dir);
+}
+
+// ---------------------------------------------------------------------------
+// sync: linking costs
+// ---------------------------------------------------------------------------
+
+/// Mounts an identity block that matches nothing in the local library.
+async fn mount_unmatched_identity(server: &MockServer) {
+    Mock::given(method("GET"))
+        .and(path("/api/manga/page"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(identity_body(
+            None,
+            None,
+            "Nothing Here",
+            "Nobody",
+        )))
+        .mount(server)
+        .await;
+}
+
+#[tokio::test]
+async fn linked_series_cost_no_identity_lookup_and_unlinked_ones_are_cached() {
+    let (dir, store) = test_store().await;
+    let server = MockServer::start().await;
+    let config = config_at(&server.uri());
+    let account_id = make_account(&store, "official").await;
+    let (_w, _s) = seed_work(&store, "Local By Source", "Auth", json!({}), "s1id").await;
+
+    mount_lists(
+        &server,
+        json!([
+            {"series": {"id": "s1id", "title": "Whatever"}, "status": "Reading", "addedAt": rfc(T_LOCAL)},
+            {"series": {"id": "u1", "title": "Unlinked One"}, "status": "Reading", "addedAt": rfc(T_LOCAL)},
+            {"series": {"id": "u2", "title": "Unlinked Two"}, "status": "Reading", "addedAt": rfc(T_LOCAL)}
+        ]),
+        json!([]),
+    )
+    .await;
+    mount_unmatched_identity(&server).await;
+    seed_tokens(
+        &store,
+        &SecretCipher::new(config.encryption_key.clone()).unwrap(),
+        account_id,
+        false,
+    )
+    .await;
+
+    // Round one: one lookup per unlinked series, none for the linked one.
+    let first = run_account(&store, &config, account_id).await.unwrap();
+    assert_eq!(first.linked, 1, "report: {}", show!(first));
+    assert_eq!(first.identities_fetched, 2, "report: {}", show!(first));
+    assert_eq!(first.unlinked.len(), 2);
+    assert_eq!(first.unlinked[0].title, "Unlinked One");
+    assert_eq!(requests_matching(&server, "/api/manga/page").await, 2);
+
+    // Round two: the blocks are cached, so the site is asked nothing.
+    let second = run_account(&store, &config, account_id).await.unwrap();
+    assert_eq!(second.refreshed, 1, "report: {}", show!(second));
+    assert_eq!(second.identities_fetched, 0, "report: {}", show!(second));
+    assert_eq!(second.unlinked.len(), 2);
+    assert_eq!(requests_matching(&server, "/api/manga/page").await, 2);
+    let account = store.sync().account_get(account_id).await.unwrap().unwrap();
+    let cached = &account.options["identityCache"]["series"];
+    assert!(cached.get("u1").is_some() && cached.get("u2").is_some());
+    assert!(
+        cached.get("s1id").is_none(),
+        "a linked series is never looked up"
+    );
+    drop(dir);
+}
+
+#[tokio::test]
+async fn identity_lookups_stop_at_the_rate_limit_and_finish_next_round() {
+    let (dir, store) = test_store().await;
+    let server = MockServer::start().await;
+    let config = config_at(&server.uri());
+    let account_id = make_account(&store, "official").await;
+
+    // 35 series, none of which the local library holds.
+    let ids: Vec<String> = (0..35).map(|i| format!("x{i:02}")).collect();
+    let library: Vec<Value> = ids
         .iter()
-        .find(|c| c.kind == ConflictKind::Status && c.winner == Winner::Local)
-        .expect("status conflict must be reported");
-    assert_eq!(conflict.work_id.0, work_id);
+        .map(|id| json!({"series": {"id": id, "title": "Unheld"}, "status": "Reading", "addedAt": rfc(T_LOCAL)}))
+        .collect();
+    mount_lists(&server, json!(library), json!([])).await;
+    mount_unmatched_identity(&server).await;
+    seed_tokens(
+        &store,
+        &SecretCipher::new(config.encryption_key.clone()).unwrap(),
+        account_id,
+        false,
+    )
+    .await;
+
+    // The documented ceiling is 30 requests a minute. Two go to the lists;
+    // the 29th lookup is refused without touching the wire, and the round
+    // ends cleanly with the rest carried over.
+    let first = run_account(&store, &config, account_id).await.unwrap();
+    assert_eq!(first.identities_fetched, 28, "report: {}", show!(first));
+    assert_eq!(first.identities_deferred, 7, "report: {}", show!(first));
+    assert_eq!(first.unlinked.len(), 35, "deferred series are still named");
+    assert_eq!(
+        first
+            .unlinked
+            .iter()
+            .filter(|s| s.reason.contains("request limit"))
+            .count(),
+        7
+    );
+    assert!(first.notes.iter().any(|n| n.contains("request limit")));
+    assert_eq!(requests_matching(&server, "/api/manga/page").await, 28);
+    let account = store.sync().account_get(account_id).await.unwrap().unwrap();
+    assert_eq!(account.status, "connected", "a rate limit is not a failure");
+
+    // Next round, with a fresh budget: the seven never asked for go first.
+    let second = run_account(&store, &config, account_id).await.unwrap();
+    assert_eq!(second.identities_fetched, 7, "report: {}", show!(second));
+    assert_eq!(second.identities_deferred, 0);
+    assert!(
+        second
+            .unlinked
+            .iter()
+            .all(|s| !s.reason.contains("request limit"))
+    );
+    assert_eq!(requests_matching(&server, "/api/manga/page").await, 35);
     drop(dir);
 }
 
@@ -1364,9 +1810,8 @@ async fn rich_run_pulls_progress_ratings_and_pushes_when_enabled() {
         .await
         .unwrap();
     let chapters = seed_chapters(&store, source_id, 3, 20).await;
-    // Local: chapter 1 read at T_LOCAL (older than remote), chapter 2 read now
-    // (newer than remote; this one must be pushed, not overwritten).
-    mark_read(&store, &chapters[0], Timestamp::from_secs(T_LOCAL)).await;
+    // Local: chapter 2 was read just now (the site has nothing on it yet, so
+    // it must be pushed); chapters 1 and 3 were never opened here.
     mark_read(&store, &chapters[1], Timestamp::now()).await;
 
     // The bookmark stamp must be newer than the local row's latest update
@@ -1440,6 +1885,16 @@ async fn rich_run_pulls_progress_ratings_and_pushes_when_enabled() {
         "chapter 2 local state must survive"
     );
     assert_eq!(after[1].progress_origin, Some(ProgressOrigin::Local));
+
+    // The position stays on chapter 2, read here more recently than
+    // anything read on atsu.moe.
+    let row: LibraryRow = store.library().get(work_id.into()).await.unwrap().unwrap();
+    assert_eq!(row.current_chapter_id, Some(chapters[1].id));
+    // Two differences were decided: the rating and the pulled position.
+    assert_eq!(report.conflicts.len(), 2, "report: {}", show!(report));
+    let links = store.sync().links_for_account(account_id).await.unwrap();
+    assert_eq!(links.len(), 1);
+    assert!(!links[0].dirty, "the push left nothing waiting");
 
     // The pushed row is chapter 2 with the site's completion shape.
     let posts: Vec<wiremock::Request> = server

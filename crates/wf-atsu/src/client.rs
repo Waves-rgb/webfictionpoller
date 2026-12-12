@@ -49,6 +49,10 @@ const MAX_PAGES: u32 = 100;
 /// Rows per page for the paginated `/me/...` endpoints (documented max 100).
 const PER_PAGE: u32 = 100;
 
+/// The pause after a 429 that carries no `Retry-After`: one window of the
+/// documented per-minute ceiling.
+const DEFAULT_RETRY_AFTER: Duration = Duration::from_secs(60);
+
 // ---------------------------------------------------------------------------
 // rate gate
 // ---------------------------------------------------------------------------
@@ -233,28 +237,7 @@ impl HttpCore {
                 )
                 .body(encoded.finish());
         }
-        let response = builder.send().await.map_err(|e| transport_error(&e, url))?;
-        let status = response.status();
-        if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-            let retry_after = response
-                .headers()
-                .get(reqwest::header::RETRY_AFTER)
-                .and_then(retry_after_duration);
-            if let Some(delay) = retry_after {
-                self.gate.pause_until(Instant::now() + delay);
-            }
-            tracing::warn!(
-                url = url.as_str(),
-                retry_after_secs = retry_after.map(|d| d.as_secs()),
-                "atsu.moe rate limited the request"
-            );
-            return Err(Error::RateLimited { retry_after });
-        }
-        let body = response
-            .text()
-            .await
-            .map_err(|e| transport_error(&e, url))?;
-        Ok((status, body))
+        self.execute(builder, url).await
     }
 
     /// `POST` with a form body (the OAuth token endpoint).
@@ -284,23 +267,41 @@ impl HttpCore {
         for (name, value) in headers {
             builder = builder.header(name.clone(), value.clone());
         }
-        let response = builder.send().await.map_err(|e| transport_error(&e, url))?;
+        self.execute(builder, url).await
+    }
+
+    /// Sends a prepared request: transport errors, the 429 pause and the
+    /// body read, shared by every request shape.
+    async fn execute(
+        &self,
+        request: reqwest::RequestBuilder,
+        url: &Url,
+    ) -> Result<(reqwest::StatusCode, String)> {
+        let response = request.send().await.map_err(|e| transport_error(&e, url))?;
         let status = response.status();
         if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            // A 429 without `Retry-After` still means "stop": wait out one
+            // window of the documented per-minute limit.
             let retry_after = response
                 .headers()
                 .get(reqwest::header::RETRY_AFTER)
-                .and_then(retry_after_duration);
-            if let Some(delay) = retry_after {
-                self.gate.pause_until(Instant::now() + delay);
-            }
-            return Err(Error::RateLimited { retry_after });
+                .and_then(retry_after_duration)
+                .unwrap_or(DEFAULT_RETRY_AFTER);
+            self.gate.pause_until(Instant::now() + retry_after);
+            tracing::warn!(
+                url = url.as_str(),
+                retry_after_secs = retry_after.as_secs(),
+                "atsu.moe rate limited the request"
+            );
+            return Err(Error::RateLimited {
+                retry_after: Some(retry_after),
+            });
         }
-        let text = response
+        let body = response
             .text()
             .await
             .map_err(|e| transport_error(&e, url))?;
-        Ok((status, text))
+        Ok((status, body))
     }
 }
 
@@ -366,17 +367,27 @@ impl Serialize for WireTime {
 }
 
 /// The remote library status spellings (`Reading`, `ReReading`, ...) mapped
-/// onto the domain enum. `CaughtUp` has no remote equivalent.
+/// onto the domain enum. `CaughtUp` has no remote equivalent, and a spelling
+/// this tracker does not know maps to `None` so the caller can leave the
+/// local status alone instead of guessing.
 #[must_use]
-pub fn map_remote_status(remote: &str) -> wf_store::LibraryStatus {
+pub fn map_remote_status(remote: &str) -> Option<wf_store::LibraryStatus> {
     match remote.trim().to_ascii_lowercase().as_str() {
-        "rereading" | "reading" => wf_store::LibraryStatus::Reading,
-        "plantoread" | "plan_to_read" => wf_store::LibraryStatus::PlanToRead,
-        "completed" => wf_store::LibraryStatus::Completed,
-        "onhold" | "on_hold" => wf_store::LibraryStatus::OnHold,
-        "dropped" => wf_store::LibraryStatus::Dropped,
-        _ => wf_store::LibraryStatus::Reading,
+        "rereading" | "reading" => Some(wf_store::LibraryStatus::Reading),
+        "plantoread" | "plan_to_read" => Some(wf_store::LibraryStatus::PlanToRead),
+        "completed" => Some(wf_store::LibraryStatus::Completed),
+        "onhold" | "on_hold" => Some(wf_store::LibraryStatus::OnHold),
+        "dropped" => Some(wf_store::LibraryStatus::Dropped),
+        _ => None,
     }
+}
+
+/// The `Authorization` header carrying a bearer token.
+fn bearer(token: &secrecy::SecretString) -> [(reqwest::header::HeaderName, String); 1] {
+    [(
+        reqwest::header::AUTHORIZATION,
+        format!("Bearer {}", token.expose_secret()),
+    )]
 }
 
 /// The `series` object shared by `/me/library` and `/me/history`.
@@ -680,18 +691,21 @@ impl AtsuApi {
     async fn get_authenticated(&self, url: &Url) -> Result<serde_json::Value> {
         let observed = Timestamp::now();
         let token = self.tokens.access().await?;
-        let headers = [(
-            reqwest::header::AUTHORIZATION,
-            format!("Bearer {}", token.expose_secret()),
-        )];
-        let (status, body) = self.core.send(Method::GET, url, &headers, None).await?;
+        let (status, body) = self
+            .core
+            .send(Method::GET, url, &bearer(&token), None)
+            .await?;
         if status.as_u16() != 401 {
             return finish(status, &body, url);
         }
         // The server rejected a token that may still look valid locally
-        // (rotation, revocation): refresh once, then retry once.
-        self.tokens.force_refresh(observed).await?;
-        let (status, body) = self.core.send(Method::GET, url, &headers, None).await?;
+        // (rotation, revocation): refresh once, then retry once with the
+        // refreshed token — never with the one just refused.
+        let token = self.tokens.force_refresh(observed).await?;
+        let (status, body) = self
+            .core
+            .send(Method::GET, url, &bearer(&token), None)
+            .await?;
         if status.as_u16() == 401 {
             return Err(Error::Unauthenticated(format!(
                 "atsu.moe rejected the refreshed token for {url}"
@@ -787,13 +801,23 @@ mod tests {
     #[test]
     fn remote_status_spellings_map() {
         use wf_store::LibraryStatus;
-        assert_eq!(map_remote_status("Reading"), LibraryStatus::Reading);
-        assert_eq!(map_remote_status("ReReading"), LibraryStatus::Reading);
-        assert_eq!(map_remote_status("PlanToRead"), LibraryStatus::PlanToRead);
-        assert_eq!(map_remote_status("Completed"), LibraryStatus::Completed);
-        assert_eq!(map_remote_status("OnHold"), LibraryStatus::OnHold);
-        assert_eq!(map_remote_status("Dropped"), LibraryStatus::Dropped);
-        assert_eq!(map_remote_status("whatever"), LibraryStatus::Reading);
+        assert_eq!(map_remote_status("Reading"), Some(LibraryStatus::Reading));
+        assert_eq!(map_remote_status("ReReading"), Some(LibraryStatus::Reading));
+        assert_eq!(
+            map_remote_status("PlanToRead"),
+            Some(LibraryStatus::PlanToRead)
+        );
+        assert_eq!(
+            map_remote_status("Completed"),
+            Some(LibraryStatus::Completed)
+        );
+        assert_eq!(map_remote_status("OnHold"), Some(LibraryStatus::OnHold));
+        assert_eq!(map_remote_status("Dropped"), Some(LibraryStatus::Dropped));
+        assert_eq!(
+            map_remote_status("whatever"),
+            None,
+            "an unknown spelling must not be guessed"
+        );
     }
 
     #[test]

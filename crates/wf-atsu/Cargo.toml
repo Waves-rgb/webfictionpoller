@@ -9,11 +9,8 @@ description = "atsu.moe account sync: official OAuth API, opt-in session path, l
 
 [dependencies]
 aes-gcm.workspace = true
-async-trait.workspace = true
-backon.workspace = true
 base64.workspace = true
 governor.workspace = true
-jiff.workspace = true
 rand.workspace = true
 reqwest.workspace = true
 rustls.workspace = true
@@ -21,8 +18,7 @@ secrecy.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-thiserror.workspace = true
-tokio-util.workspace = true
+subtle.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 url.workspace = true

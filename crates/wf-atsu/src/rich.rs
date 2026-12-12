@@ -114,19 +114,21 @@ pub(crate) fn pages_f64(pages: i64) -> f64 {
     f64::from(u32::try_from(clamped).unwrap_or(1))
 }
 
-/// One row of `GET /api/user/bookmarksPage` (unofficial, best-effort): the
-/// fields report 04 documents for library rows.
+/// One row of `GET /api/user/bookmarksPage` (unofficial): the fields the
+/// site's own library view reads from a row. There is no status-change time
+/// on this path either; `updated_at` is when the series was bookmarked
+/// (`bookmarkedAt`), falling back to the row's `updatedAt`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct RichBookmark {
-    /// Series id (`mangaId` or the row id, best effort).
+    /// Series id (the row id is the manga id).
     pub series_id: String,
     /// Series title, when the row carries it.
     pub title: Option<String>,
-    /// Rating (0..10 or the site's scale; absent means unrated).
+    /// Rating (the site's scale; absent means unrated).
     pub rating: Option<f64>,
     /// Remote bookmark status spelling.
     pub bookmark_status: Option<String>,
-    /// When the bookmark row was last updated.
+    /// When the series was bookmarked, when the row says.
     pub updated_at: Option<Timestamp>,
 }
 
@@ -228,9 +230,11 @@ impl RichClient {
         Ok(envelope.manga_page)
     }
 
-    /// `GET /api/user/bookmarksPage` — library rows with ratings
-    /// (**unofficial**, best-effort: the envelope is not a contract, so the
-    /// parse accepts `items`/`data`/`bookmarks` arrays).
+    /// `GET /api/user/bookmarksPage` — the whole library with ratings
+    /// (**unofficial**). The site's own library view calls it with no page
+    /// parameter and reads `bookmarks`, passing `includeAdult=1` when the
+    /// owner chose to see adult titles; this does the same, and the parse
+    /// also accepts `items` and `data` envelopes in case the route moves.
     ///
     /// # Errors
     /// As [`RichClient::all_chapters`].
@@ -238,7 +242,7 @@ impl RichClient {
         let url = join_with_query(
             &self.site_base,
             "api/user/bookmarksPage",
-            &[("includeAdult", "true".to_string())],
+            &[("includeAdult", "1".to_string())],
         )?;
         let value = self.get(&url).await?;
         Ok(parse_bookmarks(&value))
@@ -366,10 +370,11 @@ fn parse_bookmarks(value: &serde_json::Value) -> Vec<RichBookmark> {
                 .or_else(|| row.get("status"))
                 .and_then(serde_json::Value::as_str)
                 .map(ToString::to_string);
-            let updated_at = row
-                .get("updatedAt")
-                .and_then(|v| serde_json::from_value::<WireTime>(v.clone()).ok())
-                .map(|t| t.0);
+            let updated_at = ["bookmarkedAt", "updatedAt"]
+                .iter()
+                .find_map(|key| row.get(key))
+                .and_then(|value| serde_json::from_value::<WireTime>(value.clone()).ok())
+                .map(|time| time.0);
             Some(RichBookmark {
                 series_id,
                 title,
@@ -493,8 +498,8 @@ mod tests {
         let items = serde_json::json!({
             "items": [
                 {"mangaId": "2VgNt", "rating": 9, "bookmarkStatus": "Reading",
-                 "updatedAt": "2026-12-01T10:00:00Z", "manga": {"title": "Witch Hat Atelier"}},
-                {"id": "abc", "rating": -1}
+                 "bookmarkedAt": "2026-12-01T10:00:00Z", "manga": {"title": "Witch Hat Atelier"}},
+                {"id": "abc", "rating": -1, "updatedAt": "2026-12-02T10:00:00Z"}
             ]
         });
         let rows = parse_bookmarks(&items);
@@ -502,8 +507,12 @@ mod tests {
         assert_eq!(rows[0].series_id, "2VgNt");
         assert_eq!(rows[0].rating, Some(9.0));
         assert_eq!(rows[0].title.as_deref(), Some("Witch Hat Atelier"));
-        assert!(rows[0].updated_at.is_some());
+        assert_eq!(
+            rows[0].updated_at,
+            Timestamp::parse_rfc3339("2026-12-01T10:00:00Z").ok()
+        );
         assert!(rows[1].rating.is_none());
         assert_eq!(rows[1].series_id, "abc");
+        assert!(rows[1].updated_at.is_some(), "updatedAt is the fallback");
     }
 }

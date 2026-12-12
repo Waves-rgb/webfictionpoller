@@ -5415,11 +5415,8 @@ name = "wf-atsu"
 version = "0.1.0"
 dependencies = [
  "aes-gcm 0.11.1",
- "async-trait",
- "backon",
  "base64 0.23.1",
  "governor",
- "jiff 1.1.1",
  "rand 0.10.5",
  "reqwest",
  "rustls",
@@ -5427,10 +5424,9 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "subtle",
  "tempfile",
- "thiserror",
  "tokio",
- "tokio-util",
  "tracing",
  "url",
  "wf-core",

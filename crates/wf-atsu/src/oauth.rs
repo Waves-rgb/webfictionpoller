@@ -26,6 +26,7 @@ use rand::distr::{Alphanumeric, SampleString};
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
 use tokio::sync::Mutex;
 use url::Url;
 use wf_core::time::Timestamp;
@@ -82,6 +83,11 @@ pub fn s256_challenge(verifier: &str) -> String {
 /// One pending authorization: the consent URL plus the values that must
 /// survive until the callback arrives. Keep the whole struct; pass it to
 /// [`complete_authorization`].
+///
+/// The web layer must hold it **server-side**, bound to the session that
+/// started the flow (a session store; never a cookie or query parameter the
+/// browser carries back). The `state` check is the CSRF protection of the
+/// login, and it is void if the browser can supply the expected value.
 #[derive(Debug, Clone)]
 pub struct AuthorizationStart {
     /// The URL the user must open in a browser.
@@ -175,8 +181,9 @@ impl OAuthCallback {
 // Token wire format and persistence
 // ---------------------------------------------------------------------------
 
-/// A token response from `POST /api/oauth/token`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// A token response from `POST /api/oauth/token`. Its `Debug` output never
+/// contains a token value.
+#[derive(Clone, Serialize, Deserialize)]
 pub struct TokenSet {
     /// Bearer access token (`atsu_at_...`); lives about an hour.
     #[serde(default)]
@@ -199,6 +206,16 @@ fn default_expires_in() -> u64 {
     3600
 }
 
+impl std::fmt::Debug for TokenSet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TokenSet")
+            .field("token_type", &self.token_type)
+            .field("expires_in", &self.expires_in)
+            .field("scope", &self.scope)
+            .finish_non_exhaustive()
+    }
+}
+
 /// An OAuth error body (`{"error": "invalid_grant", ...}`).
 #[derive(Debug, Deserialize)]
 struct OAuthErrorBody {
@@ -208,8 +225,9 @@ struct OAuthErrorBody {
     error_description: Option<String>,
 }
 
-/// The persisted token pair (encrypted at rest as JSON).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// The persisted token pair (encrypted at rest as JSON). Its `Debug` output
+/// never contains a token value.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredTokens {
     /// Bearer access token.
     pub access_token: String,
@@ -221,6 +239,16 @@ pub struct StoredTokens {
     pub obtained_at: Timestamp,
     /// When the access token stops working (obtained + `expires_in`).
     pub expires_at: Timestamp,
+}
+
+impl std::fmt::Debug for StoredTokens {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StoredTokens")
+            .field("scope", &self.scope)
+            .field("obtained_at", &self.obtained_at)
+            .field("expires_at", &self.expires_at)
+            .finish_non_exhaustive()
+    }
 }
 
 impl StoredTokens {
@@ -382,7 +410,7 @@ pub async fn complete_authorization(
         ));
     };
     let state = callback.state.as_deref().unwrap_or_default();
-    if state != start.state {
+    if !bool::from(state.as_bytes().ct_eq(start.state.as_bytes())) {
         return Err(Error::Unauthenticated(
             "atsu.moe OAuth state mismatch (possible CSRF); restart the authorization".to_string(),
         ));
@@ -534,9 +562,11 @@ impl TokenHandle {
         let now = Timestamp::now();
         let set = match refresh_pair(&self.core, &self.config, &current.refresh_token).await {
             Ok(set) => set,
-            Err(err) => {
-                // A rejected refresh means the grant is gone (revoked,
-                // expired, or the app lost approval): disconnect the account.
+            // Only a rejection from the token endpoint means the grant is
+            // gone (revoked, expired, or the app lost approval): disconnect.
+            // A network failure, a timeout or a rate limit is transient: the
+            // account keeps its status and the next call retries.
+            Err(err @ Error::Unauthenticated(_)) => {
                 self.store
                     .sync()
                     .account_set_status(
@@ -554,6 +584,7 @@ impl TokenHandle {
                     })?;
                 return Err(err);
             }
+            Err(err) => return Err(err),
         };
         // Rotation: use the new pair; fall back to the old refresh token only
         // if the server omits one (not expected per report 04 §3.2).
@@ -673,5 +704,23 @@ mod tests {
         let cipher = SecretCipher::new(key()).unwrap();
         let blob = cipher.encrypt(3, b"{}").unwrap();
         assert_eq!(cipher.decrypt(3, &blob).unwrap(), b"{}");
+    }
+
+    #[test]
+    fn debug_output_never_contains_a_token() {
+        let set = TokenSet {
+            access_token: "atsu_at_secret".to_string(),
+            token_type: "Bearer".to_string(),
+            expires_in: 3600,
+            refresh_token: "atsu_rt_secret".to_string(),
+            scope: "library:read".to_string(),
+        };
+        let printed = format!("{set:?}");
+        assert!(!printed.contains("atsu_at_secret"), "{printed}");
+        assert!(!printed.contains("atsu_rt_secret"), "{printed}");
+        let stored = StoredTokens::from_set(set, Timestamp::from_secs(1_000)).unwrap();
+        let printed = format!("{stored:?}");
+        assert!(!printed.contains("atsu_at_secret"), "{printed}");
+        assert!(!printed.contains("atsu_rt_secret"), "{printed}");
     }
 }
