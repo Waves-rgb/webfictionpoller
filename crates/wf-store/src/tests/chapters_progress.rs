@@ -242,6 +242,77 @@ async fn set_progress_marks_read_at_the_end() {
 }
 
 #[tokio::test]
+async fn apply_remote_records_reads_without_moving_the_pointer() {
+    let t = test_store().await;
+    let (work_id, source_id) = tracked(&t.store, "remote", Kind::Comic).await;
+    seed_chapters(&t.store, source_id, 4, ts(0), false).await;
+    let rows = t.store.chapters().list_for_source(source_id).await.unwrap();
+
+    // The owner read chapter 1 here at minute 10; that is where they are.
+    t.store
+        .progress()
+        .mark_read(rows[0].id, ts(10))
+        .await
+        .unwrap();
+
+    // Elsewhere they finished chapter 2 at 30, chapter 1 again at 40, and
+    // stopped halfway through chapter 3 at 50.
+    let atsu = crate::ProgressOrigin::Atsu;
+    t.store
+        .progress()
+        .apply_remote(
+            &[
+                crate::RemoteProgress {
+                    id: rows[0].id,
+                    progress: 1.0,
+                    read_at: Some(ts(40)),
+                    at: ts(40),
+                },
+                crate::RemoteProgress {
+                    id: rows[1].id,
+                    progress: 1.0,
+                    read_at: Some(ts(30)),
+                    at: ts(30),
+                },
+                crate::RemoteProgress {
+                    id: rows[2].id,
+                    progress: 0.5,
+                    read_at: None,
+                    at: ts(50),
+                },
+            ],
+            atsu,
+            ts(60),
+        )
+        .await
+        .unwrap();
+
+    let after = t.store.chapters().list_for_source(source_id).await.unwrap();
+    // A chapter already read keeps the date it was first read.
+    assert_eq!(after[0].read_at, Some(ts(10)));
+    assert_eq!(after[0].progress_at, Some(ts(40)));
+    // A newly read chapter takes the remote reading time, not the sync time.
+    assert_eq!(after[1].read_at, Some(ts(30)));
+    assert_eq!(after[1].progress_at, Some(ts(30)));
+    assert_eq!(after[1].progress_origin, Some(atsu));
+    // An unfinished chapter stays unread, at its remote position.
+    assert_eq!(after[2].read_at, None);
+    assert_eq!(after[2].progress, 0.5);
+    assert_eq!(after[2].progress_at, Some(ts(50)));
+    assert_eq!(after[2].progress_origin, Some(atsu));
+    assert_eq!(after[3].read_at, None);
+    assert_eq!(after[3].progress_origin, None);
+
+    // Counters and last-read follow; the continue-reading pointer does not.
+    let lib = t.store.library().get(work_id).await.unwrap().unwrap();
+    assert_eq!((lib.unread_count, lib.read_count), (2, 2));
+    assert_eq!(lib.last_read_at, Some(ts(40)));
+    assert_eq!(lib.current_chapter_id, Some(rows[0].id));
+    assert_eq!(lib.current_progress, 1.0);
+    assert_eq!(lib.updated_at, ts(60));
+}
+
+#[tokio::test]
 async fn inbox_excludes_backlog_and_orders_newest_first() {
     let t = test_store().await;
     let (work_id, source_id) = tracked(&t.store, "inbox", Kind::Text).await;

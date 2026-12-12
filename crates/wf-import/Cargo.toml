@@ -1,0 +1,31 @@
+[package]
+name = "wf-import"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+description = "Lossless import of a legacy webfictionpoller database (SQLite or Postgres) into the new store"
+
+[dependencies]
+wf-core.workspace = true
+wf-content.workspace = true
+wf-engine.workspace = true
+wf-engines.workspace = true
+wf-store.workspace = true
+flate2.workspace = true
+jiff.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+testcontainers.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true
