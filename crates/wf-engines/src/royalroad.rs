@@ -173,14 +173,16 @@ impl Engine for RoyalRoadEngine {
         &self.desc
     }
 
-    /// Accepts `/fiction/{id}` with or without slug. Chapter URLs
+    /// Accepts `/fiction/{id}` with or without slug, and the syndication
+    /// feed URL `/syndication/{id}` that names the same fiction (OPML
+    /// files and the legacy app carry that form). Chapter URLs
     /// (`/fiction/chapter/{id}` or `/fiction/{id}/{slug}/chapter/{cid}`) name a
     /// chapter, not a work, and a chapter URL does not reveal which fiction it
     /// belongs to, so they parse to nothing here (see [`Engine::chapter_key`]).
     fn parse_url(&self, url: &Url) -> Option<SourceRef> {
         host_of(url)?;
         let segments: Vec<&str> = url.path_segments()?.collect();
-        if segments.first() != Some(&"fiction") {
+        if segments.first() != Some(&"fiction") && segments.first() != Some(&"syndication") {
             return None;
         }
         let id = segments.get(1)?;

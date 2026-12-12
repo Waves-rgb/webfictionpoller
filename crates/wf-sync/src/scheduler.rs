@@ -198,16 +198,28 @@ pub(crate) async fn enqueue_check_now(
         max_attempts: 5,
     };
     let id = crate::sync::enqueue_job_id(store, bus, wake, job).await?;
+    bring_forward(store, bus, wake, id).await?;
+    Ok(id)
+}
+
+/// Makes a queued job due now and first in line. Nothing to do for a job
+/// that is already due and first, or one a worker is running.
+pub(crate) async fn bring_forward(
+    store: &wf_store::Store,
+    bus: &crate::bus::EventBus,
+    wake: &tokio::sync::Notify,
+    id: wf_core::ids::JobId,
+) -> Result<()> {
     let now = Timestamp::now();
     if store.jobs().bring_forward(id, now, now).await? {
         // Brought forward rather than queued: say so the same way, so the
-        // live stream sees the poll start exactly once either way.
+        // live stream hears that the job is about to run either way.
         if let Some(waiting) = store.jobs().get(id).await? {
             crate::sync::signal_queued(bus, &waiting);
         }
         wake.notify_one();
     }
-    Ok(id)
+    Ok(())
 }
 
 #[cfg(test)]

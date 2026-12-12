@@ -12,9 +12,10 @@ use common::*;
 use wf_core::events::EventKind;
 use wf_core::ids::SourceId;
 use wf_core::kinds::{ArchivePolicy, Kind};
-use wf_store::Chapter;
-use wf_sync::ContentRef;
-use wf_sync::job_kinds::{FETCH_CONTENT, FETCH_PAGES};
+use wf_core::time::Timestamp;
+use wf_store::{Chapter, JobState, NewJob};
+use wf_sync::job_kinds::{APPLY_POLICY, FETCH_CONTENT, FETCH_PAGES};
+use wf_sync::{ApplyPolicyJob, ContentRef};
 
 /// How many of the source's chapters carry content.
 async fn with_content(h: &Harness, source: SourceId) -> usize {
@@ -429,6 +430,80 @@ async fn unavailable_content_is_recorded_not_retried_forever() {
         .await
         .unwrap();
     assert!(matches!(result, ContentRef::Unavailable { .. }));
+}
+
+/// The `apply_archive_policy` job is the owner's explicit "download what is
+/// missing": everything the work lacks is queued, backlog included, and
+/// nothing is queued twice.
+#[tokio::test]
+async fn the_apply_policy_job_downloads_what_the_work_lacks() {
+    let h = harness(fast_config()).await;
+    h.set_feed("a", &[("1", "One"), ("2", "Two"), ("3", "Three")], "\"v1\"");
+    let (work, source) = h.track("a", Kind::Text, ArchivePolicy::None).await;
+    let mut events = h.sync.bus().subscribe(0);
+    h.start();
+    h.sync.check_now(source).await.unwrap();
+    h.idle().await;
+    assert_eq!(
+        with_content(&h, source).await,
+        0,
+        "policy none stores nothing"
+    );
+
+    // The owner switches the work to `all` and asks for the copies now.
+    h.store
+        .library()
+        .set_archive_policy(work, ArchivePolicy::All, Timestamp::now())
+        .await
+        .unwrap();
+    let job = h
+        .sync
+        .enqueue_job(NewJob {
+            kind: APPLY_POLICY.to_owned(),
+            dedupe_key: Some(format!("policy:{}", work.0)),
+            payload: serde_json::to_value(ApplyPolicyJob::new(work)).unwrap(),
+            run_at: Timestamp::now(),
+            priority: 50,
+            max_attempts: 3,
+        })
+        .await
+        .unwrap();
+    wait_matching(
+        &mut events,
+        |e| e.kind == EventKind::JobChanged && e.data["kind"] == FETCH_CONTENT,
+        3,
+        Duration::from_secs(5),
+    )
+    .await;
+    h.idle().await;
+    assert_eq!(with_content(&h, source).await, 3, "everything was fetched");
+    let done = h.store.jobs().get(job).await.unwrap().unwrap();
+    assert_eq!(done.state, JobState::Done, "{:?}", done.last_error);
+
+    // Asking again finds nothing left to do.
+    let again = h
+        .sync
+        .enqueue_job(NewJob {
+            kind: APPLY_POLICY.to_owned(),
+            dedupe_key: None,
+            payload: serde_json::to_value(ApplyPolicyJob::new(work)).unwrap(),
+            run_at: Timestamp::now(),
+            priority: 50,
+            max_attempts: 3,
+        })
+        .await
+        .unwrap();
+    h.idle().await;
+    assert_eq!(
+        h.fetcher
+            .requests_to("https://test.example/story/a/chapter/")
+            .len(),
+        3,
+        "no chapter was fetched twice"
+    );
+    let done = h.store.jobs().get(again).await.unwrap().unwrap();
+    assert_eq!(done.state, JobState::Done, "{:?}", done.last_error);
+    h.token.cancel();
 }
 
 /// A failure no retry can fix (the chapter is gone) dead-letters the job at

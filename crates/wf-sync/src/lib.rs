@@ -79,9 +79,9 @@ pub use bus::{EventBus, EventStream};
 pub use config::SyncConfig;
 pub use content::ContentRef;
 pub use handler::{
-    ContentJob, CoverJob, CredentialsSource, GcJob, JobContext, JobHandler, LinkWorkJob, PagesJob,
-    PollJob, PollMode, PollSweepJob, ProviderAuth, TrackSourceJob, job_kinds, parse_payload,
-    payload_to_value,
+    ApplyPolicyJob, ContentJob, CoverJob, CredentialsSource, GcJob, JobContext, JobHandler,
+    LinkWorkJob, PagesJob, PollJob, PollMode, PollSweepJob, ProviderAuth, TrackSourceJob,
+    job_kinds, parse_payload, payload_to_value,
 };
 pub use health::{
     BURST_MS, JITTER_SPREAD, PollCadence, apply_jitter, dormant_factor, failure_factor, health_of,

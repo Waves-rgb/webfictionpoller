@@ -36,7 +36,8 @@ use wf_engine::types::{ChapterBody, ChapterRef, ContentState, Fetched, PageManif
 use wf_store::{Chapter, ChapterUpdate, NewBlob, NewPage, Page, PageState, Store};
 
 use crate::handler::{
-    ContentJob, JobContext, JobHandler, PagesJob, job_kinds, parse_payload, payload_to_value,
+    ApplyPolicyJob, ContentJob, JobContext, JobHandler, PagesJob, job_kinds, parse_payload,
+    payload_to_value,
 };
 use crate::sync::Shared;
 
@@ -522,12 +523,35 @@ pub(crate) async fn enqueue_content_jobs(
     Ok(enqueued)
 }
 
+/// The `apply_archive_policy` handler: the owner asked for the offline
+/// copies the work's policy asks for, for everything it still lacks.
+pub(crate) struct ApplyPolicyHandler;
+
+#[async_trait]
+impl JobHandler for ApplyPolicyHandler {
+    async fn run(&self, cx: &JobContext<'_>, payload: &Value) -> Result<()> {
+        let job: ApplyPolicyJob = parse_payload(payload)?;
+        let queued = apply_policy(cx.store, cx.bus, cx.wake, job.work_id).await?;
+        tracing::info!(work = job.work_id.0, queued, "offline policy applied");
+        Ok(())
+    }
+}
+
 /// Enqueues the offline-policy jobs of one work across all its sources.
 pub(crate) async fn apply_archive_policy(
     shared: &Shared,
     work_id: wf_core::ids::WorkId,
 ) -> Result<usize> {
-    let store = &shared.store;
+    apply_policy(&shared.store, &shared.bus, &shared.wake, work_id).await
+}
+
+/// [`apply_archive_policy`] over the pieces a job context carries.
+pub(crate) async fn apply_policy(
+    store: &Store,
+    bus: &crate::bus::EventBus,
+    wake: &tokio::sync::Notify,
+    work_id: wf_core::ids::WorkId,
+) -> Result<usize> {
     let policy = store
         .library()
         .get(work_id)
@@ -553,8 +577,8 @@ pub(crate) async fn apply_archive_policy(
         .collect();
     enqueue_content_jobs(
         store,
-        &shared.bus,
-        &shared.wake,
+        bus,
+        wake,
         work.kind,
         policy,
         candidates,
