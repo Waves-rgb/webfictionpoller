@@ -101,8 +101,16 @@ fn int(row: &SqliteRow, col: &str) -> Result<i64> {
         .map_err(|e| Error::Storage(format!("read {col}: {e}")))
 }
 
+/// Real columns may hold integer storage on legacy databases (the old
+/// `rating INTEGER DEFAULT 0` scheme), so decode leniently.
 fn float(row: &SqliteRow, col: &str) -> Result<f64> {
     row.try_get::<f64, _>(col)
+        .or_else(|_| {
+            // Ratings and scroll positions are small magnitudes; the cast is
+            // exact for everything a legacy database can hold.
+            #[allow(clippy::cast_precision_loss)]
+            row.try_get::<i64, _>(col).map(|n| n as f64)
+        })
         .map_err(|e| Error::Storage(format!("read {col}: {e}")))
 }
 

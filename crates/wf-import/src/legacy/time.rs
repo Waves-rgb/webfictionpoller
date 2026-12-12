@@ -54,7 +54,9 @@ pub fn parse_comic_timestamp(raw: Option<&str>) -> wf_core::Result<Option<Timest
     let Some(text) = raw.map(str::trim).filter(|t| !t.is_empty()) else {
         return Ok(None);
     };
-    if let Some(ts) = parse_sqlite_timestamp(Some(text))? {
+    // A date-time shape; a non-date text is not an error here, it just
+    // falls through to the epoch-integer branch.
+    if let Ok(Some(ts)) = parse_sqlite_timestamp(Some(text)) {
         return Ok(Some(ts));
     }
     let Ok(n) = text.parse::<i64>() else {
@@ -142,9 +144,9 @@ mod tests {
         let us = parse_comic_timestamp(Some("1681618618123456"))
             .unwrap()
             .unwrap();
-        assert_eq!(s.to_rfc3339(), "2023-04-16T04:56:58Z");
-        assert_eq!(ms.to_rfc3339(), "2023-04-16T04:56:58.123Z");
-        assert_eq!(us.to_rfc3339(), "2023-04-16T04:56:58.123456Z");
+        assert_eq!(s.to_rfc3339(), "2023-04-16T04:16:58Z");
+        assert_eq!(ms.to_rfc3339(), "2023-04-16T04:16:58.123Z");
+        assert_eq!(us.to_rfc3339(), "2023-04-16T04:16:58.123456Z");
         assert!(parse_comic_timestamp(Some("chapter 12")).is_err());
     }
 }

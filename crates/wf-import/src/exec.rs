@@ -71,7 +71,7 @@ pub(crate) mod entity {
 
 /// Legacy settings keys the new system reads under their own name; anything
 /// else is carried under a `legacy:` prefix so no setting is dropped.
-const MAPPED_SETTING_PREFIXES: [&str; 2] = ["archive_all", "poll_interval:"];
+const MAPPED_SETTING_PREFIXES: [&str; 3] = ["archive_all", "poll_interval:", "reader_settings"];
 
 /// Progress values imported from legacy reading positions are clamped just
 /// below finished so they never implicitly mark a chapter read: the legacy
@@ -576,7 +576,7 @@ impl Executor<'_> {
         let existing = self
             .existing_source(&identity.provider, &identity.ext_id)
             .await?;
-        let (work_id, source_id) = if let Some(source) = existing {
+        let (work_id, source_id, fresh) = if let Some(source) = existing {
             {
                 let entity = self.report.entity(entity::SERIES);
                 entity.already_present += 1;
@@ -588,23 +588,89 @@ impl Executor<'_> {
                     .await
                     .map_err(|e| Executor::failed("resolving source work", &e))?,
             );
-            (work_id, source.id)
+            (work_id, source.id, false)
         } else {
             let work_id = self.create_text_work(series).await?;
             let source_id = self
                 .create_series_source(work_id, &identity, primary_row.as_ref(), series)
                 .await?;
-            (work_id, source_id)
+            (work_id, source_id, true)
         };
         self.ids.works.insert(series.id, work_id);
         self.ids
             .sources
             .insert((series.id, identity.url.clone()), source_id);
+        if source_rows.is_empty() {
+            // A synthesised primary source (a layout without series_sources):
+            // count it as a read row. Its write was counted on creation; on a
+            // re-run it is already present.
+            let entity = self.report.entity(entity::SERIES_SOURCES);
+            entity.rows_read += 1;
+            if !fresh {
+                entity.already_present += 1;
+            }
+        }
         self.apply_library(series, work_id).await?;
         self.carry_series_status(series).await?;
-        self.import_series_sources(work_id, &identity, &source_rows)
+        self.import_series_sources(work_id, &identity, &source_rows, fresh)
             .await?;
+        if fresh && self.dry_run() {
+            // Planned work: the dependent rows have no ids yet, so count them
+            // as would-write without further checks.
+            self.count_series_dependents(series.id);
+            return Ok(());
+        }
         self.import_series_chapters(series, source_id).await
+    }
+
+    /// Dry-run counting for a series whose work would be newly created:
+    /// chapters, content bodies, images and progress, all would-write.
+    fn count_series_dependents(&mut self, series_id: i64) {
+        let chapters: Vec<crate::legacy::LegacyChapter> = self
+            .snapshot
+            .chapters_of(series_id)
+            .into_iter()
+            .cloned()
+            .collect();
+        {
+            let entity = self.report.entity(entity::CHAPTERS);
+            entity.rows_read += chapters.len() as u64;
+            entity.written += chapters.len() as u64;
+        }
+        let ids: HashSet<i64> = chapters.iter().map(|c| c.id).collect();
+        {
+            let bodies = self
+                .snapshot
+                .chapter_bodies
+                .iter()
+                .filter(|b| ids.contains(&b.chapter_id))
+                .count();
+            let entity = self.report.entity(entity::CHAPTER_CONTENT);
+            entity.rows_read += bodies as u64;
+            entity.written += bodies as u64;
+        }
+        {
+            let images = self
+                .snapshot
+                .chapter_images
+                .iter()
+                .filter(|img| ids.contains(&img.chapter_id))
+                .count();
+            let entity = self.report.entity(entity::CHAPTER_IMAGES);
+            entity.rows_read += images as u64;
+            entity.written += images as u64;
+        }
+        if self.snapshot.layout.has_reading_progress {
+            let progress = self
+                .snapshot
+                .reading_progress
+                .iter()
+                .filter(|p| p.series_id == series_id)
+                .count();
+            let entity = self.report.entity(entity::READING_PROGRESS);
+            entity.rows_read += progress as u64;
+            entity.written += progress as u64;
+        }
     }
 
     /// Creates the text work row (metadata, legacy ids).
@@ -616,6 +682,10 @@ impl Executor<'_> {
         new.publish_status = PublishStatus::Unknown;
         new.legacy_kind = Some(crate::legacy::LEGACY_KIND_SERIES.to_owned());
         new.legacy_id = Some(series.id);
+        if self.dry_run() {
+            self.report.entity(entity::SERIES).written += 1;
+            return Ok(WorkId(0)); // placeholder; a dry run never writes
+        }
         let work_id = self
             .store()?
             .works()
@@ -637,6 +707,9 @@ impl Executor<'_> {
         }
         let created_at = series.created_at.unwrap_or(self.now);
         let status = LibraryStatus::parse_legacy(&series.status);
+        if self.dry_run() {
+            return Ok(());
+        }
         store
             .library()
             .track(work_id, status, created_at)
@@ -712,6 +785,10 @@ impl Executor<'_> {
             priority: row.map_or(0, |r| r.priority),
             enabled: row.is_none_or(|r| !r.disabled),
         };
+        if self.dry_run() {
+            self.report.entity(entity::SERIES_SOURCES).written += 1;
+            return Ok(SourceId(0)); // placeholder; a dry run never writes
+        }
         let id = self
             .store()?
             .sources()
@@ -732,15 +809,24 @@ impl Executor<'_> {
         work_id: WorkId,
         primary_identity: &SourceIdentity,
         source_rows: &[LegacySeriesSource],
+        fresh: bool,
     ) -> Result<()> {
         let primary_row_id = source_rows
             .iter()
             .find(|row| row.source_url == primary_identity.url)
             .map(|row| row.id);
         for row in source_rows {
+            {
+                let entity = self.report.entity(entity::SERIES_SOURCES);
+                entity.rows_read += 1;
+            }
             if Some(row.id) == primary_row_id {
                 // Written (or found) as the primary already; only its health
-                // state needs applying to the target row.
+                // state needs applying to the target row. On a re-run the row
+                // predates this run, so it counts as already present.
+                if !fresh {
+                    self.report.entity(entity::SERIES_SOURCES).already_present += 1;
+                }
                 let identity =
                     self.resolve_source(&row.provider_name, &row.source_url, &row.source_url);
                 if let Some(existing) = self
@@ -761,10 +847,6 @@ impl Executor<'_> {
                     row.id,
                     "no engine recognises this source URL; carried with the legacy provider name",
                 );
-            }
-            {
-                let entity = self.report.entity(entity::SERIES_SOURCES);
-                entity.rows_read += 1;
             }
             // A second row claiming the primary flag stays an alternate: the
             // new model keeps exactly one primary per work.
@@ -1331,6 +1413,7 @@ impl Executor<'_> {
     }
 
     /// Imports one legacy `comic_series` with chapters, pages and progress.
+    #[allow(clippy::too_many_lines)]
     async fn import_one_comic(&mut self, series: &crate::legacy::LegacyComicSeries) -> Result<()> {
         {
             let entity = self.report.entity(entity::COMIC_SERIES);
@@ -1417,14 +1500,19 @@ impl Executor<'_> {
                 priority: 0,
                 enabled: true,
             };
-            let source_id = self
-                .store()?
-                .sources()
-                .insert(&new, created_at)
-                .await
-                .map_err(|e| Executor::failed("inserting comic source", &e))?;
-            self.report.entity(entity::COMIC_SERIES).written += 1;
-            (work_id, source_id)
+            if self.dry_run() {
+                self.report.entity(entity::COMIC_SERIES).written += 1;
+                (work_id, SourceId(0)) // placeholder; a dry run never writes
+            } else {
+                let source_id = self
+                    .store()?
+                    .sources()
+                    .insert(&new, created_at)
+                    .await
+                    .map_err(|e| Executor::failed("inserting comic source", &e))?;
+                self.report.entity(entity::COMIC_SERIES).written += 1;
+                (work_id, source_id)
+            }
         };
         self.ids.comic_works.insert(series.id, work_id);
         self.ids.comic_sources.insert(series.id, source_id);
@@ -1445,6 +1533,9 @@ impl Executor<'_> {
         new.publish_status = PublishStatus::Unknown;
         new.legacy_kind = Some(crate::legacy::LEGACY_KIND_COMIC_SERIES.to_owned());
         new.legacy_id = Some(series.id);
+        if self.dry_run() {
+            return Ok(WorkId(0)); // placeholder; a dry run never writes
+        }
         self.store()?
             .works()
             .insert(&new, created_at)
@@ -1464,6 +1555,9 @@ impl Executor<'_> {
         }
         let created_at = series.created_at.unwrap_or(self.now);
         let status = LibraryStatus::parse_legacy(&series.status);
+        if self.dry_run() {
+            return Ok(());
+        }
         store
             .library()
             .track(work_id, status, created_at)
