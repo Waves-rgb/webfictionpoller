@@ -1249,7 +1249,12 @@ fn read_all_dialog(unread: u32) -> Markup {
         )
         .footer(html! {
             button.btn.btn--secondary value="cancel" { "Cancel" }
-            button.btn.btn--primary type="button" data-menu-action="confirm-read-all" {
+            // A submit button: answering closes the dialog, whose form is
+            // `method="dialog"`, as the rows begin to file out. A plain
+            // button leaves it open over an inert page.
+            button.btn.btn--primary type="submit" value="confirm"
+                data-menu-action="confirm-read-all"
+            {
                 "Mark all read"
             }
         }))
@@ -1528,6 +1533,26 @@ mod tests {
         assert_eq!(
             vm.degraded.as_ref().map(|d| d.source.as_str()),
             Some("Dreamy Translations")
+        );
+    }
+
+    /// Answering the confirmation has to close it. The button submits the
+    /// dialog's own form; as a plain button it left the modal open, reading
+    /// "All 0 unread chapters", over a page that could no longer be clicked.
+    #[test]
+    fn confirming_closes_the_dialog() {
+        let html = read_all_dialog(19).into_string();
+        assert!(html.contains("<form method=\"dialog\">"), "{html}");
+        assert!(
+            html.contains(
+                "<button class=\"btn btn--primary\" type=\"submit\" value=\"confirm\" \
+                 data-menu-action=\"confirm-read-all\">Mark all read</button>"
+            ),
+            "{html}"
+        );
+        assert!(
+            html.contains("All <span data-dialog-count>19</span>"),
+            "{html}"
         );
     }
 

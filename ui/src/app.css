@@ -385,6 +385,11 @@
 
   /* -- mobile bottom bar ----------------------------------------------------- */
 
+  /* The bottom bar's height, with the home-indicator inset. */
+  :root {
+    --bottombar-h: calc(56px + env(safe-area-inset-bottom));
+  }
+
   .bottombar {
     position: fixed;
     bottom: 0;
@@ -393,7 +398,7 @@
     z-index: 40;
     display: grid;
     grid-template-columns: repeat(5, 1fr);
-    min-height: calc(56px + env(safe-area-inset-bottom));
+    min-height: var(--bottombar-h);
     padding-bottom: env(safe-area-inset-bottom);
     border-top: 1px solid var(--rule);
     background: var(--rail);
@@ -1080,7 +1085,10 @@
     color: var(--ink);
   }
 
+  /* The reset clears the margin the user-agent style centres a dialog
+   * with; without it the dialog sits in the corner of the viewport. */
   .dialog[open] {
+    margin: auto;
     animation: dialog-in 160ms ease-out both;
   }
 
@@ -1779,10 +1787,11 @@
     left: 0;
   }
 
-  /* Room for the bottom bar when a menu scrolls into view. */
+  /* Room for the bottom bar when a menu scrolls into view, and a pixel of
+   * slack: a scroll offset lands on a device pixel, not exactly on the bar. */
   @media (width < 64rem) {
     .menu {
-      scroll-margin-bottom: calc(56px + env(safe-area-inset-bottom));
+      scroll-margin-bottom: calc(var(--bottombar-h) + 1px);
     }
   }
 

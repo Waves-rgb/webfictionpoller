@@ -23,7 +23,10 @@ const BIND_ADDR: &str = "127.0.0.1:4300";
 /// The most recent demo arrival, delivered to the next (re)connection of
 /// the event stream. The `EventSource` reconnects after the replayed body
 /// completes, so this reaches the page within about a second of a check.
-static LAST_ARRIVAL: Mutex<Option<String>> = Mutex::new(None);
+/// The arrival the last check queued, with the number in its id. It stays
+/// until the next check: every client that has not seen that id receives
+/// it, as several tabs may hold the stream open.
+static LAST_ARRIVAL: Mutex<Option<(u64, String)>> = Mutex::new(None);
 
 #[tokio::main]
 async fn main() {
@@ -255,6 +258,8 @@ async fn demo_check() -> Response {
             ],
             "hiatusAt": null,
             "leadAt": null,
+            // The fact the phone does without (the size of a part).
+            "sizeAt": 3,
             "unread": true,
             "newParts": 1,
             "readerHref": "/reader-demo",
@@ -264,7 +269,7 @@ async fn demo_check() -> Response {
             "publishedAt": now
         });
         if let Ok(mut slot) = LAST_ARRIVAL.lock() {
-            *slot = Some(arrival.to_string());
+            *slot = Some((now, arrival.to_string()));
         }
     });
     (
@@ -293,10 +298,13 @@ async fn demo_events(Query(query): Query<std::collections::HashMap<String, Strin
         body.push_str(&id.to_string());
         body.push_str("\n\n");
     }
-    if let Ok(mut slot) = LAST_ARRIVAL.lock()
-        && let Some(arrival) = slot.take()
+    if let Ok(slot) = LAST_ARRIVAL.lock()
+        && let Some((id, arrival)) = slot.as_ref()
+        && replayed != format!("arrival-{id}")
     {
-        body.push_str("id: arrival\n");
+        body.push_str("id: arrival-");
+        body.push_str(&id.to_string());
+        body.push('\n');
         body.push_str("event: arrival\ndata: ");
         body.push_str(&arrival.replace('\n', " "));
         body.push_str("\n\n");

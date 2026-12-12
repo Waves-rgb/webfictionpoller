@@ -47,6 +47,13 @@ export function initShell(): void {
         menu.removeAttribute('open');
       }
     }
+
+    // Choosing from a menu closes it. A native <details> stays open on its
+    // own, which left a menu covering the controls after a choice was made.
+    const chosen = target?.closest<HTMLElement>('details[data-menu] .menu button, details[data-menu] .menu a');
+    if (chosen !== null && chosen !== undefined) {
+      chosen.closest('details[data-menu]')?.removeAttribute('open');
+    }
   });
 
   // A menu that opens low in the viewport scrolls into view; the menu's

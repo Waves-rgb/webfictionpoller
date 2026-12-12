@@ -610,6 +610,26 @@ function rowMatches(row: RowData, f: Filters): boolean {
   return matchesQ && matchesSource && matchesUnread;
 }
 
+/** The server's `sort_rows`: a group is ordered inside itself, by title, by
+ * source (then title), or newest part first. The server's order holds only
+ * for the first paint, so the island has to keep applying it. */
+function sortRows(rows: RowData[], sort: Filters['sort']): RowData[] {
+  const byTitle = (a: RowData, b: RowData): number => {
+    const x = a.title.toLowerCase();
+    const y = b.title.toLowerCase();
+    return x < y ? -1 : x > y ? 1 : 0;
+  };
+  const sorted = [...rows];
+  if (sort === 'title') {
+    sorted.sort(byTitle);
+  } else if (sort === 'source') {
+    sorted.sort((a, b) => (a.source < b.source ? -1 : a.source > b.source ? 1 : byTitle(a, b)));
+  } else {
+    sorted.sort((a, b) => b.publishedAt - a.publishedAt);
+  }
+  return sorted;
+}
+
 // ------------------------------------------------------------------ view
 
 // The same structure the server renders (`dotted` in components/inbox.rs):
@@ -854,7 +874,7 @@ function Roll() {
 
   const noRows = current.groups.length === 0;
   const filteredGroups = current.groups
-    .map((g) => ({ label: g.label, rows: g.rows.filter((r) => rowMatches(r, f)) }))
+    .map((g) => ({ label: g.label, rows: sortRows(g.rows.filter((r) => rowMatches(r, f)), f.sort) }))
     .filter((g) => g.rows.length > 0);
   const filtersActive = f.q.trim().length > 0 || f.source !== 'all' || f.unread;
   const resume = current.resume;
