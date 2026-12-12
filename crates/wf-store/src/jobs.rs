@@ -52,6 +52,14 @@ const JOB_RESCHEDULE: &str = "UPDATE jobs SET state = 'queued', run_at = ?, \
     locked_by = NULL, locked_at = NULL, updated_at = ? \
     WHERE id = ? AND state = 'running'";
 
+/// Makes a queued job due at `run_at` and top priority, in one statement: a
+/// "check now" over a job that is waiting (a rate-limit pause, the first-run
+/// spread, a retry backoff). Jobs in any other state are left alone, and so
+/// is a job that is already due no later and no lower in the queue.
+const JOB_BRING_FORWARD: &str = "UPDATE jobs SET run_at = ?, \
+    priority = CASE WHEN priority > 0 THEN 0 ELSE priority END, updated_at = ? \
+    WHERE id = ? AND state = 'queued' AND (run_at > ? OR priority > 0)";
+
 /// Claim statements. The locking dialect is backend-specific (DESIGN.md §6):
 /// `FOR UPDATE SKIP LOCKED` on Postgres, a plain single UPDATE on SQLite
 /// where the serialized writer already makes it atomic. The inner SELECT
@@ -176,6 +184,21 @@ crate::repo! {
             .bind(run_at.as_micros())
             .bind(now.as_micros())
             .bind(id.0)
+            .execute(pool)
+            .await
+            .map_err(sql_err)?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    /// Makes a queued job due at `run_at` and top priority. Returns whether
+    /// the job changed: a job in any other state, or one already due no
+    /// later and no lower in the queue, is left alone.
+    async fn bring_forward(pool: &Pool, id: JobId, run_at: Timestamp, now: Timestamp) -> Result<bool> {
+        let res = q(JOB_BRING_FORWARD)
+            .bind(run_at.as_micros())
+            .bind(now.as_micros())
+            .bind(id.0)
+            .bind(run_at.as_micros())
             .execute(pool)
             .await
             .map_err(sql_err)?;

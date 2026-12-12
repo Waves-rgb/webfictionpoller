@@ -116,7 +116,9 @@ async fn work_delete_cascades() {
     let t = test_store().await;
     let (work_id, source_id) = tracked(&t.store, "gone soon", Kind::Text).await;
     super::common::seed_chapters(&t.store, source_id, 3, ts(0), false).await;
+    assert_eq!(t.store.works().count().await.unwrap(), 1);
     assert!(t.store.works().delete(work_id).await.unwrap());
+    assert_eq!(t.store.works().count().await.unwrap(), 0);
     assert!(t.store.works().get(work_id).await.unwrap().is_none());
     assert!(
         t.store
