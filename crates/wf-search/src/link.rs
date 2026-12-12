@@ -3,9 +3,9 @@
 //!
 //! Two routes produce candidates:
 //!
-//! 1. **NovelDex mapping.** With a v1 API key (`secrets["api_key"]`),
-//!    NovelDex's versioned API maps novels to their other hosting sites:
-//!    `/api/v1/search?source_url=…` finds the NovelDex mirror imported from a
+//! 1. **`NovelDex` mapping.** With a v1 API key (`secrets["api_key"]`),
+//!    `NovelDex`'s versioned API maps novels to their other hosting sites:
+//!    `/api/v1/search?source_url=…` finds the `NovelDex` mirror imported from a
 //!    tracked Royal Road (or other) source, and `/api/v1/series/{slug}`
 //!    carries `source_url`/`source_site` back to the original site. Without a
 //!    key the route is skipped, never attempted.
@@ -25,23 +25,23 @@ use std::time::Instant;
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use url::Url;
-use wf_core::{Error, Result};
 use wf_core::fetch::{Accept, FetchRequest, RouteClass, parse_url_or_blank};
-use wf_core::ids::providers::NOVELDEX;
 use wf_core::ids::WorkId;
+use wf_core::ids::providers::NOVELDEX;
+use wf_core::{Error, Result};
 use wf_engine::types::{SearchHit, SearchQuery, SourceRef};
 use wf_engine::{Ctx, EngineOptions};
 use wf_store::Work;
 
 use crate::merge::{
-    MERGE_KEYS, FUZZY_GATE, TitleMatcher, authors_agree, surnames_of, titles_nested,
+    FUZZY_GATE, MERGE_KEYS, TitleMatcher, authors_agree, surnames_of, titles_nested,
 };
 use crate::normalise::normalise_title;
 use crate::service::{SearchEvent, SearchRequest, SearchService};
 
 /// Evidence strength of a shared external id (`anilist`, `mal`, …).
 const CONF_SHARED_EXT_ID: f64 = 0.95;
-/// Evidence strength of the NovelDex `source_url` mapping.
+/// Evidence strength of the `NovelDex` `source_url` mapping.
 const CONF_PROVIDER_MAPPING: f64 = 0.95;
 /// Evidence strength of an exact normalised-title match.
 const CONF_NORMALISED_TITLE: f64 = 0.75;
@@ -77,7 +77,7 @@ pub enum LinkEvidence {
         /// Always `true` (the gate never passes without the author).
         author_matched: bool,
     },
-    /// NovelDex's v1 API maps this source to another hosting site.
+    /// `NovelDex`'s v1 API maps this source to another hosting site.
     ProviderMapping {
         /// The provider the evidence points at (e.g. `noveldex`).
         provider: String,
@@ -97,11 +97,11 @@ pub struct AlternateCandidate {
     pub evidence: Vec<LinkEvidence>,
 }
 
-/// One series as NovelDex's v1 API describes it (only the fields linking
+/// One series as `NovelDex`'s v1 API describes it (only the fields linking
 /// reads; the schema carries more).
 #[derive(Debug, Clone, Default, Deserialize)]
 struct V1Series {
-    /// NovelDex slug.
+    /// `NovelDex` slug.
     #[serde(default)]
     slug: String,
     /// Display title.
@@ -128,7 +128,10 @@ impl Candidates {
     /// Offers a candidate; later evidence merges into an existing entry and
     /// the confidence keeps the maximum.
     fn offer(&mut self, candidate: AlternateCandidate) {
-        let key = (candidate.source.provider.to_string(), candidate.source.ext_id.clone());
+        let key = (
+            candidate.source.provider.to_string(),
+            candidate.source.ext_id.clone(),
+        );
         match self.map.get_mut(&key) {
             Some(existing) => {
                 existing.confidence = existing.confidence.max(candidate.confidence);
@@ -186,7 +189,7 @@ impl SearchService {
         Ok(candidates.into_sorted())
     }
 
-    /// Route 1: the NovelDex v1 cross-source mapping. Runs only when an API
+    /// Route 1: the `NovelDex` v1 cross-source mapping. Runs only when an API
     /// key is configured; failures are logged, never propagated.
     async fn offer_noveldex_mapping(
         &self,
@@ -240,7 +243,10 @@ impl SearchService {
                 });
             } else {
                 // Original site → NovelDex mirror: search the raw link.
-                let mirrors = match self.noveldex_by_source_url(&origin, &key, &source.url).await {
+                let mirrors = match self
+                    .noveldex_by_source_url(&origin, &key, &source.url)
+                    .await
+                {
                     Ok(mirrors) => mirrors,
                     Err(error) => {
                         tracing::warn!(url = %source.url, %error, "NovelDex source_url search failed");
@@ -282,11 +288,11 @@ impl SearchService {
         candidates: &mut Candidates,
     ) {
         let query = SearchQuery {
-            text: work.title.clone(),
             kind: Some(work.kind),
-            ..SearchQuery::default()
+            ..SearchQuery::new(work.title.clone())
         };
-        let mut stream = self.search_with(SearchRequest::from(query));
+        let request = SearchRequest::from(query);
+        let mut stream = self.search_with(&request);
         let mut hits: Vec<SearchHit> = Vec::new();
         while let Some(event) = stream.next().await {
             if let SearchEvent::Batch(batch) = event {
@@ -317,7 +323,7 @@ impl SearchService {
         }
     }
 
-    /// The configured NovelDex v1 key, when present and non-empty.
+    /// The configured `NovelDex` v1 key, when present and non-empty.
     fn noveldex_key(&self) -> Option<&str> {
         self.config
             .credentials
@@ -326,7 +332,7 @@ impl SearchService {
             .filter(|key| !key.trim().is_empty())
     }
 
-    /// A per-call context for the NovelDex v1 API.
+    /// A per-call context for the `NovelDex` v1 API.
     fn v1_ctx(&self) -> Ctx<'_> {
         Ctx {
             fetcher: self.fetcher.as_ref(),
@@ -350,7 +356,9 @@ impl SearchService {
         let url = origin.join(&format!("api/v1/series/{slug}"))?;
         let value = self.v1_get(url, key).await?;
         let series = series_from_value(&value).ok_or_else(|| {
-            Error::parse(format!("NovelDex series {slug}: no series object in response"))
+            Error::parse(format!(
+                "NovelDex series {slug}: no series object in response"
+            ))
         })?;
         serde_json::from_value(series.clone())
             .map_err(|e| Error::parse(format!("NovelDex series {slug}: {e}")))
@@ -415,7 +423,7 @@ fn array_from_value(value: &serde_json::Value) -> Vec<serde_json::Value> {
     }
 }
 
-/// The NovelDex site URL of a slug (fallback when the response has no URL).
+/// The `NovelDex` site URL of a slug (fallback when the response has no URL).
 fn series_site_url(origin: &Url, slug: &str) -> Result<Url> {
     Ok(origin.join(&format!("series/novel/{slug}"))?)
 }
@@ -451,10 +459,7 @@ pub(crate) fn match_hit(
         .chain(hit.info.aliases.iter().map(String::as_str))
         .map(normalise_title)
         .collect();
-    let author_match = authors_agree(
-        &surnames_of(&work.author),
-        &surnames_of(&hit.info.author),
-    );
+    let author_match = authors_agree(&surnames_of(&work.author), &surnames_of(&hit.info.author));
 
     let mut title_matched = false;
     'titles: for wt in &work_titles {

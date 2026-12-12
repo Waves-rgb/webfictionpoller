@@ -62,7 +62,9 @@ pub fn author_surname(author: &str) -> Option<String> {
         return None;
     }
     // "Last, First" → everything before the comma.
-    let main = trimmed.split_once(',').map_or(trimmed, |(before, _)| before);
+    let main = trimmed
+        .split_once(',')
+        .map_or(trimmed, |(before, _)| before);
     let tokens: Vec<&str> = main.split_whitespace().collect();
     let surname = match tokens.as_slice() {
         [] => return None,
@@ -121,7 +123,10 @@ mod tests {
         assert_eq!(normalise_title("ﬁction"), "fiction");
         // CJK survives (compatibility forms fold, han stays).
         assert_eq!(normalise_title("魔法帽"), "魔法帽");
-        assert_eq!(normalise_title("魔法帽のアトリエ"), normalise_title("魔法帽のアトリエ!"));
+        assert_eq!(
+            normalise_title("魔法帽のアトリエ"),
+            normalise_title("魔法帽のアトリエ!")
+        );
     }
 
     #[test]
@@ -136,7 +141,10 @@ mod tests {
         assert_eq!(author_surname("Kamome Shirahama"), Some("shirahama".into()));
         // Manga sites print the family name first, in caps.
         assert_eq!(author_surname("SHIRAHAMA Kamome"), Some("shirahama".into()));
-        assert_eq!(author_surname("Shirahama, Kamome"), Some("shirahama".into()));
+        assert_eq!(
+            author_surname("Shirahama, Kamome"),
+            Some("shirahama".into())
+        );
         assert_eq!(author_surname("nobody103"), Some("nobody103".into()));
         assert_eq!(author_surname("  "), None);
         assert_eq!(author_surname(""), None);

@@ -1,6 +1,6 @@
 //! Cross-source metasearch, merging and work linking (DESIGN.md §9).
 //!
-//! The library doubles as a metasearch across NovelDex, atsu.moe,
+//! The library doubles as a metasearch across `NovelDex`, atsu.moe,
 //! SpaceBattles/Sufficient Velocity, Royal Road and the rest: one query fans
 //! out to every enabled engine through [`wf_engine::Engine`], each provider's
 //! hits stream back as they arrive, and duplicates merge into one
@@ -15,7 +15,7 @@
 //! - [`merge`] — how hits group into cards (external ids → normalised title
 //!   → fuzzy title gated on the author surname).
 //! - [`link`] — [`SearchService::find_alternates`]: alternate-source
-//!   candidates with confidence and evidence, including NovelDex's v1
+//!   candidates with confidence and evidence, including `NovelDex`'s v1
 //!   cross-source mapping.
 //! - [`cards`] — the merged card values the UI renders.
 //!

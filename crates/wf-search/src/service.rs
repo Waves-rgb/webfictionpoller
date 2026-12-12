@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 use futures::Stream;
 use tokio::sync::{Semaphore, mpsc};
 use wf_core::Error;
-use wf_core::fetch::{Fetcher, FetchRequest};
+use wf_core::fetch::{FetchRequest, Fetcher};
 use wf_core::ids::providers::AO3;
 use wf_core::ids::{ProviderId, WorkId};
 use wf_engine::types::SearchHit;
@@ -55,7 +55,7 @@ pub struct SearchConfig {
     /// Providers skipped entirely (per-provider enable/disable switches).
     pub disabled: BTreeSet<ProviderId>,
     /// Per-provider credentials (cookies, API keys), as configured by the
-    /// operator. NovelDex linking needs `secrets["api_key"]`.
+    /// operator. `NovelDex` linking needs `secrets["api_key"]`.
     pub credentials: BTreeMap<ProviderId, wf_engine::Credentials>,
     /// Per-provider engine options (languages, content ratings, …).
     pub options: BTreeMap<ProviderId, Arc<EngineOptions>>,
@@ -259,7 +259,10 @@ impl Stream for SearchStream {
                     let store = this.store.clone();
                     this.merging = Some(Box::pin(async move {
                         let cards = mark_tracked(&store, merge_hits(hits)).await;
-                        SearchEvent::Merged(SearchResults { cards, providers: reports })
+                        SearchEvent::Merged(SearchResults {
+                            cards,
+                            providers: reports,
+                        })
                     }));
                 }
                 Poll::Pending => return Poll::Pending,
@@ -325,13 +328,13 @@ impl SearchService {
     /// it answers, then exactly one [`SearchEvent::Merged`].
     #[must_use]
     pub fn search(&self, query: &SearchQuery) -> SearchStream {
-        self.search_with(SearchRequest::from(query))
+        self.search_with(&SearchRequest::from(query))
     }
 
     /// Metasearch with explicit options (AO3 opt-in, provider subset).
     #[must_use]
-    pub fn search_with(&self, request: SearchRequest) -> SearchStream {
-        let targets = self.eligible(&request);
+    pub fn search_with(&self, request: &SearchRequest) -> SearchStream {
+        let targets = self.eligible(request);
         let (tx, rx) = mpsc::channel(targets.len().max(1));
         // Minted through `FetchRequest` because `tokio-util` is not a direct
         // dependency of this crate; the placeholder URL never leaves the
@@ -402,7 +405,10 @@ impl SearchService {
 
     /// The providers this request would fan out to, in registry order.
     #[must_use]
-    pub fn eligible(&self, request: &SearchRequest) -> Vec<(ProviderId, Arc<dyn wf_engine::Engine>)> {
+    pub fn eligible(
+        &self,
+        request: &SearchRequest,
+    ) -> Vec<(ProviderId, Arc<dyn wf_engine::Engine>)> {
         self.registry
             .all()
             .iter()
@@ -469,7 +475,10 @@ async fn tracked_of(store: &Store, card: &SearchCard) -> Option<TrackedInfo> {
     let mut best: Option<WorkId> = None;
     for work in works {
         let matches = normalise_title(&work.title) == norm
-            || work.aliases.iter().any(|alias| normalise_title(alias) == norm);
+            || work
+                .aliases
+                .iter()
+                .any(|alias| normalise_title(alias) == norm);
         if matches && best.is_none_or(|id| work.id < id) {
             best = Some(work.id);
         }

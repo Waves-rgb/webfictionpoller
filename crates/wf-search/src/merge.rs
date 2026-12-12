@@ -108,7 +108,11 @@ impl Draft {
                 self.surnames.extend(surnames_of(author));
             }
         }
-        if self.badges.iter().all(|b| b.provider != hit.source.provider) {
+        if self
+            .badges
+            .iter()
+            .all(|b| b.provider != hit.source.provider)
+        {
             self.badges.push(SourceBadge {
                 provider: hit.source.provider.clone(),
                 ext_id: hit.source.ext_id.clone(),
@@ -118,7 +122,9 @@ impl Draft {
         }
         for (key, value) in &hit.info.ext_ids {
             if !value.trim().is_empty() {
-                self.ext_ids.entry(key.clone()).or_insert_with(|| value.clone());
+                self.ext_ids
+                    .entry(key.clone())
+                    .or_insert_with(|| value.clone());
             }
         }
         // The best summary is the longest non-empty one.
@@ -130,9 +136,9 @@ impl Draft {
         {
             self.summary = Some(hit.info.description.clone());
         }
-        self.chapter_count = hit
-            .chapter_count
-            .map_or(self.chapter_count, |c| Some(self.chapter_count.map_or(c, |old| old.max(c))));
+        self.chapter_count = hit.chapter_count.map_or(self.chapter_count, |c| {
+            Some(self.chapter_count.map_or(c, |old| old.max(c)))
+        });
         self.updated_at = hit.updated_at.map_or(self.updated_at, |t| {
             Some(self.updated_at.map_or(t, |old| old.max(t)))
         });
@@ -192,13 +198,12 @@ pub(crate) fn merge_hits(hits: Vec<SearchHit>) -> Vec<SearchCard> {
                 })
             });
 
-        match target {
-            Some(i) => drafts[i].absorb(hit),
-            None => {
-                let mut draft = Draft::new(hit);
-                draft.absorb(hit);
-                drafts.push(draft);
-            }
+        if let Some(i) = target {
+            drafts[i].absorb(hit);
+        } else {
+            let mut draft = Draft::new(hit);
+            draft.absorb(hit);
+            drafts.push(draft);
         }
     }
 
@@ -244,12 +249,13 @@ mod tests {
 
     fn hit(provider: ProviderId, ext_id: &str, title: &str, author: &str) -> SearchHit {
         let url = Url::parse(&format!("https://example.test/{ext_id}")).unwrap();
-        let mut info = SeriesInfo::default();
-        info.title = title.to_string();
-        info.author = author.to_string();
         SearchHit {
             source: SourceRef::new(provider, ext_id, url),
-            info,
+            info: SeriesInfo {
+                title: title.to_string(),
+                author: author.to_string(),
+                ..SeriesInfo::default()
+            },
             chapter_count: None,
             updated_at: None,
         }
@@ -257,7 +263,9 @@ mod tests {
 
     fn with_ext_ids(mut hit: SearchHit, ids: &[(&str, &str)]) -> SearchHit {
         for (key, value) in ids {
-            hit.info.ext_ids.insert((*key).to_string(), (*value).to_string());
+            hit.info
+                .ext_ids
+                .insert((*key).to_string(), (*value).to_string());
         }
         hit
     }
@@ -265,9 +273,24 @@ mod tests {
     #[test]
     fn three_sources_merge_into_one_card_with_three_badges() {
         let hits = vec![
-            hit(providers::ROYALROAD, "21220", "Mother of Learning", "nobody103"),
-            hit(providers::SPACEBATTLES, "56083", "Mother of Learning", "nobody103"),
-            hit(providers::NOVELDEX, "mother-of-learning", "Mother of Learning", "nobody103"),
+            hit(
+                providers::ROYALROAD,
+                "21220",
+                "Mother of Learning",
+                "nobody103",
+            ),
+            hit(
+                providers::SPACEBATTLES,
+                "56083",
+                "Mother of Learning",
+                "nobody103",
+            ),
+            hit(
+                providers::NOVELDEX,
+                "mother-of-learning",
+                "Mother of Learning",
+                "nobody103",
+            ),
         ];
         let cards = merge_hits(hits);
         assert_eq!(cards.len(), 1);
@@ -282,32 +305,65 @@ mod tests {
     #[test]
     fn shared_ext_id_merges_despite_different_titles() {
         let a = with_ext_ids(
-            hit(providers::MANGADEX, "67e7453b", "Tongari Boushi no Atelier", "Kamome Shirahama"),
+            hit(
+                providers::MANGADEX,
+                "67e7453b",
+                "Tongari Boushi no Atelier",
+                "Kamome Shirahama",
+            ),
             &[("anilist", "98263")],
         );
         let b = with_ext_ids(
-            hit(providers::ATSU, "2VgNt", "Witch Hat Atelier", "SHIRAHAMA Kamome"),
+            hit(
+                providers::ATSU,
+                "2VgNt",
+                "Witch Hat Atelier",
+                "SHIRAHAMA Kamome",
+            ),
             &[("anilist", "98263")],
         );
         let cards = merge_hits(vec![a, b]);
         assert_eq!(cards.len(), 1);
         assert_eq!(cards[0].badges.len(), 2);
-        assert_eq!(cards[0].ext_ids.get("anilist").map(String::as_str), Some("98263"));
+        assert_eq!(
+            cards[0].ext_ids.get("anilist").map(String::as_str),
+            Some("98263")
+        );
     }
 
     #[test]
     fn similar_titles_stay_apart_without_an_author_match() {
-        let a = hit(providers::ATSU, "2VgNt", "Witch Hat Atelier", "SHIRAHAMA Kamome");
+        let a = hit(
+            providers::ATSU,
+            "2VgNt",
+            "Witch Hat Atelier",
+            "SHIRAHAMA Kamome",
+        );
         // One typo away, but a different author: no merge.
-        let b = hit(providers::MANGADEX, "other", "Witch Hatt Atelier", "Jane Cooper");
+        let b = hit(
+            providers::MANGADEX,
+            "other",
+            "Witch Hatt Atelier",
+            "Jane Cooper",
+        );
         let cards = merge_hits(vec![a, b]);
         assert_eq!(cards.len(), 2);
     }
 
     #[test]
     fn fuzzy_merges_when_the_author_matches() {
-        let a = hit(providers::ATSU, "2VgNt", "Witch Hat Atelier", "SHIRAHAMA Kamome");
-        let b = hit(providers::MANGADEX, "other", "Witch Hatt Atelier", "Kamome Shirahama");
+        let a = hit(
+            providers::ATSU,
+            "2VgNt",
+            "Witch Hat Atelier",
+            "SHIRAHAMA Kamome",
+        );
+        let b = hit(
+            providers::MANGADEX,
+            "other",
+            "Witch Hatt Atelier",
+            "Kamome Shirahama",
+        );
         let cards = merge_hits(vec![a, b]);
         assert_eq!(cards.len(), 1);
         assert_eq!(cards[0].badges.len(), 2);
@@ -315,9 +371,19 @@ mod tests {
 
     #[test]
     fn nested_titles_stay_apart_even_with_a_matching_author() {
-        let a = hit(providers::MANGADEX, "main", "Witch Hat Atelier", "SHIRAHAMA Kamome");
+        let a = hit(
+            providers::MANGADEX,
+            "main",
+            "Witch Hat Atelier",
+            "SHIRAHAMA Kamome",
+        );
         // Same surname, spin-off title: the containment rule keeps them apart.
-        let b = hit(providers::ATSU, "kitchen", "Witch Hat Atelier Kitchen", "SHIRAHAMA Kamome");
+        let b = hit(
+            providers::ATSU,
+            "kitchen",
+            "Witch Hat Atelier Kitchen",
+            "SHIRAHAMA Kamome",
+        );
         let cards = merge_hits(vec![a, b]);
         assert_eq!(cards.len(), 2);
     }
@@ -325,7 +391,12 @@ mod tests {
     #[test]
     fn normalised_title_merges_regardless_of_punctuation_or_case() {
         let a = hit(providers::ROYALROAD, "1", "The Wandering Inn!", "pirateaba");
-        let b = hit(providers::NOVELDEX, "wandering-inn", "Ｗａｎｄｅｒｉｎｇ　Ｉｎｎ", "pirateaba");
+        let b = hit(
+            providers::NOVELDEX,
+            "wandering-inn",
+            "Ｗａｎｄｅｒｉｎｇ　Ｉｎｎ",
+            "pirateaba",
+        );
         let cards = merge_hits(vec![a, b]);
         assert_eq!(cards.len(), 1);
         assert_eq!(cards[0].badges.len(), 2);
@@ -333,11 +404,21 @@ mod tests {
 
     #[test]
     fn best_summary_and_ext_ids_are_kept() {
-        let mut a = hit(providers::MANGADEX, "main", "Witch Hat Atelier", "SHIRAHAMA Kamome");
+        let mut a = hit(
+            providers::MANGADEX,
+            "main",
+            "Witch Hat Atelier",
+            "SHIRAHAMA Kamome",
+        );
         a.info.description = "short".to_string();
         a.info.ext_ids.insert("anilist".into(), "98263".into());
         a.chapter_count = Some(100);
-        let mut b = hit(providers::ATSU, "2VgNt", "Witch Hat Atelier", "SHIRAHAMA Kamome");
+        let mut b = hit(
+            providers::ATSU,
+            "2VgNt",
+            "Witch Hat Atelier",
+            "SHIRAHAMA Kamome",
+        );
         b.info.description = "a much longer summary of the same work".to_string();
         b.chapter_count = Some(133);
         let cards = merge_hits(vec![a, b]);
@@ -347,14 +428,27 @@ mod tests {
             Some("a much longer summary of the same work")
         );
         assert_eq!(cards[0].chapter_count, Some(133));
-        assert_eq!(cards[0].ext_ids.get("anilist").map(String::as_str), Some("98263"));
+        assert_eq!(
+            cards[0].ext_ids.get("anilist").map(String::as_str),
+            Some("98263")
+        );
     }
 
     #[test]
     fn unrelated_hits_stay_separate() {
         let hits = vec![
-            hit(providers::ROYALROAD, "1", "Beware of Chicken", "Casualfarmer"),
-            hit(providers::ROYALROAD, "2", "He Who Fights With Monsters", "Shirtaloon"),
+            hit(
+                providers::ROYALROAD,
+                "1",
+                "Beware of Chicken",
+                "Casualfarmer",
+            ),
+            hit(
+                providers::ROYALROAD,
+                "2",
+                "He Who Fights With Monsters",
+                "Shirtaloon",
+            ),
             hit(providers::MANGADEX, "x", "Solo Leveling", "DUBU"),
         ];
         let cards = merge_hits(hits);
@@ -364,9 +458,24 @@ mod tests {
 
     #[test]
     fn merging_is_order_independent() {
-        let a = hit(providers::ROYALROAD, "21220", "Mother of Learning", "nobody103");
-        let b = hit(providers::NOVELDEX, "mol", "Mother of Learning", "nobody103");
-        let c = hit(providers::SPACEBATTLES, "56083", "Mother of Learning", "nobody103");
+        let a = hit(
+            providers::ROYALROAD,
+            "21220",
+            "Mother of Learning",
+            "nobody103",
+        );
+        let b = hit(
+            providers::NOVELDEX,
+            "mol",
+            "Mother of Learning",
+            "nobody103",
+        );
+        let c = hit(
+            providers::SPACEBATTLES,
+            "56083",
+            "Mother of Learning",
+            "nobody103",
+        );
         let forward = merge_hits(vec![a.clone(), b.clone(), c.clone()]);
         let reversed = merge_hits(vec![c, b, a]);
         assert_eq!(forward.len(), reversed.len());
@@ -385,6 +494,9 @@ mod tests {
         let s = m.similarity(&norm, &typo).unwrap();
         assert!(s >= FUZZY_GATE, "typo similarity {s} below gate");
         let unrelated = normalise_title("Solo Leveling");
-        assert!(m.similarity(&norm, &unrelated).is_none_or(|s| s < FUZZY_GATE));
+        assert!(
+            m.similarity(&norm, &unrelated)
+                .is_none_or(|s| s < FUZZY_GATE)
+        );
     }
 }
