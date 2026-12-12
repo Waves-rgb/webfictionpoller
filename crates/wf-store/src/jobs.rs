@@ -1,0 +1,217 @@
+//! Durable job queue: dedupe on enqueue, atomic claim, retry with exponential
+//! backoff, dead-lettering and stale-claim recovery.
+//!
+//! `claim` is backend-specific by necessity (DESIGN.md §6 keeps locking
+//! dialects out of the portable core): `FOR UPDATE SKIP LOCKED` on Postgres,
+//! a single `UPDATE ... WHERE id = (SELECT ...)` on SQLite.
+
+use wf_core::ids::JobId;
+use wf_core::time::Timestamp;
+use wf_core::{Error, Result};
+
+use crate::row::{Job, JobState, NewJob};
+use crate::support::{Scalar, json_text, sql_err};
+
+/// Enqueues a job; a queued or running job with the same
+/// `(kind, dedupe_key)` makes this a no-op (partial unique index).
+const JOB_INSERT: &str = "INSERT INTO jobs (kind, dedupe_key, payload, state, run_at, \
+    priority, attempts, max_attempts, created_at, updated_at) \
+    VALUES (?, ?, ?, 'queued', ?, ?, 0, ?, ?, ?) \
+    ON CONFLICT (kind, dedupe_key) \
+    WHERE dedupe_key IS NOT NULL AND state IN ('queued', 'running') DO NOTHING \
+    RETURNING id";
+
+const JOB_EXISTING: &str = "SELECT id FROM jobs \
+    WHERE kind = ? AND dedupe_key = ? AND state IN ('queued', 'running') LIMIT 1";
+
+const JOB_GET: &str = "SELECT id, kind, dedupe_key, payload, state, run_at, priority, \
+    attempts, max_attempts, locked_by, locked_at, last_error, created_at, updated_at \
+    FROM jobs WHERE id = ?";
+
+const JOB_COMPLETE: &str = "UPDATE jobs SET state = 'done', locked_by = NULL, \
+    locked_at = NULL, updated_at = ? WHERE id = ? AND state = 'running'";
+
+const JOB_FAIL_FIND: &str = "SELECT attempts, max_attempts, locked_by FROM jobs WHERE id = ?";
+
+const JOB_FAIL_APPLY: &str = "UPDATE jobs SET attempts = ?, state = ?, run_at = ?, \
+    last_error = ?, locked_by = NULL, locked_at = NULL, updated_at = ? \
+    WHERE id = ? AND locked_by = ?";
+
+const JOB_RELEASE_STALE: &str = "UPDATE jobs SET state = 'queued', locked_by = NULL, \
+    locked_at = NULL, updated_at = ? WHERE state = 'running' AND locked_at < ?";
+
+/// Claim statements. The locking dialect is backend-specific (DESIGN.md §6):
+/// `FOR UPDATE SKIP LOCKED` on Postgres, a plain single UPDATE on SQLite
+/// where the serialized writer already makes it atomic. The inner SELECT
+/// picks the oldest due job (priority first, then id).
+const JOB_CLAIM_SQLITE: &str = "UPDATE jobs SET state = 'running', locked_by = ?, \
+    locked_at = ?, updated_at = ? WHERE id = (SELECT id FROM jobs \
+    WHERE state = 'queued' AND run_at <= ? ORDER BY priority ASC, id ASC LIMIT 1) \
+    RETURNING id, kind, dedupe_key, payload, state, run_at, priority, attempts, \
+    max_attempts, locked_by, locked_at, last_error, created_at, updated_at";
+
+const JOB_CLAIM_PG: &str = "UPDATE jobs SET state = 'running', locked_by = ?, \
+    locked_at = ?, updated_at = ? WHERE id = (SELECT id FROM jobs \
+    WHERE state = 'queued' AND run_at <= ? ORDER BY priority ASC, id ASC LIMIT 1 \
+    FOR UPDATE SKIP LOCKED) \
+    RETURNING id, kind, dedupe_key, payload, state, run_at, priority, attempts, \
+    max_attempts, locked_by, locked_at, last_error, created_at, updated_at";
+
+/// Base of the exponential retry backoff (first retry after 1 minute).
+const BACKOFF_BASE_MS: i64 = 60_000;
+/// Backoff cap (24 hours).
+const BACKOFF_CAP_MS: i64 = 24 * 60 * 60_000;
+
+crate::repo! {
+    group Jobs;
+
+    /// Enqueues a job, or returns the id of the equivalent queued/running job.
+    async fn enqueue(pool: &Pool, job: &NewJob, now: Timestamp) -> Result<JobId> {
+        let inserted: Option<Scalar<i64>> = qs::<i64>(JOB_INSERT)
+            .bind(&job.kind)
+            .bind(job.dedupe_key.as_deref())
+            .bind(json_text(&job.payload)?)
+            .bind(job.run_at.as_micros())
+            .bind(job.priority)
+            .bind(job.max_attempts)
+            .bind(now.as_micros())
+            .bind(now.as_micros())
+            .fetch_optional(pool)
+            .await
+            .map_err(sql_err)?;
+        if let Some(id) = inserted {
+            return Ok(JobId(id.0));
+        }
+        let existing = qs::<i64>(JOB_EXISTING)
+            .bind(&job.kind)
+            .bind(job.dedupe_key.as_deref())
+            .fetch_one(pool)
+            .await
+            .map_err(sql_err)?;
+        Ok(JobId(existing.0))
+    }
+
+    /// One job by id.
+    async fn get(pool: &Pool, id: JobId) -> Result<Option<Job>> {
+        qa::<Job>(JOB_GET).bind(id.0).fetch_optional(pool).await.map_err(sql_err)
+    }
+
+    /// Marks a running job done.
+    async fn complete(pool: &Pool, id: JobId, now: Timestamp) -> Result<()> {
+        let res = q(JOB_COMPLETE)
+            .bind(now.as_micros())
+            .bind(id.0)
+            .execute(pool)
+            .await
+            .map_err(sql_err)?;
+        if res.rows_affected() == 0 {
+            return Err(Error::Storage(format!("job {} is not running", id.0)));
+        }
+        Ok(())
+    }
+
+    /// Fails a running job: increments attempts, reschedules with exponential
+    /// backoff (1 min, doubling, capped at 24 h) or marks it dead once
+    /// `max_attempts` is exhausted.
+    async fn fail(pool: &Pool, id: JobId, error: &str, now: Timestamp) -> Result<()> {
+        let mut tx = begin(pool).await?;
+        let row: (i64, i64, Option<String>) = qa(JOB_FAIL_FIND)
+            .bind(id.0)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(sql_err)?;
+        let (attempts, max_attempts, locked_by) = row;
+        let holder = locked_by.ok_or_else(|| {
+            Error::Storage(format!("job {} is not claimed", id.0))
+        })?;
+        let attempts = attempts + 1;
+        let dead = attempts >= max_attempts;
+        let backoff = BACKOFF_BASE_MS
+            .saturating_mul(1 << u32::try_from(attempts - 1).unwrap_or(6).min(6))
+            .min(BACKOFF_CAP_MS);
+        let run_at = if dead {
+            now.as_micros()
+        } else {
+            now.as_micros().saturating_add(backoff * 1_000)
+        };
+        q(JOB_FAIL_APPLY)
+            .bind(attempts)
+            .bind(if dead { JobState::Dead.as_str() } else { JobState::Queued.as_str() })
+            .bind(run_at)
+            .bind(error)
+            .bind(now.as_micros())
+            .bind(id.0)
+            .bind(&holder)
+            .execute(&mut *tx)
+            .await
+            .map_err(sql_err)?;
+        tx.commit().await.map_err(sql_err)?;
+        Ok(())
+    }
+
+    /// Returns running jobs whose claim expired (worker died) to the queue.
+    async fn release_stale(pool: &Pool, cutoff: Timestamp, now: Timestamp) -> Result<u64> {
+        let res = q(JOB_RELEASE_STALE)
+            .bind(now.as_micros())
+            .bind(cutoff.as_micros())
+            .execute(pool)
+            .await
+            .map_err(sql_err)?;
+        Ok(res.rows_affected())
+    }
+}
+
+// --- backend-specific atomic claim -----------------------------------------
+
+pub(crate) mod sqlite_claim {
+    use super::*;
+    use crate::support::sqlite::qa;
+
+    pub(crate) async fn claim(
+        pool: &sqlx::SqlitePool,
+        worker: &str,
+        now: Timestamp,
+    ) -> Result<Option<Job>> {
+        let row = qa::<Job>(JOB_CLAIM_SQLITE)
+            .bind(worker)
+            .bind(now.as_micros())
+            .bind(now.as_micros())
+            .bind(now.as_micros())
+            .fetch_optional(pool)
+            .await
+            .map_err(sql_err)?;
+        Ok(row)
+    }
+}
+
+pub(crate) mod pg_claim {
+    use super::*;
+    use crate::support::pg::qa;
+
+    pub(crate) async fn claim(
+        pool: &sqlx::PgPool,
+        worker: &str,
+        now: Timestamp,
+    ) -> Result<Option<Job>> {
+        let row = qa::<Job>(JOB_CLAIM_PG)
+            .bind(worker)
+            .bind(now.as_micros())
+            .bind(now.as_micros())
+            .bind(now.as_micros())
+            .fetch_optional(pool)
+            .await
+            .map_err(sql_err)?;
+        Ok(row)
+    }
+}
+
+impl crate::Jobs<'_> {
+    /// Atomically claims the next due job for `worker` (priority first, then
+    /// oldest). Two workers never receive the same job.
+    pub async fn claim(&self, worker: &str, now: Timestamp) -> Result<Option<Job>> {
+        match self.0 {
+            crate::Store::Sqlite(pool) => sqlite_claim::claim(pool, worker, now).await,
+            crate::Store::Postgres(pool) => pg_claim::claim(pool, worker, now).await,
+        }
+    }
+}
