@@ -75,10 +75,10 @@ pub fn styleguide(now: i64) -> Markup {
         div.page--pad {
             header.sg-section {
                 h1.text-30 { "Styleguide" }
-                p.text-13.text-ink-2 {
+                p.sg-prose {
                     "Every component in every state, in both renditions, at 1440 and 390. "
                     "All titles and numbers are demonstration data. Switch renditions with "
-                    "Auto, Night and Day below — no reload; the cookie wins on the next render."
+                    "Auto, Night and Day below: no reload; the cookie wins on the next render."
                 }
             }
 
@@ -102,7 +102,7 @@ pub fn styleguide(now: i64) -> Markup {
             (section("Inbox rows", &inbox_rows()))
             (section("Masthead and rules", &masthead_and_rules()))
             (section(
-                "The Inbox in its states — default (with a degraded source and a hiatus row), loading, empty, all-read",
+                "The Inbox in its states",
                 &inbox_states(&vm, now),
             ))
         }
@@ -133,8 +133,7 @@ fn renditions() -> Markup {
                 (swatch("swatch__chip--failure", "failure"))
             }
             p.text-13.text-ink-2 {
-                "Night: warm charcoal, cream ink. Day: aged newsprint, black ink. "
-                "Both follow the system setting until the visitor chooses."
+                "Night: warm charcoal, cream ink. Day: aged newsprint, black ink. Both follow the system setting until the visitor chooses."
             }
         }
     }
@@ -145,15 +144,15 @@ fn type_specimen() -> Markup {
     html! {
         div.sg-col {
             p.font-display.text-40 { "No. 204" }
-            p.font-display.text-30 { "No. 204 — the phone's issue number" }
-            p.text-22 { "Today — group heading, 22 weight 700" }
-            p.text-17 { "Row title — Mother of Learning, 17 weight 600" }
-            p.text-15 { "Toolbar label and masthead meta — 15" }
-            p.text-13 { "Fact line and controls — nobody103 · Royal Road · 46 of 62 read" }
+            p.font-display.text-30 { "No. 204 (the phone's issue number)" }
+            p.text-22 { "Today (group heading, 22 weight 700)" }
+            p.text-17 { "Row title: Mother of Learning, 17 weight 600" }
+            p.text-15 { "Toolbar label and masthead meta, 15" }
+            p.text-13 { "Fact line and controls: nobody103 · Royal Road · 46 of 62 read" }
             p.text-13 {
                 "Tabular numerals: 1,234,567 chapters · 12:34 · 99+ · 8 · 88"
             }
-            p.font-display.text-17 { "webfictionpoller — the wordmark" }
+            p.font-display.text-17 { "webfictionpoller (the wordmark)" }
         }
     }
 }
@@ -200,8 +199,7 @@ fn icon_buttons() -> Markup {
                 (IconButton::new(Glyph::More, "Disabled").disabled(true))
             }
             p.text-13.text-ink-2 {
-                "The only glyphs in the world: close, more, chevrons. Authored strokes, "
-                "always labelled."
+                "The only glyphs in the world: close, more, chevrons. Authored strokes, always labelled."
             }
         }
     }
@@ -282,12 +280,12 @@ fn links() -> Markup {
 fn notices() -> Markup {
     html! {
         div.sg-col.w-full {
-            (Notice::new(NoticeTone::Degraded, "Dreamy Translations is slow — 4 works are waiting on their next check.")
+            (Notice::new(NoticeTone::Degraded, "Dreamy Translations is slow: 4 works are waiting on their next check.")
                 .role("status"))
-            (Notice::new(NoticeTone::Failure, "webfictionpoller could not reach the server — the chapter was not marked read.")
+            (Notice::new(NoticeTone::Failure, "webfictionpoller could not reach the server; the chapter was not marked read.")
                 .role("alert")
                 .actions(Button::quiet("Retry").size(ButtonSize::Sm).render()))
-            (Notice::new(NoticeTone::Success, "Sync finished — 32 chapters checked, nothing new."))
+            (Notice::new(NoticeTone::Success, "Sync finished: 32 chapters checked, nothing new."))
         }
     }
 }
@@ -301,8 +299,7 @@ fn toasts() -> Markup {
                 (Button::danger("Toast: failed").data_menu_action("demo-toast-error"))
             }
             p.text-13.text-ink-2 {
-                "The toast region is the bordered slip at the foot of the screen; the state "
-                "colour is a 10px square, never a fill."
+                "The toast region is the bordered slip at the foot of the screen; the state colour is a 10px square, never a fill."
             }
         }
     }
@@ -332,8 +329,7 @@ fn loading() -> Markup {
         div.w-full {
             (skeleton_rows(4))
             p.text-13.text-ink-2 {
-                "Skeletons are shaped like real rows — plate block, title bar, fact bar — and "
-                "breathe. No spinners."
+                "Skeletons are shaped like real rows (plate block, title bar, fact bar) and breathe. No spinners."
             }
         }
     }
@@ -360,7 +356,7 @@ fn empties() -> Markup {
 fn table() -> Markup {
     html! {
         div.w-full {
-            (DataTable::new("Sources — engine health (illustrative)", &["Source", "Works", "New today", "Failures (24 h)"])
+            (DataTable::new("Sources: engine health (illustrative)", &["Source", "Works", "New today", "Failures (24 h)"])
                 .numeric_column(1)
                 .numeric_column(2)
                 .numeric_column(3)
@@ -445,8 +441,8 @@ fn plates() -> Markup {
             }
             p.text-13.text-ink-2 {
                 "56 × 40 on desktop, 44 × 34 on the phone; the numeral is 24/700 (18 on the "
-                "phone). Read rows carry the outline. This is the signature move — one column "
-                "of red plates down the left edge of the list."
+                "phone). Read rows carry the outline. The signature move: one column of red "
+                "plates down the left edge of the list."
             }
         }
     }
@@ -613,17 +609,17 @@ fn inbox_rows() -> Markup {
         read: false,
         pending: false,
         resume: false,
-        failed: Some("The server refused the change — the chapter was not marked read."),
+        failed: Some("The server refused the change; the chapter was not marked read."),
     };
     html! {
         div.w-full {
-            (group_heading("Specimens — default, overlong title (wraps, never clips), read, pending, failed"))
+            (group_heading("Specimens: default, overlong title (wraps, never clips), read, pending, failed"))
             (base)
             (overlong)
             (read)
             (pending)
             (failed)
-            p.text-13.text-ink-2 {
+            p.sg-prose {
                 "\"Open at source\" and \"Mark read\" sit at the end of the fact line on "
                 "desktop, revealed by hover or focus; the phone gets a per-row menu instead. "
                 "The pending row is struck with an outlined plate; the failed row returns "
@@ -655,7 +651,7 @@ fn inbox_states(vm: &InboxVm, now: i64) -> Markup {
     html! {
         div.sg-col.w-full {
             div.sg-section {
-                h3.text-17 { "Default — arrivals, the degraded line, the hiatus row (live)" }
+                h3.text-17 { "Default (live): arrivals, the degraded line, the hiatus row" }
                 (inbox_state_block(vm, &query, InboxState::Default, true, true, now))
             }
             div.sg-section {
