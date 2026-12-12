@@ -1,0 +1,246 @@
+//! Visual preview of the wf-ui design system.
+//!
+//! ```sh
+//! cargo run -p wf-ui --example preview --locked
+//! ```
+//!
+//! Serves the styleguide (and a reader sample) on `127.0.0.1:4300` with the
+//! strict CSP the real app will use, plus the demo API endpoints the
+//! styleguide islands talk to. Append `?theme=sepia` (etc.) to a URL to set
+//! the theme cookie — handy for screenshots.
+
+use axum::extract::{Path, Query};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{Html, IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use maud::Markup;
+use serde::Deserialize;
+use wf_ui::CSP;
+use wf_ui::assets;
+use wf_ui::shell::{ReaderShell, reader_layout};
+use wf_ui::theme::ThemePref;
+
+const BIND_ADDR: &str = "127.0.0.1:4300";
+
+#[tokio::main]
+async fn main() {
+    let app = Router::new()
+        .route(
+            "/",
+            get(|| async { axum::response::Redirect::to("/styleguide") }),
+        )
+        .route("/styleguide", get(styleguide_route))
+        .route("/reader-demo", get(reader_route))
+        .route("/assets/{*path}", get(asset_route))
+        .route("/api/demo/confirm", post(demo_confirm))
+        .route("/api/demo/fail", get(demo_fail).post(demo_fail))
+        .route("/api/demo/events", get(demo_events))
+        .layer(axum::middleware::from_fn(csp_middleware));
+
+    let listener = tokio::net::TcpListener::bind(BIND_ADDR)
+        .await
+        .unwrap_or_else(|e| {
+            eprintln!("cannot bind {BIND_ADDR}: {e}");
+            std::process::exit(1);
+        });
+    println!("styleguide:  http://{BIND_ADDR}/styleguide");
+    println!("reader demo: http://{BIND_ADDR}/reader-demo");
+    println!("themes:      append ?theme=dark|light|sepia|oled (sets the cookie)");
+    if let Err(e) = axum::serve(listener, app).await {
+        eprintln!("server error: {e}");
+        std::process::exit(1);
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct PageQuery {
+    theme: Option<String>,
+}
+
+/// Resolves the effective theme: explicit `?theme=` (persisted via
+/// `Set-Cookie`) wins, else the `wf_theme` cookie, else auto.
+async fn styleguide_route(Query(query): Query<PageQuery>, headers: HeaderMap) -> Response {
+    let (pref, cookie) = resolve_theme(&query, &headers);
+    let page = wf_ui::pages::styleguide_shell(pref, "preview-csrf-token", None);
+    finish_page(page, cookie)
+}
+
+async fn reader_route(Query(query): Query<PageQuery>, headers: HeaderMap) -> Response {
+    let (pref, cookie) = resolve_theme(&query, &headers);
+    let page = reader_layout(ReaderShell {
+        chapter_title: "9.4 — Interlude: The Crossing",
+        work_title: "Sentinel",
+        progress: 0.34,
+        prev_href: Some("/reader-demo"),
+        next_href: Some("/reader-demo"),
+        exit_href: "/styleguide",
+        theme: pref,
+        content: maud::html! {
+            p { "The ferryman did not look up when she stepped aboard. That was the first wrong thing. The second was the river itself: it ran uphill for exactly one rod, then forgot itself and resumed, like a sentence someone had edited and never reread." }
+            p { "She paid in the old coin, the kind that should have stopped being legal two kings ago, and he bit it anyway — not to test the metal, she understood, but to test the " em { "year" } ". Coins remember where they have been. So did he." }
+            blockquote { "You are the fifth, he said, to cross this week. The river only ever counts five." }
+            p { "Rain arrived without wind, in sheets as straight as ruled lines, and somewhere behind them the tower bell counted an hour that did not exist in any almanac she had read. She pulled her collar up and decided, with the particular stubbornness of the very tired, that today was simply not the day she would die." }
+            h2 { "The crossing" }
+            p { "Halfway across, the water went quiet — not calm, " em { "quiet" } " — and every sound she had brought aboard with her (the creak of her pack straps, the slap of the hull, her own pulse) kept going without her, as if she had stepped out of the room while the room kept talking." }
+            pre { "log 9.4.1: crossing at langford ford
+log 9.4.2: bell counted 13
+log 9.4.3: no wind; rain ruled" }
+            p { "The far bank arrived the way a decision arrives: all at once, and obvious in hindsight. She stepped off. The ferryman was already rowing back. He had not once looked up, and the coin — she checked — was still in her palm, warm as a held hand." }
+            hr;
+            p { "Read on: the bell tolls thirteen again in " a href="#" { "chapter 9.5" } ", and the almanac finally explains itself." }
+        },
+    });
+    finish_page(page, cookie)
+}
+
+fn resolve_theme(query: &PageQuery, headers: &HeaderMap) -> (ThemePref, Option<HeaderValue>) {
+    if let Some(value) = query.theme.as_deref() {
+        let pref = ThemePref::from_value(value);
+        let cookie = pref.set_cookie_value().parse::<HeaderValue>().ok();
+        (pref, cookie)
+    } else {
+        let cookie_header = headers.get(header::COOKIE).and_then(|v| v.to_str().ok());
+        (ThemePref::from_cookie_header(cookie_header), None)
+    }
+}
+
+fn finish_page(page: Markup, cookie: Option<HeaderValue>) -> Response {
+    let mut response = Html(page).into_response();
+    if let Some(cookie) = cookie {
+        response.headers_mut().append(header::SET_COOKIE, cookie);
+    }
+    response
+}
+
+/// Serves embedded assets with immutable caching and pre-compressed variants
+/// negotiated from `Accept-Encoding`.
+async fn asset_route(Path(path): Path<String>, request: axum::extract::Request) -> Response {
+    // axum already percent-decodes Path.
+    let Some(asset) = assets::asset_by_path(&path) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let accept = request
+        .headers()
+        .get(header::ACCEPT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+
+    let logical = assets::logical_for_path(&path);
+    let etag: std::borrow::Cow<'_, str> = assets::asset_etag(&logical).map_or_else(
+        || assets::fallback_etag(asset.bytes).into(),
+        std::borrow::Cow::Borrowed,
+    );
+
+    // Pre-compressed sidecars first (brotli preferred over zstd when the
+    // client accepts both).
+    let encodings = [
+        ("br", assets::asset_precompressed(&logical, "br")),
+        ("zstd", assets::asset_precompressed(&logical, "zstd")),
+    ];
+    for (encoding, variant) in encodings {
+        let Some(compressed) = variant else { continue };
+        if !accept
+            .split(',')
+            .any(|part| part.trim().starts_with(encoding))
+        {
+            continue;
+        }
+        let mut response = Response::new(axum::body::Body::from(compressed.bytes.to_vec()));
+        insert_common_headers(&mut response, assets::mime_for(&path));
+        response.headers_mut().insert(
+            header::CONTENT_ENCODING,
+            HeaderValue::from_static(compressed.encoding),
+        );
+        insert_etag(&mut response, &etag);
+        return response;
+    }
+
+    let mut response = Response::new(axum::body::Body::from(asset.bytes.to_vec()));
+    insert_common_headers(&mut response, asset.mime);
+    insert_etag(&mut response, &etag);
+    response
+}
+
+fn insert_common_headers(response: &mut Response, mime: &str) {
+    if let Ok(value) = mime.parse() {
+        response.headers_mut().insert(header::CONTENT_TYPE, value);
+    }
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=31536000, immutable"),
+    );
+    response
+        .headers_mut()
+        .insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+}
+
+fn insert_etag(response: &mut Response, etag: &str) {
+    if let Ok(value) = format!("\"{etag}\"").parse() {
+        response.headers_mut().insert(header::ETAG, value);
+    }
+}
+
+/// CSP on every response, exactly what production will send.
+async fn csp_middleware(request: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let mut response = next.run(request).await;
+    response.headers_mut().insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(CSP),
+    );
+    response
+}
+
+/// Demo endpoint for the optimistic-action island: confirms and echoes.
+async fn demo_confirm() -> Response {
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(serde_json::json!({ "ok": true })),
+    )
+        .into_response()
+}
+
+/// Demo endpoint that always fails, so rollback + error toast are visible.
+async fn demo_fail() -> Response {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(serde_json::json!({
+            "code": "server_error",
+            "detail": "Preview endpoint fails on purpose to demo rollback."
+        })),
+    )
+        .into_response()
+}
+
+/// SSE fixture with no extra dependencies: a short replayed stream.
+///
+/// The body completes after three ticks, so the browser's `EventSource` — and
+/// our runtime client — reconnects automatically, resending `Last-Event-ID`
+/// (which the server echoes back as a comment). This is exactly the
+/// behaviour the island is built to demonstrate; a real deployment would
+/// keep the connection open.
+async fn demo_events(Query(query): Query<std::collections::HashMap<String, String>>) -> Response {
+    let replayed = query.get("last_event_id").cloned().unwrap_or_default();
+    let mut body = String::from("retry: 1500\n\n");
+    if !replayed.is_empty() {
+        body.push_str(": replaying after last-event-id ");
+        body.push_str(&replayed);
+        body.push_str("\n\n");
+    }
+    for id in 1..=3u64 {
+        body.push_str("id: ");
+        body.push_str(&id.to_string());
+        body.push_str("\nevent: tick\ndata: tick ");
+        body.push_str(&id.to_string());
+        body.push_str("\n\n");
+    }
+    (
+        [
+            (header::CONTENT_TYPE, "text/event-stream; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        body,
+    )
+        .into_response()
+}
