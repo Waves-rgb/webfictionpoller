@@ -189,7 +189,10 @@ pub async fn export(state: &WebState) -> Result<Backup> {
 }
 
 /// Sources and chapters of one work (ordered like the reader sees them).
-async fn work_detail(state: &WebState, item: &LegacySeries) -> Result<(Vec<BackupSource>, Vec<BackupChapter>)> {
+async fn work_detail(
+    state: &WebState,
+    item: &LegacySeries,
+) -> Result<(Vec<BackupSource>, Vec<BackupChapter>)> {
     let sources = state.store.sources().list_for_work(item.work.id).await?;
     let mut backup_sources = Vec::with_capacity(sources.len());
     let mut backup_chapters = Vec::new();
@@ -352,7 +355,11 @@ async fn apply_work(
     state
         .store
         .library()
-        .set_archive_policy(work_id, ArchivePolicy::parse(&work.library.archive_policy), now)
+        .set_archive_policy(
+            work_id,
+            ArchivePolicy::parse(&work.library.archive_policy),
+            now,
+        )
         .await?;
     summary.works_added += 1;
 
@@ -438,11 +445,7 @@ async fn apply_read_state(state: &WebState, work_id: WorkId, work: &BackupWork) 
     let mut partial: Vec<(wf_core::ids::ChapterId, f64)> = Vec::new();
     for source in &sources {
         for chapter in state.store.chapters().list_for_source(source.id).await? {
-            let Some(backup) = work
-                .chapters
-                .iter()
-                .find(|c| c.ch_key == chapter.ch_key)
-            else {
+            let Some(backup) = work.chapters.iter().find(|c| c.ch_key == chapter.ch_key) else {
                 continue;
             };
             if backup.read {
@@ -454,7 +457,11 @@ async fn apply_read_state(state: &WebState, work_id: WorkId, work: &BackupWork) 
     }
     let now = Timestamp::now();
     if !read_ids.is_empty() {
-        state.store.progress().mark_read_many(&read_ids, now).await?;
+        state
+            .store
+            .progress()
+            .mark_read_many(&read_ids, now)
+            .await?;
     }
     for (id, value) in partial {
         state
@@ -476,7 +483,9 @@ fn validate(backup: &Backup) -> Result<()> {
     }
     for work in &backup.works {
         if work.title.trim().is_empty() {
-            return Err(Error::InvalidInput("backup work without a title".to_owned()));
+            return Err(Error::InvalidInput(
+                "backup work without a title".to_owned(),
+            ));
         }
         if work.sources.is_empty() {
             return Err(Error::InvalidInput(format!(

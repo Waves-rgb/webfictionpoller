@@ -1,8 +1,8 @@
 //! Password hashing: argon2id for new hashes; legacy bcrypt hashes are
 //! verified and transparently upgraded on login.
 
-use argon2::password_hash::{PasswordHasher, PasswordVerifier};
 use argon2::Argon2;
+use argon2::password_hash::{PasswordHasher, PasswordVerifier};
 use wf_core::{Error, Result};
 
 /// Hashes a password with argon2id (default parameters, random salt) into a

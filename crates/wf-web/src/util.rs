@@ -131,7 +131,10 @@ mod tests {
     #[test]
     fn cookie_parsing() {
         let header = "wfp_session=abc123; other=x y; third=";
-        assert_eq!(cookie_value(header, "wfp_session"), Some("abc123".to_owned()));
+        assert_eq!(
+            cookie_value(header, "wfp_session"),
+            Some("abc123".to_owned())
+        );
         assert_eq!(cookie_value(header, "other"), Some("x y".to_owned()));
         assert_eq!(cookie_value(header, "third"), Some(String::new()));
         assert_eq!(cookie_value(header, "missing"), None);

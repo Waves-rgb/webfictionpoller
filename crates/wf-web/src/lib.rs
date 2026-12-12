@@ -36,10 +36,7 @@
 //! `tower::ServiceExt::oneshot` against a temporary SQLite store.
 
 // Tests may assert freely; library code returns `wf_core::Error`.
-#![cfg_attr(
-    test,
-    allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)
-)]
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 pub mod api;
 pub mod auth;
@@ -93,8 +90,8 @@ pub(crate) fn build_router(state: Arc<WebState>) -> Router {
         .route("/healthz", axum::routing::get(api::health::healthz))
         .route("/readyz", axum::routing::get(api::health::readyz))
         .route("/metrics", axum::routing::get(api::health::metrics))
-        .merge(opds::router(&state))
-        .merge(api::images::router(&state))
+        .nest("/opds", opds::router(&state))
+        .nest("/img", api::images::router(&state))
         .merge(api::v2::router(&state))
         .merge(api::v1::router(&state))
         .layer(axum::middleware::from_fn_with_state(

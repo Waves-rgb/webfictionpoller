@@ -1,9 +1,9 @@
 //! API errors: every failure becomes one consistent JSON body
 //! `{"error": {"code", "message", "details"}}`.
 
+use axum::Json;
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::Json;
 use serde_json::{Value, json};
 use wf_core::Error as CoreError;
 
@@ -74,17 +74,32 @@ impl ApiError {
 
     /// `400` invalid input.
     pub fn invalid_input(message: impl Into<String>) -> Self {
-        Self::new(StatusCode::BAD_REQUEST, code::INVALID_INPUT, message, Value::Null)
+        Self::new(
+            StatusCode::BAD_REQUEST,
+            code::INVALID_INPUT,
+            message,
+            Value::Null,
+        )
     }
 
     /// `400` invalid input with details.
     pub fn invalid_input_with(message: impl Into<String>, details: Value) -> Self {
-        Self::new(StatusCode::BAD_REQUEST, code::INVALID_INPUT, message, details)
+        Self::new(
+            StatusCode::BAD_REQUEST,
+            code::INVALID_INPUT,
+            message,
+            details,
+        )
     }
 
     /// `401` not authenticated (no/wrong credentials).
     pub fn unauthenticated(message: impl Into<String>) -> Self {
-        Self::new(StatusCode::UNAUTHORIZED, code::UNAUTHENTICATED, message, Value::Null)
+        Self::new(
+            StatusCode::UNAUTHORIZED,
+            code::UNAUTHENTICATED,
+            message,
+            Value::Null,
+        )
     }
 
     /// `401` with `setup_required`: the instance has no users yet.
@@ -171,7 +186,10 @@ impl IntoResponse for ApiError {
         let mut res = (status, Json(self.to_body())).into_response();
         // Rate-limit responses carry a plain Retry-After alongside the body.
         if status == StatusCode::TOO_MANY_REQUESTS
-            && let Some(secs) = self.details.get("retry_after_seconds").and_then(Value::as_i64)
+            && let Some(secs) = self
+                .details
+                .get("retry_after_seconds")
+                .and_then(Value::as_i64)
             && let Ok(value) = header::HeaderValue::from_str(&secs.to_string())
         {
             res.headers_mut().insert(header::RETRY_AFTER, value);
@@ -190,7 +208,9 @@ impl From<CoreError> for ApiError {
             CoreError::Restricted(_) | CoreError::Blocked(_) => StatusCode::FORBIDDEN,
             CoreError::RateLimited { .. } => StatusCode::TOO_MANY_REQUESTS,
             CoreError::Timeout(_) => StatusCode::GATEWAY_TIMEOUT,
-            CoreError::Cancelled => StatusCode::from_u16(499).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+            CoreError::Cancelled => {
+                StatusCode::from_u16(499).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
+            }
             CoreError::Storage(_) => StatusCode::INTERNAL_SERVER_ERROR,
             CoreError::Io(_)
             | CoreError::Network(_)

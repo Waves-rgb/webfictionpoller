@@ -27,7 +27,12 @@ pub struct NewSessionToken {
 }
 
 /// Creates a session row for `user_id` and returns the cookie token.
-pub async fn create(store: &Store, user_id: UserId, now: Timestamp, config: &WebConfig) -> Result<NewSessionToken> {
+pub async fn create(
+    store: &Store,
+    user_id: UserId,
+    now: Timestamp,
+    config: &WebConfig,
+) -> Result<NewSessionToken> {
     let token = random_session_token();
     let csrf_token = random_csrf_token();
     let expires_at = now.plus(config.session_lifetime);
@@ -129,12 +134,14 @@ pub fn cookie_should_be_secure(config: &WebConfig, headers: &HeaderMap) -> bool 
     match config.cookie_secure {
         SecureCookie::Always => true,
         SecureCookie::Never => false,
-        SecureCookie::Auto => {
-            headers
-                .get("x-forwarded-proto")
-                .and_then(|v| v.to_str().ok())
-                .is_some_and(|proto| proto.split(',').any(|p| p.trim().eq_ignore_ascii_case("https")))
-        }
+        SecureCookie::Auto => headers
+            .get("x-forwarded-proto")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|proto| {
+                proto
+                    .split(',')
+                    .any(|p| p.trim().eq_ignore_ascii_case("https"))
+            }),
     }
 }
 

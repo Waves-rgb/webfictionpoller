@@ -29,11 +29,11 @@ use quick_xml::Writer;
 use quick_xml::events::{BytesDecl, BytesText, Event};
 use uuid::Uuid;
 use wf_content::blob::{BlobKind, BlobMeta};
+use wf_core::Error;
+use wf_core::Result as CoreResult;
 use wf_core::ids::WorkId;
 use wf_core::kinds::Kind;
 use wf_core::time::Timestamp;
-use wf_core::Error;
-use wf_core::Result as CoreResult;
 
 use crate::error::ApiError;
 use crate::state::WebState;
@@ -62,7 +62,6 @@ pub fn router(state: &Arc<WebState>) -> axum::Router<Arc<WebState>> {
             opds_auth,
         ))
 }
-
 
 /// OPDS auth: bearer or Basic; open while no users exist; otherwise `401`
 /// with the Basic challenge (e-readers do not speak JSON).
@@ -96,8 +95,9 @@ async fn opds_auth(
 /// The `401` response with the Basic challenge.
 fn challenge(state: &WebState) -> Response {
     let value = format!("Basic realm=\"{}\"", state.config.basic_realm);
-    let header_value = header::HeaderValue::from_str(&value)
-        .unwrap_or(header::HeaderValue::from_static("Basic realm=\"WebFiction Poller\""));
+    let header_value = header::HeaderValue::from_str(&value).unwrap_or(
+        header::HeaderValue::from_static("Basic realm=\"WebFiction Poller\""),
+    );
     (
         StatusCode::UNAUTHORIZED,
         [(header::WWW_AUTHENTICATE, header_value)],
@@ -199,7 +199,11 @@ async fn status_feed(
         .map_err(ApiError::from)?;
     let filtered: Vec<&crate::api::v1::LegacySeries> = items
         .iter()
-        .filter(|item| item.library.as_ref().is_some_and(|row| row.status == parsed))
+        .filter(|item| {
+            item.library
+                .as_ref()
+                .is_some_and(|row| row.status == parsed)
+        })
         .collect();
     let xml = acquisition_feed(
         &format!("urn:webfictionpoller:status:{}", status.as_str()),
@@ -244,7 +248,11 @@ async fn kind_feed(
         .iter()
         .filter(|item| item.work.kind == parsed)
         .collect();
-    let title = if parsed == Kind::Text { "Prose" } else { "Comics" };
+    let title = if parsed == Kind::Text {
+        "Prose"
+    } else {
+        "Comics"
+    };
     let xml = acquisition_feed(
         &format!("urn:webfictionpoller:kind:{}", kind.as_str()),
         title,
@@ -339,7 +347,9 @@ fn entry_updated(item: &crate::api::v1::LegacySeries) -> Option<Timestamp> {
         .as_ref()
         .and_then(|row| row.last_update_at)
         .filter(|t| t.is_set());
-    from_library.or(Some(item.work.updated_at)).filter(|t| t.is_set())
+    from_library
+        .or(Some(item.work.updated_at))
+        .filter(|t| t.is_set())
 }
 
 /// Writes one acquisition entry: id, title, updated, author, summary, cover
@@ -530,7 +540,10 @@ struct ChapterRow {
 
 /// Content-version stamp of a work (drives the bundle cache key): the
 /// latest content write plus the number of stored chapters.
-async fn content_version(state: &WebState, work_id: WorkId) -> CoreResult<(String, Vec<ChapterRow>)> {
+async fn content_version(
+    state: &WebState,
+    work_id: WorkId,
+) -> CoreResult<(String, Vec<ChapterRow>)> {
     let chapters = chapters_with_content(state, work_id).await?;
     let latest = chapters
         .iter()
@@ -570,7 +583,10 @@ async fn chapters_with_content(state: &WebState, work_id: WorkId) -> CoreResult<
 }
 
 /// The primary source of a work (or the first one).
-async fn primary_source_of(state: &WebState, work_id: WorkId) -> CoreResult<Option<wf_store::Source>> {
+async fn primary_source_of(
+    state: &WebState,
+    work_id: WorkId,
+) -> CoreResult<Option<wf_store::Source>> {
     let sources = state.store.sources().list_for_work(work_id).await?;
     Ok(sources
         .iter()
@@ -611,7 +627,11 @@ async fn work_epub(
     let key = cache_key("epub", work_id, &version);
 
     if let Some(cached) = state.blobs.get(&key).map_err(ApiError::from)? {
-        return Ok(bundle_response(EPUB_TYPE, cached, &format!("work-{id}.epub")));
+        return Ok(bundle_response(
+            EPUB_TYPE,
+            cached,
+            &format!("work-{id}.epub"),
+        ));
     }
 
     // Build: metadata + per-chapter cleaned HTML with embedded images
@@ -638,8 +658,7 @@ async fn work_epub(
         source_url: source_url.and_then(|url| url::Url::parse(&url).ok()),
         cover: None,
     };
-    let bytes =
-        wf_content::epub::build_epub(&epub_work, &epub_chapters).map_err(ApiError::from)?;
+    let bytes = wf_content::epub::build_epub(&epub_work, &epub_chapters).map_err(ApiError::from)?;
     // Cache for the next reader (keyed by the content version).
     let mut meta = BlobMeta::new();
     meta.set("work_id", id.to_string());
@@ -647,7 +666,11 @@ async fn work_epub(
     let _ = state
         .blobs
         .put_keyed(&key, BlobKind::Binary, EPUB_TYPE, &bytes, &meta);
-    Ok(bundle_response(EPUB_TYPE, bytes, &format!("work-{id}.epub")))
+    Ok(bundle_response(
+        EPUB_TYPE,
+        bytes,
+        &format!("work-{id}.epub"),
+    ))
 }
 
 /// Loads the images an HTML fragment references (`/img/{key}`) that exist
@@ -657,10 +680,7 @@ fn collect_images(state: &WebState, html: &str) -> CoreResult<Vec<wf_content::im
     let mut rest = html;
     while let Some(pos) = rest.find("/img/") {
         let tail = &rest[pos + 5..];
-        let key: String = tail
-            .chars()
-            .take_while(char::is_ascii_hexdigit)
-            .collect();
+        let key: String = tail.chars().take_while(char::is_ascii_hexdigit).collect();
         rest = tail;
         if key.len() != 32 {
             continue;

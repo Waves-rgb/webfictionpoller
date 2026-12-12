@@ -7,14 +7,14 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
+use axum::Json;
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::Json;
 use serde::Deserialize;
 use serde_json::json;
-use wf_core::time::Timestamp;
 use wf_core::Error;
+use wf_core::time::Timestamp;
 
 use crate::auth::Throttle;
 use crate::error::ApiError;
@@ -56,7 +56,13 @@ pub async fn setup(
     let secure = crate::auth::session::cookie_should_be_secure(&state.config, &headers);
     let cookie = crate::auth::session::cookie_header(&state.config, &session.token, secure);
 
-    Ok(auth_success(&state, user_id, &session.csrf_token, &cookie, "setup complete"))
+    Ok(auth_success(
+        &state,
+        user_id,
+        &session.csrf_token,
+        &cookie,
+        "setup complete",
+    ))
 }
 
 /// `POST /api/v2/auth/login` — verifies credentials (argon2id, legacy bcrypt
@@ -70,10 +76,7 @@ pub async fn login(
 ) -> Result<Response, ApiError> {
     let address = state.client_address(&headers, connect_info.map(|c| (c.0).0));
     let now = Timestamp::now();
-    match state
-        .login_throttle
-        .check(&body.username, &address, now)
-    {
+    match state.login_throttle.check(&body.username, &address, now) {
         Throttle::Locked(seconds) => {
             return Err(ApiError::rate_limited(
                 "too many failed logins; wait before retrying",
@@ -83,20 +86,13 @@ pub async fn login(
         Throttle::Allowed => {}
     }
 
-    let user =
-        crate::auth::verify_login(&state.store, &body.username, &body.password, now)
-            .await
-            .map_err(ApiError::from)?;
+    let user = crate::auth::verify_login(&state.store, &body.username, &body.password, now)
+        .await
+        .map_err(ApiError::from)?;
     let Some(user) = user else {
-        let decision = state
+        state
             .login_throttle
             .record_failure(&body.username, &address, &state.config, now);
-        if let Throttle::Locked(seconds) = decision {
-            return Err(ApiError::rate_limited(
-                "too many failed logins; wait before retrying",
-                seconds,
-            ));
-        }
         return Err(ApiError::unauthenticated("invalid credentials"));
     };
     state.login_throttle.clear(&body.username, &address);
@@ -107,7 +103,13 @@ pub async fn login(
     let secure = crate::auth::session::cookie_should_be_secure(&state.config, &headers);
     let cookie = crate::auth::session::cookie_header(&state.config, &session.token, secure);
 
-    Ok(auth_success(&state, user.id, &session.csrf_token, &cookie, "logged in"))
+    Ok(auth_success(
+        &state,
+        user.id,
+        &session.csrf_token,
+        &cookie,
+        "logged in",
+    ))
 }
 
 /// Body of `POST /api/v2/auth/login`.
@@ -128,12 +130,17 @@ fn auth_success(
     cookie: &str,
     message: &str,
 ) -> Response {
-    let cookie_value = header::HeaderValue::from_str(cookie)
-        .unwrap_or(header::HeaderValue::from_static(""));
+    let cookie_value =
+        header::HeaderValue::from_str(cookie).unwrap_or(header::HeaderValue::from_static(""));
     match &state.config.redirects {
-        crate::config::AuthRedirects::Redirect { after_login_path, .. } => {
-            let mut response = axum::response::Redirect::to(after_login_path.as_str()).into_response();
-            response.headers_mut().append(header::SET_COOKIE, cookie_value);
+        crate::config::AuthRedirects::Redirect {
+            after_login_path, ..
+        } => {
+            let mut response =
+                axum::response::Redirect::to(after_login_path.as_str()).into_response();
+            response
+                .headers_mut()
+                .append(header::SET_COOKIE, cookie_value);
             response
         }
         crate::config::AuthRedirects::Json => {
@@ -147,7 +154,9 @@ fn auth_success(
                 })),
             )
                 .into_response();
-            response.headers_mut().append(header::SET_COOKIE, cookie_value);
+            response
+                .headers_mut()
+                .append(header::SET_COOKIE, cookie_value);
             response
         }
     }

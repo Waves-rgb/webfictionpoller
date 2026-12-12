@@ -7,8 +7,8 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
-use wf_core::ids::SourceId;
 use wf_core::Error;
+use wf_core::ids::SourceId;
 
 use crate::api::common;
 use crate::error::ApiError;
@@ -61,7 +61,11 @@ pub async fn disable(
     common::bump(&state, &[&common::scopes::work(source.work_id.0)])
         .await
         .map_err(ApiError::from)?;
-    Ok((StatusCode::OK, Json(json!({ "ok": true, "enabled": false }))).into_response())
+    Ok((
+        StatusCode::OK,
+        Json(json!({ "ok": true, "enabled": false })),
+    )
+        .into_response())
 }
 
 /// `POST /api/v2/sources/{id}/check-now` — enqueues a `poll_source` job to
@@ -112,9 +116,5 @@ pub async fn promote(
     common::bump(&state, &[&common::scopes::work(source.work_id.0)])
         .await
         .map_err(ApiError::from)?;
-    Ok((
-        StatusCode::OK,
-        Json(json!({ "ok": true, "primary": id })),
-    )
-        .into_response())
+    Ok((StatusCode::OK, Json(json!({ "ok": true, "primary": id }))).into_response())
 }

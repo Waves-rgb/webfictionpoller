@@ -3,9 +3,9 @@
 //! legacy bcrypt hashes.
 
 use subtle::ConstantTimeEq;
+use wf_core::Result;
 use wf_core::ids::UserId;
 use wf_core::time::Timestamp;
-use wf_core::Result;
 use wf_store::{ApiToken, NewApiToken, Store};
 
 use crate::config::WebConfig;
@@ -60,7 +60,11 @@ pub async fn verify(
     // set is tiny and shrinks every time a token is used.
     let legacy = crate::store_ext::legacy_tokens(store).await?;
     for row in legacy {
-        let Some(bcrypt_hash) = row.legacy_bcrypt.as_deref().or(Some(row.token_hash.as_str())) else {
+        let Some(bcrypt_hash) = row
+            .legacy_bcrypt
+            .as_deref()
+            .or(Some(row.token_hash.as_str()))
+        else {
             continue;
         };
         if !crate::auth::password::verify_password(plaintext, bcrypt_hash) {
@@ -107,17 +111,14 @@ pub async fn issue(
         label: label.to_owned(),
         device_id: device_id.to_owned(),
         legacy_bcrypt: None,
-        expires_at: config
-            .token_lifetime
-            .map(|lifetime| now.plus(lifetime)),
+        expires_at: config.token_lifetime.map(|lifetime| now.plus(lifetime)),
     };
     let id = store.tokens().issue(&new, now).await?;
     Ok((plaintext, id))
 }
 
 fn row_is_live(row: &ApiToken, now: Timestamp) -> bool {
-    row.revoked_at.is_none()
-        && row.expires_at.is_none_or(|expires| expires > now)
+    row.revoked_at.is_none() && row.expires_at.is_none_or(|expires| expires > now)
 }
 
 /// Stamps `last_used_at`, throttled to one write per minute per token (the

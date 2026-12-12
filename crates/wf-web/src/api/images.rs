@@ -25,7 +25,6 @@ pub fn router(state: &Arc<WebState>) -> axum::Router<Arc<WebState>> {
         ))
 }
 
-
 /// `GET /img/{key}` — the image bytes, strongly cached (blob keys are
 /// content addresses; one key is one byte sequence forever).
 async fn get_image(

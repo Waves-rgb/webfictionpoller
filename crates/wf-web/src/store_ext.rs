@@ -16,10 +16,10 @@
 //!   verified by bcrypt comparison before being upgraded on first use.
 
 use sqlx::FromRow;
+use wf_core::Error;
 use wf_core::Result;
 use wf_core::ids::WorkId;
 use wf_store::{ApiToken, Store, Work};
-use wf_core::Error;
 
 /// Row projection for the legacy lookup (the store's `Work` needs every
 /// column, which this query provides).
@@ -30,7 +30,11 @@ struct LegacyWorkRow {
 
 /// Finds a work by its legacy domain and id (`legacy_kind` is `"series"` for
 /// prose and `"comic_series"` for comics — exactly the legacy table names).
-pub async fn work_by_legacy(store: &Store, legacy_kind: &str, legacy_id: i64) -> Result<Option<Work>> {
+pub async fn work_by_legacy(
+    store: &Store,
+    legacy_kind: &str,
+    legacy_id: i64,
+) -> Result<Option<Work>> {
     match store {
         Store::Sqlite(pool) => {
             let row: Option<LegacyWorkRow> = sqlx::query_as(

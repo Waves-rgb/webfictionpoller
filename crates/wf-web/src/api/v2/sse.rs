@@ -56,9 +56,9 @@ pub async fn events(
 
     let heartbeat = Duration::from_secs(state.config.sse_heartbeat.as_secs().max(1));
     let guard = SseGuard::open(state.metrics.clone());
-    let stream = port.subscribe(after).map(|event| {
-        Ok::<_, Infallible>(event_to_sse(&event))
-    });
+    let stream = port
+        .subscribe(after)
+        .map(|event| Ok::<_, Infallible>(event_to_sse(&event)));
     let stream = stream.chain(futures::stream::once(async move {
         drop(guard); // normal end (shutdown); a client drop releases it too
         Ok::<_, Infallible>(SseEvent::default().comment("closed"))
@@ -153,7 +153,9 @@ pub async fn search(
 }
 
 /// Renders one metasearch update (or a port failure) as an SSE frame.
-fn render_update(update: std::result::Result<crate::ports::SearchUpdate, wf_core::Error>) -> SseEvent {
+fn render_update(
+    update: std::result::Result<crate::ports::SearchUpdate, wf_core::Error>,
+) -> SseEvent {
     match update {
         Ok(crate::ports::SearchUpdate::Hits { provider, hits }) => SseEvent::default()
             .event("hits")

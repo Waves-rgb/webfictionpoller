@@ -2,10 +2,10 @@
 
 use std::sync::Arc;
 
+use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::Json;
 use serde::Deserialize;
 use serde_json::json;
 use wf_core::Error;
@@ -43,16 +43,19 @@ pub async fn list(
         .await
         .map_err(ApiError::from)?;
     let fetched = i64::try_from(rows.len()).unwrap_or(i64::MAX);
-    let has_more = fetched > fetch.limit;
+    let has_more = fetched > query.limit;
     if has_more {
         rows.truncate(usize::try_from(query.limit).unwrap_or(rows.len()));
     }
     let next_cursor = rows.last().map(|last| {
         let key = match query.sort {
-            wf_store::LibrarySort::RecentlyUpdated => wf_store::KeyVal::Int(last.library_updated_at.as_micros()),
-            wf_store::LibrarySort::RecentlyRead => {
-                wf_store::KeyVal::Int(last.last_read_at.map_or(0, wf_core::time::Timestamp::as_micros))
+            wf_store::LibrarySort::RecentlyUpdated => {
+                wf_store::KeyVal::Int(last.library_updated_at.as_micros())
             }
+            wf_store::LibrarySort::RecentlyRead => wf_store::KeyVal::Int(
+                last.last_read_at
+                    .map_or(0, wf_core::time::Timestamp::as_micros),
+            ),
             wf_store::LibrarySort::Title => wf_store::KeyVal::Text(last.title_sort.clone()),
             wf_store::LibrarySort::Unread => wf_store::KeyVal::Int(last.unread_count),
             wf_store::LibrarySort::Rating => wf_store::KeyVal::Float(last.rating),
@@ -125,7 +128,7 @@ pub async fn inbox(
         .await
         .map_err(ApiError::from)?;
     let fetched = i64::try_from(rows.len()).unwrap_or(i64::MAX);
-    let has_more = fetched > fetch.limit;
+    let has_more = fetched > query.limit;
     if has_more {
         rows.truncate(usize::try_from(query.limit).unwrap_or(rows.len()));
     }
@@ -137,11 +140,14 @@ pub async fn inbox(
     });
     let items: Vec<dto::InboxItemDto> = rows.iter().map(dto::InboxItemDto::from_row).collect();
     Ok(common::stamp_etag(
-        (StatusCode::OK, Json(json!({
-            "items": items,
-            "next_cursor": next_cursor,
-            "has_more": has_more,
-        })))
+        (
+            StatusCode::OK,
+            Json(json!({
+                "items": items,
+                "next_cursor": next_cursor,
+                "has_more": has_more,
+            })),
+        )
             .into_response(),
         &etag,
     ))
@@ -174,7 +180,9 @@ fn parse_inbox_query(params: &InboxParams) -> Result<wf_store::InboxQuery, Error
     };
     let limit = match params.limit {
         Some(limit) if !(1..=200).contains(&limit) => {
-            return Err(Error::InvalidInput("limit must be between 1 and 200".to_owned()));
+            return Err(Error::InvalidInput(
+                "limit must be between 1 and 200".to_owned(),
+            ));
         }
         Some(limit) => limit,
         None => wf_store::InboxQuery::default().limit,
@@ -218,9 +226,12 @@ pub async fn set_status(
         .set_status(wf_core::ids::WorkId(id), status, now)
         .await
         .map_err(ApiError::from)?;
-    common::bump(&state, &[common::scopes::LIBRARY, &common::scopes::work(id)])
-        .await
-        .map_err(ApiError::from)?;
+    common::bump(
+        &state,
+        &[common::scopes::LIBRARY, &common::scopes::work(id)],
+    )
+    .await
+    .map_err(ApiError::from)?;
     Ok((StatusCode::OK, Json(common::ok_json())).into_response())
 }
 
@@ -249,9 +260,12 @@ pub async fn set_rating(
         .set_rating(wf_core::ids::WorkId(id), body.rating, now)
         .await
         .map_err(ApiError::from)?;
-    common::bump(&state, &[common::scopes::LIBRARY, &common::scopes::work(id)])
-        .await
-        .map_err(ApiError::from)?;
+    common::bump(
+        &state,
+        &[common::scopes::LIBRARY, &common::scopes::work(id)],
+    )
+    .await
+    .map_err(ApiError::from)?;
     Ok((StatusCode::OK, Json(common::ok_json())).into_response())
 }
 
@@ -278,9 +292,12 @@ pub async fn set_notes(
         .set_notes(wf_core::ids::WorkId(id), &body.notes, now)
         .await
         .map_err(ApiError::from)?;
-    common::bump(&state, &[common::scopes::LIBRARY, &common::scopes::work(id)])
-        .await
-        .map_err(ApiError::from)?;
+    common::bump(
+        &state,
+        &[common::scopes::LIBRARY, &common::scopes::work(id)],
+    )
+    .await
+    .map_err(ApiError::from)?;
     Ok((StatusCode::OK, Json(common::ok_json())).into_response())
 }
 
@@ -304,9 +321,12 @@ pub async fn set_pinned(
         .set_pinned(wf_core::ids::WorkId(id), body.pinned, now)
         .await
         .map_err(ApiError::from)?;
-    common::bump(&state, &[common::scopes::LIBRARY, &common::scopes::work(id)])
-        .await
-        .map_err(ApiError::from)?;
+    common::bump(
+        &state,
+        &[common::scopes::LIBRARY, &common::scopes::work(id)],
+    )
+    .await
+    .map_err(ApiError::from)?;
     Ok((StatusCode::OK, Json(common::ok_json())).into_response())
 }
 
@@ -340,8 +360,11 @@ pub async fn set_archive_policy(
         .set_archive_policy(wf_core::ids::WorkId(id), policy, now)
         .await
         .map_err(ApiError::from)?;
-    common::bump(&state, &[common::scopes::LIBRARY, &common::scopes::work(id)])
-        .await
-        .map_err(ApiError::from)?;
+    common::bump(
+        &state,
+        &[common::scopes::LIBRARY, &common::scopes::work(id)],
+    )
+    .await
+    .map_err(ApiError::from)?;
     Ok((StatusCode::OK, Json(common::ok_json())).into_response())
 }

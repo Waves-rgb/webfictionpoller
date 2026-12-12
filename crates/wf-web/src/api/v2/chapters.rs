@@ -4,7 +4,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
@@ -14,8 +13,8 @@ use serde::Deserialize;
 use serde_json::json;
 use url::Url;
 use wf_content::blob::{BlobKind, BlobMeta};
-use wf_core::ids::ChapterId;
 use wf_core::Error;
+use wf_core::ids::ChapterId;
 
 use crate::api::common;
 use crate::dto;
@@ -199,7 +198,11 @@ pub async fn push_cache(
     let source = source_of(&state, &chapter).await.map_err(ApiError::from)?;
     let base = Url::parse(chapter.url.as_deref().unwrap_or(source.url.as_str()))
         .or_else(|_| Url::parse(source.url.as_str()))
-        .map_err(|_| ApiError::from(Error::InvalidInput("chapter has no usable base URL".to_owned())))?;
+        .map_err(|_| {
+            ApiError::from(Error::InvalidInput(
+                "chapter has no usable base URL".to_owned(),
+            ))
+        })?;
 
     let cleaned = wf_content::sanitize::clean_chapter_html(&body.html, &base);
     let word_count = body
@@ -210,7 +213,11 @@ pub async fn push_cache(
     common::bump(&state, &[&common::scopes::work(source.work_id.0)])
         .await
         .map_err(ApiError::from)?;
-    Ok((StatusCode::OK, Json(json!({ "ok": true, "word_count": word_count }))).into_response())
+    Ok((
+        StatusCode::OK,
+        Json(json!({ "ok": true, "word_count": word_count })),
+    )
+        .into_response())
 }
 
 /// Stores sanitised chapter bytes into the blob store and updates the

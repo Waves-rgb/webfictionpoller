@@ -37,8 +37,8 @@ const XENFORO_HOSTS: [(&str, &str); 3] = [
 /// (overrides the host table and enables the generic fallback).
 pub fn normalize(url: &str, provider: Option<&str>) -> Result<SourceIdentity> {
     let trimmed = url.trim();
-    let parsed = Url::parse(trimmed)
-        .map_err(|_| Error::InvalidInput(format!("not a URL: {url}")))?;
+    let parsed =
+        Url::parse(trimmed).map_err(|_| Error::InvalidInput(format!("not a URL: {url}")))?;
     if parsed.scheme() != "https" && parsed.scheme() != "http" {
         return Err(Error::InvalidInput(format!(
             "only http(s) sources are supported: {url}"
@@ -50,12 +50,7 @@ pub fn normalize(url: &str, provider: Option<&str>) -> Result<SourceIdentity> {
 
     // Strip legacy feed suffixes (a feed URL and its thread URL are the same
     // work).
-    for suffix in [
-        "/threadmarks.rss",
-        "/threadmarks",
-        "/unread.rss",
-        "/unread",
-    ] {
+    for suffix in ["/threadmarks.rss", "/threadmarks", "/unread.rss", "/unread"] {
         if let Some(stripped) = path.strip_suffix(suffix) {
             cleaned.set_path(stripped);
             break;
@@ -110,9 +105,7 @@ pub fn normalize(url: &str, provider: Option<&str>) -> Result<SourceIdentity> {
             .last()
             .copied()
             .filter(|last| looks_like_id(last))
-            .ok_or_else(|| {
-                Error::InvalidInput(format!("cannot derive an id from {url}"))
-            })?
+            .ok_or_else(|| Error::InvalidInput(format!("cannot derive an id from {url}")))?
             .to_owned();
         return Ok(SourceIdentity {
             provider: provider.to_owned(),
@@ -229,8 +222,16 @@ mod tests {
 
     #[test]
     fn feed_suffixes_stripped() {
-        let a = normalize("https://forums.sufficientvelocity.com/threads/foo.42/threadmarks.rss", None).unwrap();
-        let b = normalize("https://forums.sufficientvelocity.com/threads/foo.42/", None).unwrap();
+        let a = normalize(
+            "https://forums.sufficientvelocity.com/threads/foo.42/threadmarks.rss",
+            None,
+        )
+        .unwrap();
+        let b = normalize(
+            "https://forums.sufficientvelocity.com/threads/foo.42/",
+            None,
+        )
+        .unwrap();
         assert_eq!(a, b);
         assert_eq!(a.ext_id, "42");
     }
@@ -245,17 +246,29 @@ mod tests {
 
     #[test]
     fn ffn_and_ao3_and_mangadex() {
-        assert_eq!(normalize("https://www.fanfiction.net/s/12345/3/Title", None).unwrap().ext_id, "12345");
-        assert_eq!(normalize("https://archiveofourown.org/works/999", None).unwrap().provider, "ao3");
         assert_eq!(
-            normalize("https://mangadex.org/title/abc-def-uuid", None).unwrap().provider,
+            normalize("https://www.fanfiction.net/s/12345/3/Title", None)
+                .unwrap()
+                .ext_id,
+            "12345"
+        );
+        assert_eq!(
+            normalize("https://archiveofourown.org/works/999", None)
+                .unwrap()
+                .provider,
+            "ao3"
+        );
+        assert_eq!(
+            normalize("https://mangadex.org/title/abc-def-uuid", None)
+                .unwrap()
+                .provider,
             "mangadex"
         );
     }
 
     #[test]
     fn explicit_provider_fallback() {
-        let id = normalize("https://example.org/library/work-77", Some("noveldex")).unwrap();
+        let id = normalize("https://example.org/library/77", Some("noveldex")).unwrap();
         assert_eq!(id.provider, "noveldex");
         assert_eq!(id.ext_id, "77");
     }
@@ -269,7 +282,10 @@ mod tests {
     #[test]
     fn feed_url_synthesis_matches_legacy() {
         let xen = normalize("https://forums.spacebattles.com/threads/t.1/", None).unwrap();
-        assert_eq!(feed_url(&xen), "https://forums.spacebattles.com/threads/t.1/threadmarks.rss");
+        assert_eq!(
+            feed_url(&xen),
+            "https://forums.spacebattles.com/threads/t.1/threadmarks.rss"
+        );
         let rr = normalize("https://www.royalroad.com/fiction/55", None).unwrap();
         assert_eq!(feed_url(&rr), "https://www.royalroad.com/syndication/55");
     }

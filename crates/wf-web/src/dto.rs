@@ -10,8 +10,8 @@ use wf_core::ids::{ChapterId, SourceId, UserId, WorkId};
 use wf_core::kinds::{ArchivePolicy, Kind, LibraryStatus, PublishStatus, SourceHealth};
 use wf_core::time::Timestamp;
 use wf_store::{
-    ApiToken, Chapter, InboxItem, LibraryItem, LibraryRow, LibraryTotals, Page, Source, SyncAccount,
-    User, Work,
+    ApiToken, Chapter, InboxItem, LibraryItem, LibraryRow, LibraryTotals, Page, Source,
+    SyncAccount, User, Work,
 };
 
 /// RFC 3339 rendering used by every DTO.
@@ -100,7 +100,12 @@ impl WorkDto {
             started_at: ts(work.started_at),
             aliases: work.aliases.clone(),
             tags: work.tags.clone(),
-            ext_ids: Value::Object(work.ext_ids.iter().map(|(k, v)| (k.clone(), Value::from(v.as_str()))).collect()),
+            ext_ids: Value::Object(
+                work.ext_ids
+                    .iter()
+                    .map(|(k, v)| (k.clone(), Value::from(v.as_str())))
+                    .collect(),
+            ),
             legacy: match (work.legacy_kind.clone(), work.legacy_id) {
                 (Some(kind), Some(id)) => Some(LegacyRef { kind, id }),
                 _ => None,
@@ -263,7 +268,10 @@ impl ChapterDto {
             progress_at: ts(chapter.progress_at),
             read: chapter.read_at.is_some(),
             read_at: ts(chapter.read_at),
-            progress_origin: chapter.progress_origin.map(wf_store::ProgressOrigin::as_str).map(str::to_owned),
+            progress_origin: chapter
+                .progress_origin
+                .map(wf_store::ProgressOrigin::as_str)
+                .map(str::to_owned),
             has_content: chapter.content_key.is_some(),
             is_backlog: chapter.is_backlog,
             first_seen_at: ts_set(chapter.first_seen_at),
@@ -274,7 +282,10 @@ impl ChapterDto {
     /// Legacy premium flag (the archiver stored it in chapter extras).
     #[must_use]
     pub fn premium(&self) -> bool {
-        self.extras.get("premium").and_then(Value::as_bool).unwrap_or(false)
+        self.extras
+            .get("premium")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
     }
 }
 
@@ -349,14 +360,13 @@ impl LibraryDto {
     }
 }
 
-/// A library list item: work metadata + tracking state.
+/// A library list item: work metadata + tracking state (nested, so the
+/// overlapping timestamp fields of both halves stay distinct).
 #[derive(Debug, Clone, Serialize)]
 pub struct LibraryItemDto {
     /// Work.
-    #[serde(flatten)]
     pub work: WorkDto,
     /// Tracking state.
-    #[serde(flatten)]
     pub library: LibraryDto,
 }
 

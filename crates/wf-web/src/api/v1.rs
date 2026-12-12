@@ -65,11 +65,11 @@ use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use wf_core::Error;
+use wf_core::Result as CoreResult;
 use wf_core::ids::{ChapterId, WorkId};
 use wf_core::kinds::Kind;
 use wf_core::time::Timestamp;
-use wf_core::Error;
-use wf_core::Result as CoreResult;
 use wf_store::{Chapter, LibraryRow, LibraryStatus, Source, Work};
 
 use crate::error::ApiError;
@@ -89,20 +89,35 @@ pub fn router(state: &Arc<WebState>) -> axum::Router<Arc<WebState>> {
         .route("/library/{id}/page", axum::routing::get(library_page))
         .route("/library/{id}/sources", axum::routing::get(sources_list))
         .route("/library/{id}/sources", axum::routing::post(sources_add))
-        .route("/library/{id}/sources/{sid}", axum::routing::patch(source_update))
-        .route("/library/{id}/sources/{sid}", axum::routing::delete(source_delete))
+        .route(
+            "/library/{id}/sources/{sid}",
+            axum::routing::patch(source_update),
+        )
+        .route(
+            "/library/{id}/sources/{sid}",
+            axum::routing::delete(source_delete),
+        )
         .route(
             "/library/{id}/sources/{sid}/promote",
             axum::routing::post(source_promote),
         )
         .route("/library/{id}/archive", axum::routing::post(archive_start))
-        .route("/library/{id}/archive/status", axum::routing::get(archive_status))
+        .route(
+            "/library/{id}/archive/status",
+            axum::routing::get(archive_status),
+        )
         .route("/chapters", axum::routing::get(chapters_feed))
         .route("/chapters/{id}", axum::routing::get(chapter_get))
-        .route("/chapters/{id}/content", axum::routing::get(chapter_content))
+        .route(
+            "/chapters/{id}/content",
+            axum::routing::get(chapter_content),
+        )
         .route("/chapters/{id}/cache", axum::routing::post(chapter_cache))
         .route("/chapters/{id}/read", axum::routing::post(chapter_read))
-        .route("/read/chapter/{id}", axum::routing::get(comic_reader_manifest))
+        .route(
+            "/read/chapter/{id}",
+            axum::routing::get(comic_reader_manifest),
+        )
         .route("/unread-count", axum::routing::get(unread_count))
         .route("/poll/status", axum::routing::get(poll_status))
         .route("/poll/now", axum::routing::post(poll_now))
@@ -124,10 +139,16 @@ pub fn router(state: &Arc<WebState>) -> axum::Router<Arc<WebState>> {
             axum::routing::get(text_download),
         )
         .route("/providers", axum::routing::get(providers_list))
-        .route("/discover/providers", axum::routing::get(discover_providers))
+        .route(
+            "/discover/providers",
+            axum::routing::get(discover_providers),
+        )
         .route("/discover/search", axum::routing::get(discover_search))
         .route("/discover/browse", axum::routing::get(discover_browse))
-        .route("/discover/categories", axum::routing::get(discover_categories))
+        .route(
+            "/discover/categories",
+            axum::routing::get(discover_categories),
+        )
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             require_auth_v1,
@@ -136,12 +157,8 @@ pub fn router(state: &Arc<WebState>) -> axum::Router<Arc<WebState>> {
         .route("/openapi.json", axum::routing::get(openapi))
         .route("/meta", axum::routing::get(meta))
         .route("/auth/login", axum::routing::post(auth_login));
-    axum::Router::new()
-        .merge(protected)
-        .merge(public)
-        .nest("/api/v1", axum::Router::new())
+    axum::Router::new().nest("/api/v1", protected.merge(public))
 }
-
 
 // ---------------------------------------------------------------------------
 // shared helpers
@@ -246,17 +263,29 @@ pub async fn resolve_work(
     kind_hint: Option<Kind>,
     id: i64,
 ) -> CoreResult<LegacySeries> {
-    if let Some(kind) = kind_hint
-        && let Some(work) =
+    if let Some(kind) = kind_hint {
+        // Hinted lookups stay strictly inside the hinted legacy domain (the
+        // legacy `series` and `comic_series` id spaces were disjoint).
+        if let Some(work) =
             crate::store_ext::work_by_legacy(&state.store, legacy_kind(kind), id).await?
-    {
-        return to_series(state, work).await;
+        {
+            return to_series(state, work).await;
+        }
+        // Imports that preserved ids: the new id doubles as the legacy id.
+        if let Some(work) =
+            state.store.works().get(WorkId(id)).await?.filter(|work| {
+                work.kind == kind && work.legacy_id.is_none_or(|legacy| legacy == id)
+            })
+        {
+            return to_series(state, work).await;
+        }
+        return Err(Error::NotFound(format!("series {id}")));
     }
+    // No hint: the new id first, then both legacy domains.
     let by_new_id = state.store.works().get(WorkId(id)).await?;
     if let Some(work) = by_new_id.filter(|work| work.legacy_id.is_none_or(|legacy| legacy == id)) {
         return to_series(state, work).await;
     }
-    // No hint (or no match): try both legacy domains.
     for kind in [Kind::Text, Kind::Comic] {
         if let Some(work) =
             crate::store_ext::work_by_legacy(&state.store, legacy_kind(kind), id).await?
@@ -367,7 +396,10 @@ async fn openapi(State(state): State<Arc<WebState>>) -> Result<Response, ApiErro
         ("/api/v1/library/{id}", &["get"]),
         ("/api/v1/library/{id}/page", &["get"]),
         ("/api/v1/library/{id}/sources", &["get", "post"]),
-        ("/api/v1/library/{id}/sources/{sourceID}", &["patch", "delete"]),
+        (
+            "/api/v1/library/{id}/sources/{sourceID}",
+            &["patch", "delete"],
+        ),
         ("/api/v1/library/{id}/sources/{sourceID}/promote", &["post"]),
         ("/api/v1/library/{id}/archive", &["post"]),
         ("/api/v1/library/{id}/archive/status", &["get"]),
@@ -421,10 +453,7 @@ async fn openapi(State(state): State<Arc<WebState>>) -> Result<Response, ApiErro
 async fn meta(State(state): State<Arc<WebState>>) -> Result<Response, ApiError> {
     Ok((
         StatusCode::OK,
-        [(
-            header::CACHE_CONTROL,
-            "no-store".to_owned(),
-        )],
+        [(header::CACHE_CONTROL, "no-store".to_owned())],
         Json(json!({
             "build_version": state.config.build_version,
             "commit": state.config.build_commit,
@@ -463,31 +492,19 @@ async fn auth_login(
         .await
         .map_err(ApiError::from)?
     else {
-        if let crate::auth::Throttle::Locked(seconds) = state
+        state
             .login_throttle
-            .record_failure(&body.username, &address, &state.config, now)
-        {
-            return Err(ApiError::rate_limited("too many failed logins", seconds));
-        }
+            .record_failure(&body.username, &address, &state.config, now);
         return Err(ApiError::unauthenticated("invalid credentials"));
     };
     state.login_throttle.clear(&body.username, &address);
-    let (plaintext, token_id) = crate::auth::token::issue(
-        &state.store,
-        user.id,
-        "v1 login",
-        "",
-        &state.config,
-        now,
-    )
-    .await
-    .map_err(ApiError::from)?;
+    let (plaintext, token_id) =
+        crate::auth::token::issue(&state.store, user.id, "v1 login", "", &state.config, now)
+            .await
+            .map_err(ApiError::from)?;
     Ok((
         StatusCode::OK,
-        [(
-            header::CACHE_CONTROL,
-            "no-store".to_owned(),
-        )],
+        [(header::CACHE_CONTROL, "no-store".to_owned())],
         Json(json!({
             "token": plaintext,
             "token_id": token_id,
@@ -531,20 +548,21 @@ async fn auth_logout(
         (&auth.0, bearer_plaintext(&headers))
     {
         // Only revoke when the presented token is really this row.
-        let verified = crate::auth::token::verify(
-            &state.store,
-            &plaintext,
-            &state.config,
-            Timestamp::now(),
-        )
-        .await
-        .map_err(ApiError::from)?;
+        let verified =
+            crate::auth::token::verify(&state.store, &plaintext, &state.config, Timestamp::now())
+                .await
+                .map_err(ApiError::from)?;
         if let Some(verified) = verified
             && verified.id == *token_id
         {
-            crate::auth::token::revoke_own(&state.store, verified.user_id, verified.id, Timestamp::now())
-                .await
-                .map_err(ApiError::from)?;
+            crate::auth::token::revoke_own(
+                &state.store,
+                verified.user_id,
+                verified.id,
+                Timestamp::now(),
+            )
+            .await
+            .map_err(ApiError::from)?;
         }
     }
     Ok((StatusCode::OK, Json(json!({ "ok": true }))).into_response())
@@ -602,7 +620,11 @@ async fn tokens_issue(
     )
     .await
     .map_err(ApiError::from)?;
-    Ok((StatusCode::CREATED, Json(json!({ "id": id, "token": plaintext }))).into_response())
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({ "id": id, "token": plaintext })),
+    )
+        .into_response())
 }
 
 /// `DELETE /api/v1/tokens/{id}`.
@@ -611,9 +633,10 @@ async fn tokens_revoke(
     axum::Extension(auth): axum::Extension<Authed>,
     Path(id): Path<i64>,
 ) -> Result<Response, ApiError> {
-    let revoked = crate::auth::token::revoke_own(&state.store, auth.0.user_id(), id, Timestamp::now())
-        .await
-        .map_err(ApiError::from)?;
+    let revoked =
+        crate::auth::token::revoke_own(&state.store, auth.0.user_id(), id, Timestamp::now())
+            .await
+            .map_err(ApiError::from)?;
     if !revoked {
         return Err(ApiError::from(Error::NotFound(format!("token {id}"))));
     }
@@ -639,10 +662,7 @@ async fn library_index(
         .collect();
     Ok((
         StatusCode::OK,
-        [(
-            header::CACHE_CONTROL,
-            "private, no-cache".to_owned(),
-        )],
+        [(header::CACHE_CONTROL, "private, no-cache".to_owned())],
         Json(json!({ "series": series, "count": series.len() })),
     )
         .into_response())
@@ -656,7 +676,9 @@ async fn library_detail(
     Query(params): Query<KindParams>,
 ) -> Result<Response, ApiError> {
     let kind = kind_hint(&params).map_err(ApiError::from)?;
-    let item = resolve_work(&state, kind, id).await.map_err(ApiError::from)?;
+    let item = resolve_work(&state, kind, id)
+        .await
+        .map_err(ApiError::from)?;
     let chapters = match &item.primary {
         Some(source) => state
             .store
@@ -693,7 +715,9 @@ async fn library_page(
     Query(params): Query<KindParams>,
 ) -> Result<Response, ApiError> {
     let kind = kind_hint(&params).map_err(ApiError::from)?;
-    let item = resolve_work(&state, kind, id).await.map_err(ApiError::from)?;
+    let item = resolve_work(&state, kind, id)
+        .await
+        .map_err(ApiError::from)?;
     let sources = state
         .store
         .sources()
@@ -774,7 +798,9 @@ async fn sources_list(
     State(state): State<Arc<WebState>>,
     Path(id): Path<i64>,
 ) -> Result<Response, ApiError> {
-    let item = resolve_work(&state, None, id).await.map_err(ApiError::from)?;
+    let item = resolve_work(&state, None, id)
+        .await
+        .map_err(ApiError::from)?;
     let sources = state
         .store
         .sources()
@@ -806,7 +832,9 @@ async fn sources_add(
     Path(id): Path<i64>,
     Json(body): Json<V1AddSourceBody>,
 ) -> Result<Response, ApiError> {
-    let item = resolve_work(&state, None, id).await.map_err(ApiError::from)?;
+    let item = resolve_work(&state, None, id)
+        .await
+        .map_err(ApiError::from)?;
     let identity = crate::interchange::normalize(&body.url, body.provider.as_deref())
         .map_err(ApiError::from)?;
     if state
@@ -856,13 +884,14 @@ async fn sources_add(
         .await
         .map_err(ApiError::from)?
         .ok_or_else(|| ApiError::from(Error::NotFound("source".to_owned())))?;
-    crate::api::common::bump(
-        &state,
-        &[&crate::api::common::scopes::work(item.work.id.0)],
+    crate::api::common::bump(&state, &[&crate::api::common::scopes::work(item.work.id.0)])
+        .await
+        .map_err(ApiError::from)?;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({ "source": source_json(&source) })),
     )
-    .await
-    .map_err(ApiError::from)?;
-    Ok((StatusCode::CREATED, Json(json!({ "source": source_json(&source) }))).into_response())
+        .into_response())
 }
 
 /// Body of `PATCH /api/v1/library/{id}/sources/{sid}`.
@@ -882,7 +911,9 @@ async fn source_update(
     Path((id, sid)): Path<(i64, i64)>,
     Json(body): Json<V1UpdateSourceBody>,
 ) -> Result<Response, ApiError> {
-    let item = resolve_work(&state, None, id).await.map_err(ApiError::from)?;
+    let item = resolve_work(&state, None, id)
+        .await
+        .map_err(ApiError::from)?;
     let source = state
         .store
         .sources()
@@ -909,12 +940,9 @@ async fn source_update(
             .set_enabled(source.id, !disabled, Timestamp::now())
             .await
             .map_err(ApiError::from)?;
-        crate::api::common::bump(
-            &state,
-            &[&crate::api::common::scopes::work(item.work.id.0)],
-        )
-        .await
-        .map_err(ApiError::from)?;
+        crate::api::common::bump(&state, &[&crate::api::common::scopes::work(item.work.id.0)])
+            .await
+            .map_err(ApiError::from)?;
     }
     let fresh = state
         .store
@@ -923,7 +951,11 @@ async fn source_update(
         .await
         .map_err(ApiError::from)?
         .ok_or_else(|| ApiError::from(Error::NotFound(format!("source {sid}"))))?;
-    Ok((StatusCode::OK, Json(json!({ "source": source_json(&fresh) }))).into_response())
+    Ok((
+        StatusCode::OK,
+        Json(json!({ "source": source_json(&fresh) })),
+    )
+        .into_response())
 }
 
 /// `DELETE /api/v1/library/{id}/sources/{sid}` — `409` when it is the last
@@ -933,7 +965,9 @@ async fn source_delete(
     State(state): State<Arc<WebState>>,
     Path((id, _sid)): Path<(i64, i64)>,
 ) -> Result<Response, ApiError> {
-    let item = resolve_work(&state, None, id).await.map_err(ApiError::from)?;
+    let item = resolve_work(&state, None, id)
+        .await
+        .map_err(ApiError::from)?;
     let sources = state
         .store
         .sources()
@@ -953,7 +987,9 @@ async fn source_promote(
     State(state): State<Arc<WebState>>,
     Path((id, sid)): Path<(i64, i64)>,
 ) -> Result<Response, ApiError> {
-    let item = resolve_work(&state, None, id).await.map_err(ApiError::from)?;
+    let item = resolve_work(&state, None, id)
+        .await
+        .map_err(ApiError::from)?;
     let source = state
         .store
         .sources()
@@ -970,12 +1006,9 @@ async fn source_promote(
         .set_primary(source.id, Timestamp::now())
         .await
         .map_err(ApiError::from)?;
-    crate::api::common::bump(
-        &state,
-        &[&crate::api::common::scopes::work(item.work.id.0)],
-    )
-    .await
-    .map_err(ApiError::from)?;
+    crate::api::common::bump(&state, &[&crate::api::common::scopes::work(item.work.id.0)])
+        .await
+        .map_err(ApiError::from)?;
     Ok((StatusCode::OK, Json(json!({ "ok": true }))).into_response())
 }
 
@@ -1034,7 +1067,7 @@ async fn chapters_feed(
         .await
         .map_err(ApiError::from)?;
     let fetched = i64::try_from(rows.len()).unwrap_or(i64::MAX);
-    let has_more = fetched > fetch.limit;
+    let has_more = fetched > query.limit;
     if has_more {
         rows.truncate(usize::try_from(query.limit).unwrap_or(rows.len()));
     }
@@ -1096,8 +1129,12 @@ async fn chapter_get(
     State(state): State<Arc<WebState>>,
     Path(id): Path<i64>,
 ) -> Result<Response, ApiError> {
-    let chapter = chapter_or_404(&state, ChapterId(id)).await.map_err(ApiError::from)?;
-    let source = source_or_404(&state, &chapter).await.map_err(ApiError::from)?;
+    let chapter = chapter_or_404(&state, ChapterId(id))
+        .await
+        .map_err(ApiError::from)?;
+    let source = source_or_404(&state, &chapter)
+        .await
+        .map_err(ApiError::from)?;
     Ok((
         StatusCode::OK,
         Json(json!({
@@ -1116,8 +1153,12 @@ async fn chapter_content(
     headers: axum::http::HeaderMap,
     Path(id): Path<i64>,
 ) -> Result<Response, ApiError> {
-    let chapter = chapter_or_404(&state, ChapterId(id)).await.map_err(ApiError::from)?;
-    let source = source_or_404(&state, &chapter).await.map_err(ApiError::from)?;
+    let chapter = chapter_or_404(&state, ChapterId(id))
+        .await
+        .map_err(ApiError::from)?;
+    let source = source_or_404(&state, &chapter)
+        .await
+        .map_err(ApiError::from)?;
     let premium = chapter
         .extras
         .get("premium")
@@ -1127,7 +1168,10 @@ async fn chapter_content(
     if let Some(key) = chapter.content_key.as_deref()
         && let Some(bytes) = state.blobs.get(key).map_err(ApiError::from)?
     {
-        let hash = chapter.content_hash.clone().unwrap_or_else(|| key.to_owned());
+        let hash = chapter
+            .content_hash
+            .clone()
+            .unwrap_or_else(|| key.to_owned());
         let etag = format!("\"{hash}\"");
         if crate::api::common::etag_matches(&headers, &etag) {
             return Ok(crate::api::common::not_modified(&etag));
@@ -1177,20 +1221,37 @@ async fn chapter_cache(
     Path(id): Path<i64>,
     Json(body): Json<V1CacheBody>,
 ) -> Result<Response, ApiError> {
-    let chapter = chapter_or_404(&state, ChapterId(id)).await.map_err(ApiError::from)?;
-    let source = source_or_404(&state, &chapter).await.map_err(ApiError::from)?;
+    let chapter = chapter_or_404(&state, ChapterId(id))
+        .await
+        .map_err(ApiError::from)?;
+    let source = source_or_404(&state, &chapter)
+        .await
+        .map_err(ApiError::from)?;
     let base = url::Url::parse(chapter.url.as_deref().unwrap_or(source.url.as_str()))
         .or_else(|_| url::Url::parse(source.url.as_str()))
         .map_err(|_| {
-            ApiError::from(Error::InvalidInput("chapter has no usable base URL".to_owned()))
+            ApiError::from(Error::InvalidInput(
+                "chapter has no usable base URL".to_owned(),
+            ))
         })?;
     let cleaned = wf_content::sanitize::clean_chapter_html(&body.html, &base);
-    let word_count = body.word_count.unwrap_or(cleaned.word_count).max(cleaned.word_count);
-    crate::api::v2::chapters::store_content(&state, ChapterId(id), cleaned.html.as_bytes(), word_count)
-        .await?;
-    crate::api::common::bump(&state, &[&crate::api::common::scopes::work(source.work_id.0)])
-        .await
-        .map_err(ApiError::from)?;
+    let word_count = body
+        .word_count
+        .unwrap_or(cleaned.word_count)
+        .max(cleaned.word_count);
+    crate::api::v2::chapters::store_content(
+        &state,
+        ChapterId(id),
+        cleaned.html.as_bytes(),
+        word_count,
+    )
+    .await?;
+    crate::api::common::bump(
+        &state,
+        &[&crate::api::common::scopes::work(source.work_id.0)],
+    )
+    .await
+    .map_err(ApiError::from)?;
     Ok((
         StatusCode::OK,
         Json(json!({ "ok": true, "word_count": word_count })),
@@ -1203,7 +1264,9 @@ async fn chapter_read(
     State(state): State<Arc<WebState>>,
     Path(id): Path<i64>,
 ) -> Result<Response, ApiError> {
-    let chapter = chapter_or_404(&state, ChapterId(id)).await.map_err(ApiError::from)?;
+    let chapter = chapter_or_404(&state, ChapterId(id))
+        .await
+        .map_err(ApiError::from)?;
     let work_id = state
         .store
         .sources()
@@ -1235,8 +1298,12 @@ async fn comic_reader_manifest(
     State(state): State<Arc<WebState>>,
     Path(id): Path<i64>,
 ) -> Result<Response, ApiError> {
-    let chapter = chapter_or_404(&state, ChapterId(id)).await.map_err(ApiError::from)?;
-    let source = source_or_404(&state, &chapter).await.map_err(ApiError::from)?;
+    let chapter = chapter_or_404(&state, ChapterId(id))
+        .await
+        .map_err(ApiError::from)?;
+    let source = source_or_404(&state, &chapter)
+        .await
+        .map_err(ApiError::from)?;
     if source.kind != Kind::Comic {
         return Err(ApiError::from(Error::InvalidInput(format!(
             "chapter {id} is not a comic chapter"
@@ -1289,7 +1356,12 @@ async fn comic_reader_manifest(
 
 /// `GET /api/v1/unread-count`.
 async fn unread_count(State(state): State<Arc<WebState>>) -> Result<Response, ApiError> {
-    let totals = state.store.library().totals().await.map_err(ApiError::from)?;
+    let totals = state
+        .store
+        .library()
+        .totals()
+        .await
+        .map_err(ApiError::from)?;
     Ok((StatusCode::OK, Json(json!({ "unread": totals.unread }))).into_response())
 }
 
@@ -1346,12 +1418,10 @@ async fn poll_now(State(state): State<Arc<WebState>>) -> Result<Response, ApiErr
 
 /// `GET /api/v1/metrics/providers`.
 async fn provider_metrics(State(state): State<Arc<WebState>>) -> Result<Response, ApiError> {
-    let engines = crate::api::v2::admin::engine_list(&state).await.map_err(ApiError::from)?;
-    Ok((
-        StatusCode::OK,
-        Json(json!({ "providers": engines })),
-    )
-        .into_response())
+    let engines = crate::api::v2::admin::engine_list(&state)
+        .await
+        .map_err(ApiError::from)?;
+    Ok((StatusCode::OK, Json(json!({ "providers": engines }))).into_response())
 }
 
 /// `POST /api/v1/downloads/comics/{chapterID}` — enqueue page fetching.
@@ -1364,7 +1434,9 @@ async fn comic_download_start(
         .jobs
         .clone()
         .ok_or_else(|| ApiError::port_unavailable("JobControl"))?;
-    let chapter = chapter_or_404(&state, ChapterId(id)).await.map_err(ApiError::from)?;
+    let chapter = chapter_or_404(&state, ChapterId(id))
+        .await
+        .map_err(ApiError::from)?;
     let _ = chapter;
     let job = port
         .run_now(
@@ -1386,7 +1458,9 @@ async fn comic_download_status(
     State(state): State<Arc<WebState>>,
     Path(id): Path<i64>,
 ) -> Result<Response, ApiError> {
-    let chapter = chapter_or_404(&state, ChapterId(id)).await.map_err(ApiError::from)?;
+    let chapter = chapter_or_404(&state, ChapterId(id))
+        .await
+        .map_err(ApiError::from)?;
     let pages = state
         .store
         .pages()
@@ -1396,10 +1470,7 @@ async fn comic_download_status(
     let total = chapter
         .page_count
         .unwrap_or_else(|| i64::try_from(pages.len()).unwrap_or(i64::MAX));
-    let ready = pages
-        .iter()
-        .filter(|page| page.blob_key.is_some())
-        .count();
+    let ready = pages.iter().filter(|page| page.blob_key.is_some()).count();
     let ready = i64::try_from(ready).unwrap_or(i64::MAX);
     let errored = pages
         .iter()
@@ -1475,7 +1546,10 @@ async fn build_chapter_cbz(state: &WebState, chapter_id: ChapterId) -> CoreResul
             hash: String::new(),
         });
     }
-    let series = source.title.clone().unwrap_or_else(|| source.provider.clone());
+    let series = source
+        .title
+        .clone()
+        .unwrap_or_else(|| source.provider.clone());
     let info = wf_content::cbz::ComicInfo::chapter(
         series,
         chapter.ch_number.map_or(String::new(), |n| n.to_string()),
@@ -1504,8 +1578,12 @@ async fn text_download(
     State(state): State<Arc<WebState>>,
     Path(id): Path<i64>,
 ) -> Result<Response, ApiError> {
-    let chapter = chapter_or_404(&state, ChapterId(id)).await.map_err(ApiError::from)?;
-    let source = source_or_404(&state, &chapter).await.map_err(ApiError::from)?;
+    let chapter = chapter_or_404(&state, ChapterId(id))
+        .await
+        .map_err(ApiError::from)?;
+    let source = source_or_404(&state, &chapter)
+        .await
+        .map_err(ApiError::from)?;
     let premium = chapter
         .extras
         .get("premium")
@@ -1523,7 +1601,8 @@ async fn text_download(
     if content_key.is_none()
         && let Some(port) = state.ports.content.clone()
     {
-        let deadline = std::time::Duration::from_secs(state.config.content_deadline.as_secs().max(1));
+        let deadline =
+            std::time::Duration::from_secs(state.config.content_deadline.as_secs().max(1));
         let _ = port.fetch_content(ChapterId(id), deadline).await;
         let fresh = state
             .store
@@ -1617,7 +1696,9 @@ async fn archive_status(
     State(state): State<Arc<WebState>>,
     Path(id): Path<i64>,
 ) -> Result<Response, ApiError> {
-    let _item = resolve_work(&state, None, id).await.map_err(ApiError::from)?;
+    let _item = resolve_work(&state, None, id)
+        .await
+        .map_err(ApiError::from)?;
     let Some(port) = state.ports.jobs.clone() else {
         return Ok((
             StatusCode::OK,
@@ -1651,7 +1732,9 @@ async fn archive_status(
 
 /// `GET /api/v1/providers` and `GET /api/v1/discover/providers`.
 async fn providers_list(State(state): State<Arc<WebState>>) -> Result<Response, ApiError> {
-    let engines = crate::api::v2::admin::engine_list(&state).await.map_err(ApiError::from)?;
+    let engines = crate::api::v2::admin::engine_list(&state)
+        .await
+        .map_err(ApiError::from)?;
     Ok((StatusCode::OK, Json(json!({ "providers": engines }))).into_response())
 }
 

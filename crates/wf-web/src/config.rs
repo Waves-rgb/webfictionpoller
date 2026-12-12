@@ -14,8 +14,9 @@ pub enum AuthRedirects {
     Json,
     /// Browser mode: unauthenticated requests are redirected to `login_path`
     /// (`303 See Other`); a successful login/setup redirects to
-    /// `after_login_path`. Still JSON when the request explicitly prefers it
-    /// (`Accept: application/json` or a bearer token).
+    /// `after_login_path`. Requests declaring `Accept: application/json`
+    /// (and mutating requests) still get JSON, so API clients work unchanged
+    /// when they send that header.
     Redirect {
         /// Where to send unauthenticated requests, e.g. `/login`.
         login_path: String,

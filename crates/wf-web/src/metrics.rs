@@ -63,7 +63,8 @@ impl Metrics {
     pub fn observe_request(&self, method: &str, route: &str, status: u16, started: Instant) {
         self.total.fetch_add(1, Ordering::Relaxed);
         if let Ok(mut map) = self.requests.lock() {
-            *map.entry((method.to_owned(), route.to_owned(), status)).or_default() += 1;
+            *map.entry((method.to_owned(), route.to_owned(), status))
+                .or_default() += 1;
         }
         let seconds = started.elapsed().as_secs_f64();
         if let Ok(mut map) = self.histograms.lock() {
@@ -109,7 +110,9 @@ impl Metrics {
             let mut keys: Vec<&CounterKey> = map.keys().collect();
             keys.sort();
             for (method, route, status) in keys {
-                let n = map.get(&(method.clone(), route.clone(), *status)).unwrap_or(&0);
+                let n = map
+                    .get(&(method.clone(), route.clone(), *status))
+                    .unwrap_or(&0);
                 let _ = writeln!(
                     out,
                     "wfp_http_requests_total{{method=\"{method}\",route=\"{route}\",status=\"{status}\"}} {n}"
@@ -152,13 +155,26 @@ impl Metrics {
         }
         out.push_str("# HELP wfp_http_requests_in_flight Requests currently executing.\n");
         out.push_str("# TYPE wfp_http_requests_in_flight gauge\n");
-        let _ = writeln!(out, "wfp_http_requests_in_flight {}", self.in_flight.load(Ordering::Relaxed));
+        let _ = writeln!(
+            out,
+            "wfp_http_requests_in_flight {}",
+            self.in_flight.load(Ordering::Relaxed)
+        );
         out.push_str("# HELP wfp_sse_connections Open Server-Sent Events streams.\n");
         out.push_str("# TYPE wfp_sse_connections gauge\n");
-        let _ = writeln!(out, "wfp_sse_connections {}", self.sse_open.load(Ordering::Relaxed));
+        let _ = writeln!(
+            out,
+            "wfp_sse_connections {}",
+            self.sse_open.load(Ordering::Relaxed)
+        );
         out.push_str("# HELP wfp_jobs Durable queue jobs by state.\n");
         out.push_str("# TYPE wfp_jobs gauge\n");
-        for state in [JobState::Queued, JobState::Running, JobState::Done, JobState::Dead] {
+        for state in [
+            JobState::Queued,
+            JobState::Running,
+            JobState::Done,
+            JobState::Dead,
+        ] {
             let n = job_counts.get(&state).copied().unwrap_or(0);
             let _ = writeln!(out, "wfp_jobs{{state=\"{}\"}} {n}", state.as_str());
         }
@@ -195,7 +211,9 @@ mod tests {
         metrics.observe_request("GET", "/healthz", 200, start);
         metrics.observe_request("GET", "/healthz", 200, start);
         let text = metrics.render(&HashMap::new());
-        assert!(text.contains("wfp_http_requests_total{method=\"GET\",route=\"/healthz\",status=\"200\"} 2"));
+        assert!(text.contains(
+            "wfp_http_requests_total{method=\"GET\",route=\"/healthz\",status=\"200\"} 2"
+        ));
         assert!(text.contains("wfp_http_request_duration_seconds_count{route=\"/healthz\"} 2"));
         assert!(text.contains("le=\"+Inf\""));
         assert!(text.contains("wfp_http_requests_in_flight 0"));

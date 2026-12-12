@@ -10,10 +10,10 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::json;
-use wf_core::ids::UserId;
-use wf_core::time::Timestamp;
 use wf_core::Error;
 use wf_core::Result as CoreResult;
+use wf_core::ids::UserId;
+use wf_core::time::Timestamp;
 
 use crate::error::ApiError;
 use crate::middleware::RequiredAuth;
@@ -62,7 +62,7 @@ pub async fn engines(State(state): State<Arc<WebState>>) -> Result<Response, Api
 /// The per-engine aggregate used by the v2 admin route and the v1
 /// provider-metrics shim.
 pub(crate) async fn engine_list(state: &WebState) -> CoreResult<Vec<EngineHealth>> {
-    let far_future = Timestamp::from_secs(i64::MAX / 2);
+    let far_future = Timestamp::from_micros(i64::MAX);
     let sources = state.store.sources().due(far_future, 10_000).await?;
     let mut engines: HashMap<String, EngineAccumulator> = HashMap::new();
     for source in &sources {
@@ -87,7 +87,10 @@ pub(crate) async fn engine_list(state: &WebState) -> CoreResult<Vec<EngineHealth
         if !source.last_error.is_empty() {
             entry.last_error = Some(source.last_error.clone());
         }
-        if source.last_ok_at.is_some_and(|at| entry.last_ok_at.is_none_or(|prev| at > prev)) {
+        if source
+            .last_ok_at
+            .is_some_and(|at| entry.last_ok_at.is_none_or(|prev| at > prev))
+        {
             entry.last_ok_at = source.last_ok_at;
         }
     }

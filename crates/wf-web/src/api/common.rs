@@ -6,8 +6,8 @@ use std::sync::Arc;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::Value;
-use wf_core::time::Timestamp;
 use wf_core::Result;
+use wf_core::time::Timestamp;
 use wf_store::{KeysetCursor, LibraryQuery};
 
 use crate::state::WebState;
@@ -36,14 +36,20 @@ pub async fn bump(state: &WebState, scopes: &[&str]) -> Result<()> {
 
 /// Strong `ETag` from the combined scope versions.
 pub async fn etag_for(state: &WebState, scopes: &[&str]) -> Result<String> {
-    Ok(format!("\"{}\"", version_of(state, scopes).await?.trim_end()))
+    Ok(format!(
+        "\"{}\"",
+        version_of(state, scopes).await?.trim_end()
+    ))
 }
 
 /// `true` when the request's `If-None-Match` matches the `ETag` (ignoring the
 /// weak marker and extra candidates).
 #[must_use]
 pub fn etag_matches(headers: &HeaderMap, etag: &str) -> bool {
-    let Some(inm) = headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()) else {
+    let Some(inm) = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+    else {
         return false;
     };
     inm.split(',')

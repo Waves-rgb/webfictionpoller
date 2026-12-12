@@ -2,7 +2,6 @@
 //! import that enqueues one job per new outline (the actual fetching is a
 //! `wf-sync` job, never an inline fetch).
 
-
 use quick_xml::Writer;
 use quick_xml::events::{BytesDecl, BytesText, Event};
 use wf_core::time::Timestamp;
@@ -35,45 +34,40 @@ pub fn export(_state: &WebState, items: &[LegacySeries]) -> Result<Vec<u8>> {
 
     let mut opml = writer.create_element("opml");
     opml = opml.with_attribute(("version", "2.0"));
-    opml
-        .write_inner_content(|writer| {
-            writer
-                .create_element("head")
-                .write_inner_content(|head| {
-                    head.create_element("title")
-                        .write_text_content(BytesText::new("WebFiction Poller"))?;
-                    head.create_element("dateCreated")
-                        .write_text_content(BytesText::new(&Timestamp::now().to_rfc3339()))?;
-                    Ok(())
-                })?;
-
-            writer
-                .create_element("body")
-                .write_inner_content(|body| {
-                    for item in items {
-                        let Some(source) = item.primary.as_ref() else {
-                            continue;
-                        };
-                        let identity = crate::interchange::SourceIdentity {
-                            provider: source.provider.clone(),
-                            ext_id: source.ext_id.clone(),
-                            url: source.url.clone(),
-                        };
-                        let feed = crate::interchange::feed_url(&identity);
-                        body.create_element("outline")
-                            .with_attributes([
-                                ("text", item.work.title.as_str()),
-                                ("type", "rss"),
-                                ("xmlUrl", feed.as_str()),
-                                ("htmlUrl", source.url.as_str()),
-                            ])
-                            .write_empty()?;
-                    }
-                    Ok(())
-                })?;
+    opml.write_inner_content(|writer| {
+        writer.create_element("head").write_inner_content(|head| {
+            head.create_element("title")
+                .write_text_content(BytesText::new("WebFiction Poller"))?;
+            head.create_element("dateCreated")
+                .write_text_content(BytesText::new(&Timestamp::now().to_rfc3339()))?;
             Ok(())
-        })
-        .map_err(|err| xml_err(&err))?;
+        })?;
+
+        writer.create_element("body").write_inner_content(|body| {
+            for item in items {
+                let Some(source) = item.primary.as_ref() else {
+                    continue;
+                };
+                let identity = crate::interchange::SourceIdentity {
+                    provider: source.provider.clone(),
+                    ext_id: source.ext_id.clone(),
+                    url: source.url.clone(),
+                };
+                let feed = crate::interchange::feed_url(&identity);
+                body.create_element("outline")
+                    .with_attributes([
+                        ("text", item.work.title.as_str()),
+                        ("type", "rss"),
+                        ("xmlUrl", feed.as_str()),
+                        ("htmlUrl", source.url.as_str()),
+                    ])
+                    .write_empty()?;
+            }
+            Ok(())
+        })?;
+        Ok(())
+    })
+    .map_err(|err| xml_err(&err))?;
 
     // A trailing newline keeps `curl`-piped output readable; XML parsers
     // ignore it.

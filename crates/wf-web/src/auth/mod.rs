@@ -74,7 +74,10 @@ impl Principal {
 /// Extracts a bearer token from an `Authorization: Bearer …` header.
 #[must_use]
 pub fn bearer_from_header(headers: &axum::http::HeaderMap) -> Option<String> {
-    let value = headers.get(axum::http::header::AUTHORIZATION)?.to_str().ok()?;
+    let value = headers
+        .get(axum::http::header::AUTHORIZATION)?
+        .to_str()
+        .ok()?;
     let (scheme, token) = value.split_once(' ')?;
     if scheme.eq_ignore_ascii_case("bearer") {
         Some(token.trim().to_owned())
@@ -86,7 +89,10 @@ pub fn bearer_from_header(headers: &axum::http::HeaderMap) -> Option<String> {
 /// Parses HTTP Basic credentials (`Basic base64(user:password)`).
 pub fn basic_from_header(headers: &axum::http::HeaderMap) -> Option<(String, String)> {
     use base64::Engine as _;
-    let value = headers.get(axum::http::header::AUTHORIZATION)?.to_str().ok()?;
+    let value = headers
+        .get(axum::http::header::AUTHORIZATION)?
+        .to_str()
+        .ok()?;
     let (scheme, encoded) = value.split_once(' ')?;
     if !scheme.eq_ignore_ascii_case("basic") {
         return None;
@@ -101,7 +107,10 @@ pub fn basic_from_header(headers: &axum::http::HeaderMap) -> Option<(String, Str
 
 /// Session token from the request cookie header, per the configured name.
 #[must_use]
-pub fn session_token_from_headers(headers: &axum::http::HeaderMap, cookie_name: &str) -> Option<String> {
+pub fn session_token_from_headers(
+    headers: &axum::http::HeaderMap,
+    cookie_name: &str,
+) -> Option<String> {
     let raw = headers
         .get(axum::http::header::COOKIE)
         .and_then(|v| v.to_str().ok())?;
@@ -203,26 +212,28 @@ impl LoginThrottle {
         };
         match map.get(&Self::key(username, address)) {
             Some(entry) => match entry.locked_until {
-                Some(until) if until > now => {
-                    Throttle::Locked(i64::try_from(until.duration_since(now).as_secs()).unwrap_or(i64::MAX))
-                }
+                Some(until) if until > now => Throttle::Locked(
+                    i64::try_from(until.duration_since(now).as_secs()).unwrap_or(i64::MAX),
+                ),
                 _ => Throttle::Allowed,
             },
             None => Throttle::Allowed,
         }
     }
 
-    /// Records a failed attempt; returns [`Throttle::Locked`] with the
-    /// remaining seconds when this failure crossed the configured limit.
+    /// Records a failed attempt. Once `login_failure_limit` failures have
+    /// accumulated, the `(account, address)` pair is locked with escalating
+    /// backoff — the lock bites on the **next** attempt (five failures,
+    /// then the sixth is refused), matching the legacy behaviour.
     pub fn record_failure(
         &self,
         username: &str,
         address: &str,
         config: &WebConfig,
         now: Timestamp,
-    ) -> Throttle {
+    ) {
         let Ok(mut map) = self.entries.lock() else {
-            return Throttle::Allowed;
+            return;
         };
         let entry = map.entry(Self::key(username, address)).or_default();
         entry.failures = entry.failures.saturating_add(1);
@@ -237,12 +248,7 @@ impl LoginThrottle {
                 .saturating_mul(factor)
                 .min(config.login_backoff_cap);
             entry.locked_until = Some(now.plus(backoff));
-            let until = entry.locked_until.unwrap_or(now);
-            return Throttle::Locked(
-                i64::try_from(until.duration_since(now).as_secs()).unwrap_or(i64::MAX),
-            );
         }
-        Throttle::Allowed
     }
 
     /// Clears the entry after a successful login.
@@ -307,10 +313,13 @@ pub async fn setup_first_user(
     let hash = password::hash_password(password)?;
     let id = store
         .users()
-        .create(&wf_store::NewUser {
-            username: username.to_owned(),
-            password_hash: hash,
-        }, now)
+        .create(
+            &wf_store::NewUser {
+                username: username.to_owned(),
+                password_hash: hash,
+            },
+            now,
+        )
         .await?;
     Ok(id)
 }

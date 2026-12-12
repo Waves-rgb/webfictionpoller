@@ -23,11 +23,7 @@ pub struct Authed(pub Principal);
 /// Metrics: request counters, latency histogram, in-flight gauge. Runs for
 /// every matched route (axum applies Router layers inside routing, so the
 /// matched path is available).
-pub async fn track(
-    State(state): State<Arc<WebState>>,
-    req: Request<Body>,
-    next: Next,
-) -> Response {
+pub async fn track(State(state): State<Arc<WebState>>, req: Request<Body>, next: Next) -> Response {
     let route = req
         .extensions()
         .get::<MatchedPath>()
@@ -57,16 +53,23 @@ pub fn security_headers() -> tower_http::set_header::SetResponseHeaderLayer<head
 /// `true` for methods that mutate state (CSRF applies).
 #[must_use]
 pub fn is_mutating(method: &Method) -> bool {
-    matches!(*method, Method::POST | Method::PUT | Method::PATCH | Method::DELETE)
+    matches!(
+        *method,
+        Method::POST | Method::PUT | Method::PATCH | Method::DELETE
+    )
 }
 
-/// `true` when the request wants JSON over HTML (API clients).
+/// `true` when the request declares `Accept: application/json` (API
+/// clients). Anything else — including a missing `Accept` header — is
+/// treated as page navigation, so redirect mode can send it to the login
+/// page. API clients that want JSON responses in redirect mode must send
+/// the Accept header.
 #[must_use]
 pub fn prefers_json(headers: &HeaderMap) -> bool {
     headers
         .get(header::ACCEPT)
         .and_then(|v| v.to_str().ok())
-        .is_none_or(|accept| accept.contains("application/json") || !accept.contains("text/html"))
+        .is_some_and(|accept| accept.contains("application/json"))
 }
 
 fn redirect_response(location: &str) -> Response {
@@ -204,12 +207,7 @@ fn urldecode(value: &str) -> String {
 
 /// Constant-time CSRF comparison.
 fn csrf_matches(expected: &str, provided: &str) -> bool {
-    expected.len() == provided.len()
-        && bool::from(expected.as_bytes().ct_eq(provided.as_bytes()))
-}
-
-fn insert_authed(response: &mut Response, principal: &Principal) {
-    response.extensions_mut().insert(Authed(principal.clone()));
+    expected.len() == provided.len() && bool::from(expected.as_bytes().ct_eq(provided.as_bytes()))
 }
 
 /// `/api/v2` authentication: setup gate, bearer or session resolution,
@@ -248,17 +246,13 @@ pub async fn require_auth(
         crate::auth::session::resolve(&state.store, &headers, &state.config, now).await
     {
         // Sliding expiry: renew at most once per renewal interval.
-        renewed = match crate::auth::session::renew_if_due(
-            &state.store,
-            &session,
-            &state.config,
-            now,
-        )
-        .await
-        {
-            Ok(expires_at) => expires_at != session.expires_at,
-            Err(err) => return ApiError::from(err).into_response(),
-        };
+        renewed =
+            match crate::auth::session::renew_if_due(&state.store, &session, &state.config, now)
+                .await
+            {
+                Ok(expires_at) => expires_at != session.expires_at,
+                Err(err) => return ApiError::from(err).into_response(),
+            };
         principal = Some(Principal::Session {
             user_id: session.user_id,
             token_hash: session.token_hash,
@@ -285,19 +279,21 @@ pub async fn require_auth(
             Some(token) if csrf_matches(&expected, &token) => {}
             _ => return ApiError::csrf().into_response(),
         }
+        let mut req = req;
+        req.extensions_mut().insert(Authed(principal.clone()));
         let mut response = next.run(req).await;
         if renewed {
             append_refreshed_cookie(&mut response, &state, &headers);
         }
-        insert_authed(&mut response, &principal);
         return response;
     }
 
+    let mut req = req;
+    req.extensions_mut().insert(Authed(principal));
     let mut response = next.run(req).await;
     if renewed {
         append_refreshed_cookie(&mut response, &state, &headers);
     }
-    insert_authed(&mut response, &principal);
     response
 }
 
@@ -358,9 +354,9 @@ pub async fn require_auth_v1(
     let Some(principal) = principal else {
         return unauthenticated_response(&state, &method, &headers);
     };
-    let mut response = next.run(req).await;
-    insert_authed(&mut response, &principal);
-    response
+    let mut req = req;
+    req.extensions_mut().insert(Authed(principal));
+    next.run(req).await
 }
 
 /// Handler extractor: the resolved principal (inserted by the auth

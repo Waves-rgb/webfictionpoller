@@ -1,8 +1,8 @@
 //! Shared handler state and the router assembly.
 
+use std::sync::Arc;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
 
 use axum::Router;
 use wf_content::blob::BlobStore;

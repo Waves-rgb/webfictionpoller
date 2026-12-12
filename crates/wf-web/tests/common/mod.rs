@@ -1,33 +1,42 @@
 //! Shared harness: one isolated app (temp SQLite store + temp blob root +
 //! fake ports) per test, request helpers, and data seeding.
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+// The shared harness carries items that only some test crates use; unused
+// ones are not warnings there.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    dead_code,
+    unused_mut
+)]
 
-use std::net::SocketAddr;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::Router;
-use futures::stream::BoxStream;
 use futures::StreamExt;
+use futures::stream::BoxStream;
 use http::header;
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
 use wf_content::blob::{BlobKind, BlobMeta};
+use wf_core::Result;
 use wf_core::events::Event;
 use wf_core::ids::{ChapterId, JobId, WorkId};
 use wf_core::kinds::Kind;
 use wf_core::time::Timestamp;
-use wf_core::Result;
 use wf_store::{NewChapter, NewSource, PageState, Store};
 use wf_web::ports::{
-    EventStream, JobControl, JobRequest, JobView, Search, SearchCard, SearchHit, SearchUpdate,
-    ContentOnDemand,
+    ContentOnDemand, EventStream, JobControl, JobRequest, JobView, Search, SearchCard, SearchHit,
+    SearchUpdate,
 };
 use wf_web::{Ports, WebConfig, WebState};
 
-/// A fresh, migrated app with fake ports and a temp filesystem.
+/// A fresh, migrated app with fake ports and a temp filesystem. Not every
+/// test crate touches every fake, hence the `dead_code` allowance.
+#[allow(dead_code)]
 pub struct TestApp {
     pub state: Arc<WebState>,
     pub router: Router,
@@ -46,12 +55,13 @@ pub async fn app() -> TestApp {
         .await
         .expect("open store");
     store.migrate().await.expect("migrate");
-    let blobs = Arc::new(wf_content::blob::BlobStore::open(dir.path().join("blobs")).expect("blobs"));
+    let blobs =
+        Arc::new(wf_content::blob::BlobStore::open(dir.path().join("blobs")).expect("blobs"));
     let config = WebConfig::new();
     let events = FakeEvents::new(store.clone());
-    let jobs = Arc::new(FakeJobs::new());
-    let search = Arc::new(FakeSearch::new());
-    let content = Arc::new(FakeContent::new());
+    let jobs = FakeJobs::new();
+    let search = FakeSearch::new();
+    let content = FakeContent::new();
     let ports = Ports {
         events: Some(events.clone()),
         jobs: Some(jobs.clone()),
@@ -113,6 +123,25 @@ impl TestApp {
             .expect("infallible oneshot")
     }
 
+    /// Issues a request with extra headers and no body.
+    pub async fn request_headers(
+        &self,
+        method: &str,
+        uri: &str,
+        headers: &[(&str, String)],
+    ) -> axum::response::Response {
+        let mut builder = axum::http::Request::builder().method(method).uri(uri);
+        for (name, value) in headers {
+            builder = builder.header(*name, value);
+        }
+        let req = builder.body(axum::body::Body::empty()).expect("request");
+        self.router
+            .clone()
+            .oneshot(req)
+            .await
+            .expect("infallible oneshot")
+    }
+
     /// Response status.
     pub async fn status(&self, method: &str, uri: &str) -> axum::http::StatusCode {
         self.request(method, uri).await.status()
@@ -131,9 +160,18 @@ impl TestApp {
 /// Performs the setup call and returns the session cookie + CSRF token.
 pub async fn setup(app: &TestApp, username: &str, password: &str) -> (String, String) {
     let response = app
-        .request_json("POST", "/api/v2/setup", json!({ "username": username, "password": password }), &[])
+        .request_json(
+            "POST",
+            "/api/v2/setup",
+            json!({ "username": username, "password": password }),
+            &[],
+        )
         .await;
-    assert_eq!(response.status(), axum::http::StatusCode::OK, "setup failed");
+    assert_eq!(
+        response.status(),
+        axum::http::StatusCode::OK,
+        "setup failed"
+    );
     let cookie = set_cookie_of(&response);
     let csrf = json_body(response).await["csrf_token"]
         .as_str()
@@ -152,7 +190,11 @@ pub async fn login(app: &TestApp, username: &str, password: &str) -> (String, St
             &[],
         )
         .await;
-    assert_eq!(response.status(), axum::http::StatusCode::OK, "login failed");
+    assert_eq!(
+        response.status(),
+        axum::http::StatusCode::OK,
+        "login failed"
+    );
     let cookie = set_cookie_of(&response);
     let csrf = json_body(response).await["csrf_token"]
         .as_str()
@@ -213,7 +255,7 @@ pub async fn bearer_token(app: &TestApp, cookie: &str, csrf: &str) -> String {
 pub async fn seed_work(app: &TestApp, title: &str, kind: Kind) -> (WorkId, i64) {
     let mut work = wf_store::NewWork::text(title);
     work.kind = kind;
-    work.author = "Tester".to_owned();
+    "Tester".clone_into(&mut work.author);
     work.description = format!("About {title}");
     let now = Timestamp::now();
     let work_id = app
@@ -227,8 +269,13 @@ pub async fn seed_work(app: &TestApp, title: &str, kind: Kind) -> (WorkId, i64) 
     let source = NewSource {
         work_id,
         provider: "spacebattles".to_owned(),
-        ext_id: tag.clone(),
-        url: format!("https://forums.spacebattles.com/threads/{tag}.42/"),
+        // ext_id = the xenforo thread id embedded in the URL, so URL
+        // normalisation (used by OPML import) round-trips to the same row.
+        ext_id: work_id.0.to_string(),
+        url: format!(
+            "https://forums.spacebattles.com/threads/{tag}.{}/",
+            work_id.0
+        ),
         title: Some(title.to_owned()),
         author: None,
         description: None,
@@ -252,7 +299,7 @@ pub async fn seed_work(app: &TestApp, title: &str, kind: Kind) -> (WorkId, i64) 
         .track(work_id, wf_store::LibraryStatus::Reading, now)
         .await
         .expect("track");
-    (work_id, source_id)
+    (work_id, source_id.0)
 }
 
 /// Seeds `n` chapters (ord 0..n) on a source.
@@ -267,7 +314,7 @@ pub async fn seed_chapters(app: &TestApp, source_id: i64, n: i64) -> Vec<String>
             volume: None,
             published_at: Some(now),
             word_count: Some(1500 + ord),
-            page_count: (kind_pages(app).then_some(n)),
+            page_count: None,
             ord,
             extras: serde_json::json!({}),
             first_seen_at: now,
@@ -277,13 +324,9 @@ pub async fn seed_chapters(app: &TestApp, source_id: i64, n: i64) -> Vec<String>
     app.state
         .store
         .chapters()
-        .upsert_batch(ChapterId(source_id), &chapters, now)
+        .upsert_batch(wf_core::ids::SourceId(source_id), &chapters, now)
         .await
         .expect("upsert chapters")
-}
-
-fn kind_pages(_app: &TestApp) -> bool {
-    false
 }
 
 /// Stores one image blob and returns its key.
@@ -314,13 +357,10 @@ pub fn auth_header(token: &str) -> (&'static str, String) {
 
 /// Attaches session cookie + CSRF token.
 pub fn session_headers(cookie: &str, csrf: &str) -> [(&'static str, String); 2] {
-    [("Cookie", cookie.to_owned()), ("X-CSRF-Token", csrf.to_owned())]
-}
-
-/// Connect info header used when a handler wants a peer address (the
-/// oneshot service has no socket; throttling keys on "local").
-pub fn peer(_addr: SocketAddr) -> &'static str {
-    "x-peer"
+    [
+        ("Cookie", cookie.to_owned()),
+        ("X-CSRF-Token", csrf.to_owned()),
+    ]
 }
 
 // ---------------------------------------------------------------------------
@@ -355,10 +395,11 @@ impl FakeEvents {
     }
 }
 
+#[async_trait::async_trait]
 impl EventStream for FakeEvents {
     fn subscribe(&self, after: i64) -> BoxStream<'static, Event> {
         let store = self.store.clone();
-        let mut rx = self.tx.subscribe();
+        let rx = self.tx.subscribe();
         async_stream_unfold(store, after, rx)
     }
 
@@ -375,8 +416,9 @@ impl EventStream for FakeEvents {
 }
 
 /// Replay-then-live state machine: pages the store until it runs dry, then
-/// follows the broadcast receiver. Live events seen during replay are
-/// buffered so nothing is lost and nothing duplicates.
+/// follows the broadcast receiver. A `seen` set keeps live events that the
+/// replay already covered from being delivered twice; live events at or
+/// below `after` are skipped (the client already has them).
 fn async_stream_unfold(
     store: Store,
     after: i64,
@@ -384,74 +426,68 @@ fn async_stream_unfold(
 ) -> BoxStream<'static, Event> {
     enum Phase {
         Replaying { cursor: i64 },
-        Draining,
         Live,
     }
     let state = (
         Phase::Replaying { cursor: after },
-        Vec::<Event>::new(), // backlog
+        Vec::<Event>::new(),
         rx,
         store,
+        std::collections::HashSet::<i64>::new(),
     );
-    futures::stream::unfold(state, |(phase, mut backlog, mut rx, store)| async move {
-        loop {
-            if let Some(event) = backlog.first().cloned() {
-                backlog.remove(0);
-                return Some((event, (phase, backlog, rx, store)));
-            }
-            match phase {
-                Phase::Replaying { cursor } => {
-                    let rows = store.events().after(cursor, 50).await.ok()?;
-                    match rows.last() {
-                        Some(row) => {
-                            let next_cursor = row.seq;
-                            let events: Vec<Event> = rows
-                                .into_iter()
-                                .map(|row| Event {
-                                    seq: row.seq,
-                                    at: row.at,
-                                    kind: row.kind,
-                                    work_id: row.work_id,
-                                    source_id: row.source_id,
-                                    chapter_id: row.chapter_id,
-                                    data: row.data,
-                                })
-                                .collect();
-                            backlog.extend(events);
-                            return Some((
-                                backlog.remove(0),
-                                (Phase::Replaying { cursor: next_cursor }, backlog, rx, store),
-                            ));
-                        }
-                        None => {
-                            // Replay caught up: drain anything the live bus
-                            // already delivered.
-                            return Some((
-                                Event {
-                                    seq: -1,
-                                    at: Timestamp::now(),
-                                    kind: wf_core::events::EventKind::LibraryChanged,
-                                    work_id: None,
-                                    source_id: None,
-                                    chapter_id: None,
-                                    data: json!({ "phase": "live" }),
-                                },
-                                (Phase::Live, backlog, rx, store),
-                            ));
+    futures::stream::unfold(
+        state,
+        move |(mut phase, mut backlog, mut rx, store, mut seen)| async move {
+            loop {
+                if let Some(event) = backlog.first().cloned() {
+                    backlog.remove(0);
+                    return Some((event, (phase, backlog, rx, store, seen)));
+                }
+                match phase {
+                    Phase::Replaying { .. } => {
+                        let cursor = match phase {
+                            Phase::Replaying { cursor } => cursor,
+                            Phase::Live => unreachable!(),
+                        };
+                        let rows = store.events().after(cursor, 50).await.ok()?;
+                        match rows.last() {
+                            Some(row) => {
+                                let next_cursor = row.seq;
+                                for row in rows {
+                                    if seen.insert(row.seq) {
+                                        backlog.push(Event {
+                                            seq: row.seq,
+                                            at: row.at,
+                                            kind: row.kind,
+                                            work_id: row.work_id,
+                                            source_id: row.source_id,
+                                            chapter_id: row.chapter_id,
+                                            data: row.data,
+                                        });
+                                    }
+                                }
+                                phase = Phase::Replaying {
+                                    cursor: next_cursor,
+                                };
+                            }
+                            None => {
+                                phase = Phase::Live;
+                            }
                         }
                     }
-                }
-                Phase::Live => {
-                    match rx.recv().await {
-                        Ok(event) => return Some((event, (Phase::Live, backlog, rx, store))),
-                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Phase::Live => match rx.recv().await {
+                        Ok(event) => {
+                            if event.seq > after && seen.insert(event.seq) {
+                                return Some((event, (phase, backlog, rx, store, seen)));
+                            }
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
-                    }
+                    },
                 }
-                Phase::Draining => unreachable!(),
             }
-        }
-    })
+        },
+    )
     .boxed()
 }
 
@@ -547,9 +583,7 @@ impl FakeSearch {
                     provider: "royalroad".to_owned(),
                     hits: vec![hit],
                 },
-                SearchUpdate::Cards {
-                    cards: vec![card],
-                },
+                SearchUpdate::Cards { cards: vec![card] },
             ]),
         })
     }
@@ -594,10 +628,7 @@ impl FakeContent {
 #[async_trait::async_trait]
 impl ContentOnDemand for FakeContent {
     async fn fetch_content(&self, chapter_id: ChapterId, _deadline: Duration) -> Result<()> {
-        self.calls
-            .lock()
-            .expect("no poisoning")
-            .push(chapter_id);
+        self.calls.lock().expect("no poisoning").push(chapter_id);
         Ok(())
     }
 }

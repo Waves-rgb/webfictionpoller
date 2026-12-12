@@ -36,14 +36,15 @@ pub async fn export_opml(State(state): State<Arc<WebState>>) -> Result<Response,
 /// one `import_opml` job per new outline (the actual fetching goes through
 /// the `JobControl` port). Answers a summary of imported / duplicates /
 /// skipped counts.
-pub async fn import_opml(State(state): State<Arc<WebState>>, body: Body) -> Result<Response, ApiError> {
+pub async fn import_opml(
+    State(state): State<Arc<WebState>>,
+    body: Body,
+) -> Result<Response, ApiError> {
     let bytes = axum::body::to_bytes(body, state.config.max_body_bytes)
         .await
         .map_err(|_| ApiError::invalid_input("OPML body too large or unreadable"))?;
     let text = String::from_utf8_lossy(&bytes).into_owned();
-    let summary = opml::import(&state, &text)
-        .await
-        .map_err(ApiError::from)?;
+    let summary = opml::import(&state, &text).await.map_err(ApiError::from)?;
     Ok((StatusCode::OK, Json(json!({ "summary": summary }))).into_response())
 }
 
@@ -69,7 +70,10 @@ pub async fn export_backup(State(state): State<Arc<WebState>>) -> Result<Respons
 /// applies it: existing works (by primary source identity) update rating and
 /// status; unknown works are inserted with their chapters and read state.
 /// Answers a per-section summary.
-pub async fn import_backup(State(state): State<Arc<WebState>>, body: Body) -> Result<Response, ApiError> {
+pub async fn import_backup(
+    State(state): State<Arc<WebState>>,
+    body: Body,
+) -> Result<Response, ApiError> {
     let bytes = axum::body::to_bytes(body, state.config.max_body_bytes)
         .await
         .map_err(|_| ApiError::invalid_input("backup body too large or unreadable"))?;

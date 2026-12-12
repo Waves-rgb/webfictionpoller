@@ -8,8 +8,8 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::json;
-use wf_core::ids::{ChapterId, WorkId};
 use wf_core::Error;
+use wf_core::ids::{ChapterId, WorkId};
 
 use crate::api::common;
 use crate::dto;
@@ -54,7 +54,9 @@ pub async fn aggregate(
     let work_id = WorkId(id);
     let work_scope = common::scopes::work(id);
     let scopes = [common::scopes::LIBRARY, work_scope.as_str()];
-    let etag = common::etag_for(&state, &scopes).await.map_err(ApiError::from)?;
+    let etag = common::etag_for(&state, &scopes)
+        .await
+        .map_err(ApiError::from)?;
     if common::etag_matches(&headers, &etag) {
         return Ok(common::not_modified(&etag));
     }
@@ -71,7 +73,10 @@ pub async fn aggregate(
         .list_for_work(work_id)
         .await
         .map_err(ApiError::from)?;
-    let chapters = match primary_source(&state, work_id).await.map_err(ApiError::from)? {
+    let chapters = match primary_source(&state, work_id)
+        .await
+        .map_err(ApiError::from)?
+    {
         Some(source) => state
             .store
             .chapters()
@@ -115,11 +120,16 @@ pub async fn chapters(
     work_or_404(&state, work_id).await.map_err(ApiError::from)?;
     let work_scope = common::scopes::work(id);
     let scopes = [work_scope.as_str()];
-    let etag = common::etag_for(&state, &scopes).await.map_err(ApiError::from)?;
+    let etag = common::etag_for(&state, &scopes)
+        .await
+        .map_err(ApiError::from)?;
     if common::etag_matches(&headers, &etag) {
         return Ok(common::not_modified(&etag));
     }
-    let chapters = match primary_source(&state, work_id).await.map_err(ApiError::from)? {
+    let chapters = match primary_source(&state, work_id)
+        .await
+        .map_err(ApiError::from)?
+    {
         Some(source) => state
             .store
             .chapters()
@@ -129,10 +139,13 @@ pub async fn chapters(
         None => Vec::new(),
     };
     Ok(common::stamp_etag(
-        (StatusCode::OK, Json(json!({
-            "items": chapters.iter().map(dto::ChapterDto::from_row).collect::<Vec<_>>(),
-            "total": chapters.len(),
-        })))
+        (
+            StatusCode::OK,
+            Json(json!({
+                "items": chapters.iter().map(dto::ChapterDto::from_row).collect::<Vec<_>>(),
+                "total": chapters.len(),
+            })),
+        )
             .into_response(),
         &etag,
     ))
@@ -143,7 +156,9 @@ pub async fn list_sources(
     State(state): State<Arc<WebState>>,
     Path(id): Path<i64>,
 ) -> Result<Response, ApiError> {
-    work_or_404(&state, WorkId(id)).await.map_err(ApiError::from)?;
+    work_or_404(&state, WorkId(id))
+        .await
+        .map_err(ApiError::from)?;
     let sources = state
         .store
         .sources()
@@ -225,9 +240,12 @@ pub async fn add_source(
         .insert(&new_source, now)
         .await
         .map_err(ApiError::from)?;
-    common::bump(&state, &[common::scopes::LIBRARY, &common::scopes::work(id)])
-        .await
-        .map_err(ApiError::from)?;
+    common::bump(
+        &state,
+        &[common::scopes::LIBRARY, &common::scopes::work(id)],
+    )
+    .await
+    .map_err(ApiError::from)?;
     Ok((
         StatusCode::CREATED,
         Json(json!({

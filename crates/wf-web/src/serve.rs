@@ -23,7 +23,6 @@ use tokio::net::TcpListener;
 use tokio_util::task::TaskTracker;
 use wf_core::{Error, Result};
 
-
 /// Serves `router` on `listener` until `shutdown` resolves, then drains
 /// connections (up to a 30 s grace period) and returns.
 ///
