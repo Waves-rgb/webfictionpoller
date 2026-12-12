@@ -313,6 +313,72 @@ async fn apply_remote_records_reads_without_moving_the_pointer() {
 }
 
 #[tokio::test]
+async fn first_seen_after_and_lacking_content_select_what_they_name() {
+    let t = test_store().await;
+    let (work_id, source_id) = tracked(&t.store, "lacking", Kind::Text).await;
+    seed_chapters(&t.store, source_id, 4, ts(0), false).await;
+    let rows = t.store.chapters().list_for_source(source_id).await.unwrap();
+
+    // Two chapters carry content, one of them failed before it succeeded.
+    t.store
+        .chapters()
+        .set_content(rows[0].id, "blob/a", "hash-a", None, ts(10))
+        .await
+        .unwrap();
+    t.store
+        .chapters()
+        .set_content_error(rows[1].id, "blocked", ts(11))
+        .await
+        .unwrap();
+
+    // Without failed chapters: only the two that were never tried.
+    let pending: Vec<_> = t
+        .store
+        .chapters()
+        .lacking_content(work_id, false)
+        .await
+        .unwrap();
+    assert_eq!(pending, vec![(rows[2].id, false), (rows[3].id, false)]);
+    // With them: the failed one is offered for a retry too, in reading order.
+    let all: Vec<_> = t
+        .store
+        .chapters()
+        .lacking_content(work_id, true)
+        .await
+        .unwrap();
+    assert_eq!(all.len(), 3);
+    assert_eq!(all[0].0, rows[1].id);
+
+    // Discovery-time selection: chapters first seen after an instant.
+    let seen = t
+        .store
+        .chapters()
+        .first_seen_after(source_id, ts(0))
+        .await
+        .unwrap();
+    assert!(seen.is_empty(), "nothing was discovered after tracking");
+    t.store
+        .chapters()
+        .upsert_batch(
+            source_id,
+            &[chapter(source_id, 9, "late".to_owned(), ts(30), false)],
+            ts(30),
+        )
+        .await
+        .unwrap();
+    let seen = t
+        .store
+        .chapters()
+        .first_seen_after(source_id, ts(0))
+        .await
+        .unwrap();
+    assert_eq!(
+        seen.iter().map(|c| c.ch_key.as_str()).collect::<Vec<_>>(),
+        vec!["late"]
+    );
+}
+
+#[tokio::test]
 async fn inbox_excludes_backlog_and_orders_newest_first() {
     let t = test_store().await;
     let (work_id, source_id) = tracked(&t.store, "inbox", Kind::Text).await;

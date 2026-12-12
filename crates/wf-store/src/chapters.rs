@@ -32,6 +32,23 @@ const CHAPTER_LIST_FOR_SOURCE: &str = "SELECT id, source_id, ch_key, url, title,
     progress_origin, content_key, content_hash, content_at, content_error, extras, \
     first_seen_at, is_backlog FROM chapters WHERE source_id = ? ORDER BY ord ASC, id ASC";
 
+/// Chapters of a source discovered after an instant (the poll that runs
+/// after an interrupted one finds what it left behind).
+const CHAPTER_FIRST_SEEN_AFTER: &str = "SELECT id, source_id, ch_key, url, title, ch_number, \
+    volume, published_at, word_count, page_count, ord, progress, progress_at, read_at, \
+    progress_origin, content_key, content_hash, content_at, content_error, extras, \
+    first_seen_at, is_backlog FROM chapters WHERE source_id = ? AND first_seen_at > ? \
+    ORDER BY first_seen_at ASC, id ASC";
+
+/// Chapters of a work's sources that hold no stored content: a text chapter
+/// without a content key, a comic chapter without a single page row. The
+/// first parameter says whether chapters that already failed are included.
+const CHAPTERS_LACKING_CONTENT: &str = "SELECT c.id, c.is_backlog FROM chapters c \
+    JOIN sources s ON s.id = c.source_id WHERE s.work_id = ? AND c.content_key IS NULL \
+    AND (? OR c.content_error IS NULL) \
+    AND NOT (s.kind = 'comic' AND EXISTS (SELECT 1 FROM pages p WHERE p.chapter_id = c.id)) \
+    ORDER BY c.ord ASC, c.id ASC";
+
 const CHAPTER_PREV: &str = "SELECT c2.id, c2.source_id, c2.ch_key, c2.url, c2.title, \
     c2.ch_number, c2.volume, c2.published_at, c2.word_count, c2.page_count, c2.ord, \
     c2.progress, c2.progress_at, c2.read_at, c2.progress_origin, c2.content_key, \
@@ -222,6 +239,39 @@ crate::repo! {
             .fetch_all(pool)
             .await
             .map_err(sql_err)
+    }
+
+    /// Chapters of a source first seen after `since`, earliest discovery
+    /// first. A poll uses this to find chapters an interrupted earlier poll
+    /// inserted but never announced.
+    async fn first_seen_after(
+        pool: &Pool,
+        source_id: SourceId,
+        since: Timestamp,
+    ) -> Result<Vec<Chapter>> {
+        qa::<Chapter>(CHAPTER_FIRST_SEEN_AFTER)
+            .bind(source_id.0)
+            .bind(since.as_micros())
+            .fetch_all(pool)
+            .await
+            .map_err(sql_err)
+    }
+
+    /// The chapters of a work that hold no stored content, in reading order,
+    /// each with whether it already existed when the work was tracked.
+    /// Chapters that failed before are included only with `include_failed`.
+    async fn lacking_content(
+        pool: &Pool,
+        work_id: WorkId,
+        include_failed: bool,
+    ) -> Result<Vec<(ChapterId, bool)>> {
+        let rows: Vec<(i64, bool)> = qa(CHAPTERS_LACKING_CONTENT)
+            .bind(work_id.0)
+            .bind(include_failed)
+            .fetch_all(pool)
+            .await
+            .map_err(sql_err)?;
+        Ok(rows.into_iter().map(|(id, backlog)| (ChapterId(id), backlog)).collect())
     }
 
     /// The chapter before this one within its source.
