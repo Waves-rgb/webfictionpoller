@@ -20,13 +20,19 @@ use wf_ui::theme::ThemePref;
 
 const BIND_ADDR: &str = "127.0.0.1:4300";
 
-/// The most recent demo arrival, delivered to the next (re)connection of
-/// the event stream. The `EventSource` reconnects after the replayed body
-/// completes, so this reaches the page within about a second of a check.
-/// The arrival the last check queued, with the number in its id. It stays
-/// until the next check: every client that has not seen that id receives
-/// it, as several tabs may hold the stream open.
-static LAST_ARRIVAL: Mutex<Option<(u64, String)>> = Mutex::new(None);
+/// Each exchange of the event stream gets a number, and the ticks carry it
+/// as their id. A client's `Last-Event-ID` therefore names the last
+/// exchange it completed, which tells the server whether it was connected
+/// when an arrival was queued.
+static STREAM_CYCLE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The arrival the last check queued: its id, its body, and the stream
+/// cycle it was queued in. It reaches every client that was connected by
+/// then (several tabs may hold the stream open); a page loaded afterwards
+/// renders the authored issue, as it would from the database. The
+/// `EventSource` reconnects after the replayed body completes, so this
+/// reaches an open page within about a second of a check.
+static LAST_ARRIVAL: Mutex<Option<(u64, String, u64)>> = Mutex::new(None);
 
 #[tokio::main]
 async fn main() {
@@ -269,7 +275,8 @@ async fn demo_check() -> Response {
             "publishedAt": now
         });
         if let Ok(mut slot) = LAST_ARRIVAL.lock() {
-            *slot = Some((now, arrival.to_string()));
+            let cycle = STREAM_CYCLE.load(std::sync::atomic::Ordering::Relaxed);
+            *slot = Some((now, arrival.to_string(), cycle));
         }
     });
     (
@@ -285,6 +292,7 @@ async fn demo_check() -> Response {
 /// automatically, resending `Last-Event-ID`.
 async fn demo_events(Query(query): Query<std::collections::HashMap<String, String>>) -> Response {
     let replayed = query.get("last_event_id").cloned().unwrap_or_default();
+    let cycle = STREAM_CYCLE.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
     let mut body = String::from("retry: 1200\n\n");
     if !replayed.is_empty() {
         body.push_str(": replaying after last-event-id ");
@@ -292,15 +300,21 @@ async fn demo_events(Query(query): Query<std::collections::HashMap<String, Strin
         body.push_str("\n\n");
     }
     for id in 1..=3u64 {
-        body.push_str("id: ");
-        body.push_str(&id.to_string());
+        body.push_str("id: tick-");
+        body.push_str(&cycle.to_string());
         body.push_str("\nevent: tick\ndata: tick ");
         body.push_str(&id.to_string());
         body.push_str("\n\n");
     }
+    // The last exchange this client completed; none on a first connection,
+    // which is what a page loaded after the arrival looks like.
+    let seen_cycle = replayed
+        .strip_prefix("tick-")
+        .and_then(|seen| seen.parse::<u64>().ok());
     if let Ok(slot) = LAST_ARRIVAL.lock()
-        && let Some((id, arrival)) = slot.as_ref()
-        && replayed != format!("arrival-{id}")
+        && let Some((id, arrival, queued_in)) = slot.as_ref()
+        && let Some(seen) = seen_cycle
+        && seen <= *queued_in
     {
         body.push_str("id: arrival-");
         body.push_str(&id.to_string());

@@ -1490,6 +1490,42 @@
     }
   }
 
+  /* A narrow phone (under 24rem, so 360 and 375 with it) cannot give the
+   * source filter room beside the unread switch and the rendition: the
+   * controls pair up on four rows instead, the primary action still last. */
+  @media (width < 24rem) {
+    .toolbar {
+      grid-template-columns: minmax(0, 1fr) auto;
+    }
+
+    .toolbar__sort {
+      grid-column: 2;
+      grid-row: 2;
+    }
+
+    .toolbar__unread {
+      grid-column: 1;
+      grid-row: 3;
+      justify-self: start;
+    }
+
+    .toolbar__theme {
+      grid-column: 2;
+      grid-row: 3;
+    }
+
+    .toolbar__mark {
+      grid-column: 1;
+      grid-row: 4;
+      justify-self: start;
+    }
+
+    .toolbar__check {
+      grid-column: 2;
+      grid-row: 4;
+    }
+  }
+
   .toolbar__search {
     width: 280px;
   }
