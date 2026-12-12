@@ -306,6 +306,18 @@ async fn source_enable_disable_and_due_order() {
         "most overdue first, disabled and future excluded"
     );
     assert!(!due_ids.contains(&s3));
+
+    // A sweep asks for every enabled source, due or not.
+    let enabled: Vec<_> = t
+        .store
+        .sources()
+        .list_enabled(10)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|s| s.id)
+        .collect();
+    assert_eq!(enabled, vec![s1, s2, s3], "disabled sources stay out");
 }
 
 #[tokio::test]
