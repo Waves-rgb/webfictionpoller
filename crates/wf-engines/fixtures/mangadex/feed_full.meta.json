@@ -1,0 +1,29 @@
+{
+  "headers": {
+    "accept-ranges": "bytes",
+    "access-control-allow-credentials": "true",
+    "access-control-expose-headers": "*",
+    "alt-svc": "h3=\":443\"; ma=86400",
+    "cache-control": "max-age=15, public, s-maxage=60, stale-while-revalidate=15",
+    "content-type": "application/json",
+    "cross-origin-embedder-policy": "unsafe-none",
+    "cross-origin-opener-policy": "same-origin-allow-popups",
+    "cross-origin-resource-policy": "cross-origin",
+    "date": "Sat, 12 Dec 2026 01:59:01 GMT",
+    "md-edge-crs": "Tk9ORQ",
+    "md-progressive-rollout-bucket": "2210663968",
+    "permissions-policy": "fullscreen=(self)",
+    "referrer-policy": "strict-origin",
+    "server": "MangaDex",
+    "strict-transport-security": "max-age=63072000; includeSubDomains; preload",
+    "vary": "Origin",
+    "via": "HTTP/2.0 NA-EAST-N1x2",
+    "x-cache": "MISS",
+    "x-content-type-options": "nosniff",
+    "x-frame-options": "DENY",
+    "x-request-id": "01a267f9-9c89-76f1-83f8-7a6f6a4d5759",
+    "x-xss-protection": "1; mode=block"
+  },
+  "status": 200,
+  "url": "https://api.mangadex.org/manga/67e7453b-9ee5-4ae5-9316-215b03e4a71d/feed?limit=500&offset=0&order%5BreadableAt%5D=asc&translatedLanguage%5B%5D=en&includeExternalUrl=1&includeFutureUpdates=0&contentRating%5B%5D=safe&contentRating%5B%5D=suggestive&contentRating%5B%5D=erotica&includes%5B%5D=scanlation_group"
+}

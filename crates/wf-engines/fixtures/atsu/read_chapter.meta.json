@@ -1,0 +1,16 @@
+{
+  "headers": {
+    "alt-svc": "h3=\":443\"; ma=86400",
+    "cf-cache-status": "DYNAMIC",
+    "cf-ray": "a68922758c827da3-ATL",
+    "content-type": "application/json",
+    "date": "Sat, 12 Dec 2026 02:00:17 GMT",
+    "nel": "{\"report_to\":\"cf-nel\",\"success_fraction\":0.0,\"max_age\":604800}",
+    "report-to": "{\"group\":\"cf-nel\",\"max_age\":604800,\"endpoints\":[{\"url\":\"https://a.nel.cloudflare.com/report/v4?s=mbKS6WyZTAkYMYfLnzL1tJJnOZdRBLgnp5isxEaQsUrDdV%2F%2F2BToV4OvVMT6TxYEl8yMnin6WeE0rWuIRMcXwQJKDTRMyyND1I0vH5ow8C9A8R8m90Ijymd8y9aAn%2FCH%2BUFPLO5gig%3D%3D\"}]}",
+    "server": "cloudflare",
+    "server-timing": "cfOrigin;dur=114, cfEdge;dur=5, cfTcpRtt;dur=17, cfQuicRtt;dur=0",
+    "strict-transport-security": "max-age=15552000"
+  },
+  "status": 200,
+  "url": "https://atsu.moe/api/read/chapter?mangaId=2VgNt&chapterId=Vvfgs"
+}

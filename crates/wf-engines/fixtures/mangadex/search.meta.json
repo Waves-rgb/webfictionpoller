@@ -1,0 +1,32 @@
+{
+  "headers": {
+    "accept-ranges": "bytes",
+    "access-control-allow-credentials": "true",
+    "access-control-expose-headers": "*",
+    "alt-svc": "h3=\":443\"; ma=86400",
+    "cache-control": "max-age=15, public, s-maxage=2592000, stale-while-revalidate=15",
+    "content-type": "application/json",
+    "cross-origin-embedder-policy": "unsafe-none",
+    "cross-origin-opener-policy": "same-origin-allow-popups",
+    "cross-origin-resource-policy": "cross-origin",
+    "date": "Sat, 12 Dec 2026 01:54:08 GMT",
+    "md-edge-crs": "Tk9ORQ",
+    "md-progressive-rollout-bucket": "2210663968",
+    "permissions-policy": "fullscreen=(self)",
+    "referrer-policy": "strict-origin",
+    "server": "MangaDex",
+    "strict-transport-security": "max-age=63072000; includeSubDomains; preload",
+    "vary": "Origin",
+    "via": "HTTP/2.0 NA-EAST-N1x1",
+    "x-cache": "HIT (fresh)",
+    "x-cache-age": "285.318",
+    "x-cache-hits": "3",
+    "x-cache-rid": "01a267f5-218a-7c1c-ac01-41479c6f9a7b",
+    "x-content-type-options": "nosniff",
+    "x-frame-options": "DENY",
+    "x-request-id": "01a267f9-7d65-735f-b676-79d81a715607",
+    "x-xss-protection": "1; mode=block"
+  },
+  "status": 200,
+  "url": "https://api.mangadex.org/manga?title=witch+hat+atelier&limit=25&hasAvailableChapters=true&contentRating%5B%5D=safe&contentRating%5B%5D=suggestive&contentRating%5B%5D=erotica&includes%5B%5D=cover_art"
+}
