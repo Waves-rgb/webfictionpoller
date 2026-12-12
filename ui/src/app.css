@@ -1409,6 +1409,12 @@
     text-wrap: balance;
   }
 
+  /* A figure the issue has not counted yet: a dash in its place, breathing
+   * like the loading rows under it. Never a zero. */
+  .masthead__pending {
+    animation: breathe 1.4s ease-in-out infinite alternate;
+  }
+
   .masthead__rule {
     height: 7px;
     border-top: 3px solid var(--ink);
@@ -2170,6 +2176,7 @@
   .irow-wrap,
   .toggle__knob,
   .srow,
+  .masthead__pending,
   .toast,
   .dialog[open],
   .irow-wrap--in .irow {

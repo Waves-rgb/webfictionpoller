@@ -9,7 +9,7 @@ import { render } from 'preact';
 import { signal } from '@preact/signals';
 import { run } from '../runtime/action';
 import { post } from '../runtime/api';
-import { toast, toastError } from '../runtime/toast';
+import { dismissToast, toast, toastError } from '../runtime/toast';
 import { subscribe } from '../runtime/sse';
 import { prefersReducedMotion } from '../runtime/media';
 import type { IslandFactory } from '../runtime/mount';
@@ -92,9 +92,45 @@ const arrived = signal<string>('');
 let removed: ReadonlyArray<{ group: string; index: number; row: RowData }> = [];
 /** The demo check loop owns its busy state. */
 let checking = false;
+/** The roll's mount point, for finding the masthead its page was rendered under. */
+let rollRoot: Element | null = null;
+/** The refusal slip of each row whose change failed, so that the row's
+ * later success withdraws it: an error stays until it is answered. */
+const failureToasts = new Map<string, number>();
+
+/** The masthead of the page this roll belongs to: the last one before it in
+ * document order (the styleguide shows several). */
+function pageMasthead(root: Element): HTMLElement | null {
+  let found: HTMLElement | null = null;
+  for (const meta of document.querySelectorAll<HTMLElement>('.masthead__meta')) {
+    if ((root.compareDocumentPosition(meta) & Node.DOCUMENT_POSITION_PRECEDING) !== 0) found = meta;
+  }
+  return found;
+}
+
+/** The masthead of a page rendered before the issue was counted holds a
+ * dash in every figure and says it is still counting. The first view-model
+ * settles it: the island has just written the figures into its hooks. */
+function settleMasthead(meta: HTMLElement): void {
+  meta.removeAttribute('data-mast-pending');
+  meta.removeAttribute('aria-busy');
+  meta.querySelector('.sr-only')?.remove();
+  for (const figure of meta.querySelectorAll<HTMLElement>('.masthead__pending')) {
+    figure.classList.remove('masthead__pending');
+  }
+}
 
 export const inboxIsland: IslandFactory = (root, data) => {
-  model.value = data as InboxData;
+  // A page rendered before the issue was counted has no view-model yet: the
+  // server sent none, so the roll is a skeleton and the masthead holds
+  // dashes. This preview embeds the demonstration view-model anyway, and
+  // `resolve` says how many milliseconds pass before it "arrives"; without
+  // it the page stays uncounted, as a still-loading one would.
+  rollRoot = root;
+  const masthead = pageMasthead(root);
+  const held = masthead !== null && masthead.hasAttribute('data-mast-pending');
+  const resolveMs = Number(new URLSearchParams(window.location.search).get('resolve'));
+  model.value = held ? null : (data as InboxData);
   filters.value = filtersFromUrl();
   syncControls(filters.value);
   // Take over the server-rendered roll: start from a clean preact tree so
@@ -145,28 +181,45 @@ export const inboxIsland: IslandFactory = (root, data) => {
   form?.addEventListener('change', onChange);
   form?.addEventListener('input', onInput);
 
-  const closeEvents = subscribe(
-    model.value.endpoints.events,
-    {
-      onMessage: (message) => {
-        if (message.event !== 'arrival') return;
-        try {
-          const row = JSON.parse(message.data) as RowData;
-          fileInArrival(row);
-        } catch {
-          // A malformed arrival is ignored; the next check will catch up.
-        }
+  const openEvents = (): (() => void) | null => {
+    const current = model.value;
+    if (current === null) return null;
+    return subscribe(
+      current.endpoints.events,
+      {
+        onMessage: (message) => {
+          if (message.event !== 'arrival') return;
+          try {
+            const row = JSON.parse(message.data) as RowData;
+            fileInArrival(row);
+          } catch {
+            // A malformed arrival is ignored; the next check will catch up.
+          }
+        },
       },
-    },
-    { events: ['arrival', 'tick'] },
-  );
+      { events: ['arrival', 'tick'] },
+    );
+  };
+  let closeEvents = openEvents();
+
+  const release =
+    held && Number.isFinite(resolveMs) && resolveMs > 0
+      ? window.setTimeout(() => {
+          // The first view-model arrives: the roll fills in and the masthead counts.
+          model.value = data as InboxData;
+          closeEvents = openEvents();
+          refreshCounts();
+        }, resolveMs)
+      : 0;
 
   return () => {
     document.removeEventListener('click', onClick);
     form?.removeEventListener('submit', onSubmit);
     form?.removeEventListener('change', onChange);
     form?.removeEventListener('input', onInput);
-    closeEvents();
+    window.clearTimeout(release);
+    closeEvents?.();
+    rollRoot = null;
     render(null, root);
   };
 };
@@ -246,17 +299,30 @@ async function markRead(id: string, read: boolean): Promise<void> {
     errToast: false,
     confirmed: () => {
       setPending(id, false);
+      // The change went through this time: the row's earlier refusal, if
+      // any, has been answered and leaves the screen.
+      const refusal = failureToasts.get(id);
+      if (refusal !== undefined) {
+        failureToasts.delete(id);
+        dismissToast(refusal);
+      }
       if (read) {
         fileOut(id, () => {
+          // Marks read fold into one tally, so a run of them never stacks
+          // slips over the rows; the one Undo undoes them all.
           toast('ok', `Marked read — ${row.title}`, {
             timeoutMs: 8000,
             actions: [{ label: 'Undo', run: () => undoRead(id) }],
+            coalesce: { key: 'marked-read', tally: (n) => `Marked ${n} chapters read` },
           });
         });
       } else {
         const next = withRowState(id, true);
         if (next !== null) model.value = next;
-        toast('ok', `Marked unread — ${row.title}`, { timeoutMs: 3000 });
+        toast('ok', `Marked unread — ${row.title}`, {
+          timeoutMs: 3000,
+          coalesce: { key: 'marked-unread', tally: (n) => `Marked ${n} chapters unread` },
+        });
       }
       refreshCounts();
     },
@@ -264,18 +330,33 @@ async function markRead(id: string, read: boolean): Promise<void> {
       setPending(id, false);
       const message = 'The server refused the change — the chapter was not marked.';
       setFailed(id, message);
-      toastError('webfictionpoller could not reach the server', { detail: message });
+      failureToasts.set(
+        id,
+        toastError('webfictionpoller could not reach the server', {
+          detail: message,
+          coalesce: { key: 'unreachable' },
+        }),
+      );
     },
   });
   void result;
 }
 
-/** Restores a filed-out row at its old position and unread state. */
+/** Restores a filed-out row at its old position and unread state. The
+ * resume row returns to the top, where the owner stopped. */
 function undoRead(id: string): void {
   const entry = removed.find((r) => r.row.id === id);
   const current = model.value;
   if (entry === undefined || current === null) return;
   removed = removed.filter((r) => r.row.id !== id);
+  if (entry.group === 'Continue') {
+    if (current.resume === null) {
+      model.value = { ...current, resume: entry.row };
+      flashArrived(id);
+      refreshCounts();
+    }
+    return;
+  }
   const groups = current.groups.map((g) => ({ label: g.label, rows: [...g.rows] }));
   const group = groups.find((g) => g.label === entry.group);
   if (group === undefined) {
@@ -303,6 +384,15 @@ function fileOut(id: string, after: () => void): void {
   const remove = (): void => {
     const current = model.value;
     if (current !== null) {
+      if (current.resume !== null && current.resume.id === id) {
+        // The resume row is where the owner stopped. Marked read, it files
+        // out like any other row and comes back on Undo.
+        removed = [...removed, { group: 'Continue', index: 0, row: current.resume }];
+        model.value = { ...current, resume: null };
+        refreshCounts();
+        after();
+        return;
+      }
       const groups = current.groups.map((g) => ({ label: g.label, rows: [...g.rows] }));
       for (const group of groups) {
         const index = group.rows.findIndex((r) => r.id === id);
@@ -377,6 +467,11 @@ async function markAllRead(): Promise<void> {
         refreshCounts();
         toast('ok', `Marked ${targets.length} chapters read`, {
           timeoutMs: 8000,
+          coalesce: {
+            key: 'marked-read',
+            count: targets.length,
+            tally: (n) => `Marked ${n} chapters read`,
+          },
           actions: [
             {
               label: 'Undo',
@@ -422,7 +517,10 @@ async function retrySource(): Promise<void> {
     errToast: false,
     confirmed: () => {
       document.querySelector('.srcline')?.remove();
-      toast('ok', `${name} is answering again`, { timeoutMs: 4000 });
+      toast('ok', `${name} is answering again`, {
+        timeoutMs: 4000,
+        coalesce: { key: `source-back:${name}` },
+      });
     },
     rollback: () => {
       toastError(`${name} is still slow`, {
@@ -524,16 +622,32 @@ function refreshCounts(): void {
   set('today-stories', String(current.issue.todayStories));
   set('week-chapters', String(current.issue.weekChapters));
   set('week-stories', String(current.issue.weekStories));
-  const unread = String(unreadTotal());
+  const unread = unreadTotal();
   for (const node of document.querySelectorAll<HTMLElement>('.rail__unread[data-rail-unread]')) {
     node.textContent = `${unread} unread`;
+    node.removeAttribute('aria-busy');
+    node.removeAttribute('data-rail-pending');
   }
-  for (const node of document.querySelectorAll<HTMLElement>('.bottombar__count[data-rail-unread]')) {
-    node.textContent = unread;
+  let badge: HTMLElement | null = document.querySelector<HTMLElement>(
+    '.bottombar__count[data-rail-unread]',
+  );
+  if (badge === null && unread > 0) {
+    // The bottom bar of a page rendered before the count came in carries no
+    // badge yet; the server draws one whenever the count is above zero.
+    const item = document.querySelector<HTMLElement>('.bottombar__item[href="/inbox"]');
+    if (item !== null) {
+      badge = document.createElement('span');
+      badge.className = 'bottombar__count';
+      badge.setAttribute('data-rail-unread', '');
+      item.appendChild(badge);
+    }
   }
+  if (badge !== null) badge.textContent = String(unread);
   for (const node of document.querySelectorAll<HTMLElement>('[data-dialog-count]')) {
-    node.textContent = unread;
+    node.textContent = String(unread);
   }
+  const masthead = rollRoot === null ? null : pageMasthead(rollRoot);
+  if (masthead !== null && masthead.hasAttribute('data-mast-pending')) settleMasthead(masthead);
 }
 
 // ---------------------------------------------------------------- filters
@@ -845,13 +959,10 @@ function Roll() {
   const f = filters.value;
   const failedMap = failed.value;
   const pendingSet = pending.value;
-  if (current === null) return null;
+  if (current === null) return <SkeletonRows count={9} />;
 
   // The URL's forced state (preview harness) survives the island takeover.
   const forced = new URLSearchParams(window.location.search).get('state');
-  if (forced === 'loading') {
-    return <SkeletonRows count={9} />;
-  }
   if (forced === 'empty' || forced === 'all-read') {
     return (
       <div class="empty" role="status">

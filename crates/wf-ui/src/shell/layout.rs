@@ -131,7 +131,7 @@ fn asset_scripts(extra: &[&str]) -> Markup {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::components::{FactSeg, Masthead, RowView, SourceLead};
+    use crate::components::{FactSeg, Masthead, MastheadTotals, RowView, SourceLead};
 
     #[test]
     fn layout_has_shell_landmarks_and_no_inline_styles() {
@@ -139,17 +139,16 @@ mod tests {
             (Masthead {
                 issue_no: 1,
                 date_label: "Friday 11 December",
-                today_chapters: 0,
-                today_stories: 0,
-                week_chapters: 0,
-                week_stories: 0,
+                totals: Some(MastheadTotals::default()),
             })
         };
         let html = layout(Shell {
             title: "Inbox",
             active: Some(NavItem::Inbox),
             theme: ThemePref::Fixed(crate::theme::Theme::Night),
-            counts: NavCounts { inbox_unread: 3 },
+            counts: NavCounts {
+                inbox_unread: Some(3),
+            },
             csrf: "tok",
             content,
             extra_scripts: &["demo.js"],

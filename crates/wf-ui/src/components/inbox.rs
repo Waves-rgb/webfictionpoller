@@ -227,39 +227,79 @@ impl Render for FactLine {
     }
 }
 
-/// The masthead band: issue number in Archivo Black, date and totals beside
-/// it, then the 3px + 1px double rule. The numeric spans carry `data-mast`
-/// hooks so the island can update totals in place.
-#[derive(Debug, Clone)]
-pub struct Masthead<'a> {
-    pub issue_no: u32,
-    pub date_label: &'a str,
+/// The masthead's figures: what landed today, and this week.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MastheadTotals {
     pub today_chapters: u32,
     pub today_stories: u32,
     pub week_chapters: u32,
     pub week_stories: u32,
 }
 
+impl MastheadTotals {
+    /// The figure behind a `data-mast` hook (the names the island writes to).
+    fn figure(self, hook: &'static str) -> Option<u32> {
+        match hook {
+            "today-chapters" => Some(self.today_chapters),
+            "today-stories" => Some(self.today_stories),
+            "week-chapters" => Some(self.week_chapters),
+            "week-stories" => Some(self.week_stories),
+            _ => None,
+        }
+    }
+}
+
+/// The masthead band: issue number in Archivo Black, date and totals beside
+/// it, then the 3px + 1px double rule. The numeric spans carry `data-mast`
+/// hooks so the island can update totals in place.
+///
+/// `totals` is `None` on a page rendered before the issue was counted. The
+/// line then holds a dash in place of every figure — the typographic mark
+/// for a figure not available — and says it is still counting. It never
+/// claims zeros it does not know.
+#[derive(Debug, Clone)]
+pub struct Masthead<'a> {
+    pub issue_no: u32,
+    pub date_label: &'a str,
+    pub totals: Option<MastheadTotals>,
+}
+
+impl Masthead<'_> {
+    /// One figure: its count, or the dash that stands in until counted.
+    fn figure(&self, hook: &'static str) -> Markup {
+        html! {
+            @match self.totals.and_then(|totals| totals.figure(hook)) {
+                Some(count) => { span data-mast=(hook) { (count) } }
+                None => { span.masthead__pending data-mast=(hook) { "—" } }
+            }
+        }
+    }
+}
+
 impl Render for Masthead<'_> {
     fn render(&self) -> Markup {
+        let pending = self.totals.is_none();
         html! {
             header.masthead {
                 div.masthead__no { (format!("No. {}", self.issue_no)) }
-                p.masthead__meta {
+                p.masthead__meta data-mast-pending[pending] aria-busy=[pending.then_some("true")] {
                     span { (self.date_label) }
                     span.fact__sep aria-hidden="true" { "·" }
                     span {
-                        span data-mast="today-chapters" { (self.today_chapters) }
+                        (self.figure("today-chapters"))
                         " new chapters in "
-                        span data-mast="today-stories" { (self.today_stories) }
+                        (self.figure("today-stories"))
                         " stories"
                     }
                     span.fact__sep aria-hidden="true" { "·" }
                     span {
-                        span data-mast="week-chapters" { (self.week_chapters) }
+                        (self.figure("week-chapters"))
                         " new in "
-                        span data-mast="week-stories" { (self.week_stories) }
+                        (self.figure("week-stories"))
                         " this week"
+                    }
+                    @if pending {
+                        span.sr-only { "The totals are still being counted." }
                     }
                 }
             }
@@ -663,10 +703,12 @@ mod tests {
         let html = Masthead {
             issue_no: 204,
             date_label: "Friday 11 December",
-            today_chapters: 14,
-            today_stories: 6,
-            week_chapters: 20,
-            week_stories: 9,
+            totals: Some(MastheadTotals {
+                today_chapters: 14,
+                today_stories: 6,
+                week_chapters: 20,
+                week_stories: 9,
+            }),
         }
         .render()
         .into_string();
@@ -676,6 +718,41 @@ mod tests {
         assert!(html.contains("data-mast=\"today-chapters\""));
         assert!(html.contains(">14<"));
         assert!(html.contains(">6<"));
+        assert!(!html.contains("data-mast-pending"), "counted: {html}");
+        assert!(!html.contains("aria-busy"), "counted: {html}");
+        assert!(!html.contains("masthead__pending"), "counted: {html}");
+    }
+
+    /// A masthead rendered before the issue was counted holds a dash in
+    /// every figure and says so. It must not read as an issue where nothing
+    /// landed: no zero anywhere in the line.
+    #[test]
+    fn an_uncounted_masthead_holds_dashes_and_never_zeros() {
+        let html = Masthead {
+            issue_no: 204,
+            date_label: "Friday 11 December",
+            totals: None,
+        }
+        .render()
+        .into_string();
+        assert!(html.contains("data-mast-pending"), "{html}");
+        assert!(html.contains("aria-busy=\"true\""), "{html}");
+        assert!(
+            html.contains("The totals are still being counted."),
+            "{html}"
+        );
+        for hook in [
+            "today-chapters",
+            "today-stories",
+            "week-chapters",
+            "week-stories",
+        ] {
+            let needle = format!("data-mast=\"{hook}\">");
+            let after = html.split(&needle).nth(1).unwrap_or_default();
+            let figure = after.split('<').next().unwrap_or_default();
+            assert_eq!(figure, "—", "{hook} shows {figure:?}: {html}");
+        }
+        assert_eq!(html.matches("masthead__pending").count(), 4, "{html}");
     }
 
     #[test]

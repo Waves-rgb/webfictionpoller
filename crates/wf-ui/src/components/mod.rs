@@ -17,8 +17,8 @@ pub mod tabs;
 pub use button::{Button, ButtonSize, ButtonVariant, IconButton};
 pub use field::{Checkbox, Select, SelectOption, TextInput, Toggle};
 pub use inbox::{
-    DegradedLine, EmptyState, FactLine, FactSeg, Masthead, Plate, RowView, SourceLead,
-    SourceSquare, group_heading, skeleton_rows,
+    DegradedLine, EmptyState, FactLine, FactSeg, Masthead, MastheadTotals, Plate, RowView,
+    SourceLead, SourceSquare, group_heading, skeleton_rows,
 };
 pub use island::{island_data, island_mount};
 pub use link::{link, link_ink, link_quiet, link_quiet_external};

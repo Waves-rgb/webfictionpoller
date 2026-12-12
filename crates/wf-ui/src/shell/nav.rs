@@ -53,10 +53,14 @@ const NAV_ORDER: [NavItem; 5] = [
 ];
 
 /// Counts the rail and bottom bar render.
+///
+/// `None` on a page rendered before the count was taken: the rail then
+/// holds a dash in place of the figure and the bottom bar carries no
+/// badge. Neither claims an empty inbox it does not know about.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NavCounts {
     /// Unread chapters in the inbox.
-    pub inbox_unread: u32,
+    pub inbox_unread: Option<u32>,
 }
 
 /// The wordmark, set in Archivo Black.
@@ -94,6 +98,7 @@ pub fn theme_control(pref: ThemePref) -> Markup {
 /// rendition control at the foot.
 #[must_use]
 pub fn rail(active: Option<NavItem>, counts: NavCounts, theme: ThemePref) -> Markup {
+    let pending = counts.inbox_unread.is_none();
     html! {
         aside.rail aria-label="Primary" {
             (wordmark())
@@ -107,8 +112,13 @@ pub fn rail(active: Option<NavItem>, counts: NavCounts, theme: ThemePref) -> Mar
                 }
             }
             div.rail__foot {
-                span.rail__unread data-rail-unread {
-                    (format!("{} unread", counts.inbox_unread))
+                span.rail__unread data-rail-unread data-rail-pending[pending]
+                    aria-busy=[pending.then_some("true")]
+                {
+                    @match counts.inbox_unread {
+                        Some(unread) => { (format!("{unread} unread")) }
+                        None => { "— unread" }
+                    }
                 }
                 (theme_control(theme))
             }
@@ -126,8 +136,11 @@ pub fn bottombar(active: Option<NavItem>, counts: NavCounts) -> Markup {
                     aria-current=[(Some(item) == active).then_some("page")]
                 {
                     (item.label())
-                    @if item == NavItem::Inbox && counts.inbox_unread > 0 {
-                        span.bottombar__count data-rail-unread { (counts.inbox_unread) }
+                    @if item == NavItem::Inbox
+                        && let Some(unread) = counts.inbox_unread
+                        && unread > 0
+                    {
+                        span.bottombar__count data-rail-unread { (unread) }
                     }
                 }
             }
@@ -143,7 +156,9 @@ mod tests {
     fn rail_marks_current_and_counts() {
         let html = rail(
             Some(NavItem::Inbox),
-            NavCounts { inbox_unread: 20 },
+            NavCounts {
+                inbox_unread: Some(20),
+            },
             ThemePref::Auto,
         )
         .into_string();
@@ -154,15 +169,38 @@ mod tests {
         assert!(html.contains("data-theme-choice=\"day\""));
         assert!(html.contains("data-theme-choice=\"auto\""));
         assert!(!html.contains("<svg"), "navigation is text-only: {html}");
+        assert!(!html.contains("aria-busy"), "counted: {html}");
     }
 
     #[test]
     fn bottombar_shows_five_destinations() {
-        let html = bottombar(None, NavCounts { inbox_unread: 0 }).into_string();
+        let html = bottombar(
+            None,
+            NavCounts {
+                inbox_unread: Some(0),
+            },
+        )
+        .into_string();
         for item in NAV_ORDER {
             assert!(html.contains(item.href()), "missing {}", item.href());
         }
         assert!(!html.contains("bottombar__count"), "no count when zero");
+    }
+
+    /// A page rendered before the count was taken holds a dash at the rail's
+    /// foot and no badge on the bar: never a zero that says the inbox is empty.
+    #[test]
+    fn an_uncounted_inbox_holds_a_dash_and_no_badge() {
+        let rail_html =
+            rail(Some(NavItem::Inbox), NavCounts::default(), ThemePref::Auto).into_string();
+        assert!(rail_html.contains("— unread"), "{rail_html}");
+        assert!(rail_html.contains("aria-busy=\"true\""), "{rail_html}");
+        assert!(rail_html.contains("data-rail-pending"), "{rail_html}");
+        assert!(!rail_html.contains("0 unread"), "{rail_html}");
+
+        let bar_html = bottombar(Some(NavItem::Inbox), NavCounts::default()).into_string();
+        assert!(!bar_html.contains("bottombar__count"), "{bar_html}");
+        assert!(!bar_html.contains("data-rail-unread"), "{bar_html}");
     }
 
     #[test]

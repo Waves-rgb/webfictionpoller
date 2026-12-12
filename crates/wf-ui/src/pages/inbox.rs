@@ -14,8 +14,9 @@ use serde::Serialize;
 
 use crate::components::button::Button;
 use crate::components::{
-    Checkbox, DegradedLine, Dialog, EmptyState, FactSeg, Masthead, Menu, MenuItem, RowView, Select,
-    SelectOption, SourceLead, TextInput, group_heading, island_data, skeleton_rows,
+    Checkbox, DegradedLine, Dialog, EmptyState, FactSeg, Masthead, MastheadTotals, Menu, MenuItem,
+    RowView, Select, SelectOption, SourceLead, TextInput, group_heading, island_data,
+    skeleton_rows,
 };
 use crate::shell::{NavCounts, NavItem, Shell, layout};
 use crate::theme::ThemePref;
@@ -225,6 +226,17 @@ pub struct InboxVm {
 }
 
 impl InboxVm {
+    /// The masthead's figures: what landed today, and this week.
+    #[must_use]
+    pub fn masthead_totals(&self) -> MastheadTotals {
+        MastheadTotals {
+            today_chapters: self.today.chapters,
+            today_stories: self.today.stories,
+            week_chapters: self.week.chapters,
+            week_stories: self.week.stories,
+        }
+    }
+
     /// Every row of the roll, grouped and in page order (no resume row).
     #[must_use]
     pub fn all_rows(&self) -> Vec<&RowVm> {
@@ -975,17 +987,18 @@ pub fn inbox_layout(
     vm: &InboxVm,
 ) -> Markup {
     let state = query.state.unwrap_or(InboxState::Default);
-    let quiet = matches!(
-        state,
-        InboxState::Empty | InboxState::AllRead | InboxState::Loading
-    );
+    // The rail's count is not known on a page rendered before the issue was
+    // counted; it says so rather than showing a zero.
+    let inbox_unread = match state {
+        InboxState::Loading => None,
+        InboxState::Empty | InboxState::AllRead => Some(0),
+        InboxState::Default => Some(vm.unread_total),
+    };
     layout(Shell {
         title: "Inbox",
         active: Some(NavItem::Inbox),
         theme,
-        counts: NavCounts {
-            inbox_unread: if quiet { 0 } else { vm.unread_total },
-        },
+        counts: NavCounts { inbox_unread },
         csrf,
         content: html! {
             @if preview {
@@ -1022,16 +1035,20 @@ pub fn inbox_state_block(
         InboxState::Empty | InboxState::AllRead | InboxState::Loading
     );
     let filtered = vm.filtered(&query.filters());
+    // The issue's record. The empty states have counted and found nothing;
+    // a page rendered before the count came in has no figures yet, and the
+    // masthead then holds dashes instead of claiming zeros.
+    let totals = match state {
+        InboxState::Default => Some(vm.masthead_totals()),
+        InboxState::Empty | InboxState::AllRead => Some(MastheadTotals::default()),
+        InboxState::Loading => None,
+    };
     html! {
         (Masthead {
             issue_no: vm.issue_no,
             date_label: &vm.date_label,
-            today_chapters: if quiet { 0 } else { vm.today.chapters },
-            today_stories: if quiet { 0 } else { vm.today.stories },
-            week_chapters: if quiet { 0 } else { vm.week.chapters },
-            week_stories: if quiet { 0 } else { vm.week.stories },
+            totals,
         })
-        div.masthead__rule aria-hidden="true" {}
         (toolbar(query, if quiet { 0 } else { vm.unread_total }))
         @if let Some(d) = &vm.degraded {
             @if state == InboxState::Default {
@@ -1602,17 +1619,43 @@ mod tests {
         assert!(html.contains("Nothing new."));
         assert!(html.contains("684 stories are being watched. The next check runs in 4 minutes."));
         assert!(html.contains("data-mast=\"today-chapters\""));
+        // Counted, and nothing landed: zeros are the truth here.
+        assert!(html.contains("<span data-mast=\"today-chapters\">0</span> new chapters"));
+        assert!(!html.contains("data-mast-pending"), "{html}");
+        assert!(html.contains("0 unread"), "{html}");
 
         let loading = InboxQuery::from_params(None, None, None, None, Some("loading"));
         let html = inbox_shell_at(ThemePref::Auto, "", &loading, false, now).into_string();
         assert!(html.contains("srow__plate"));
         assert!(!html.contains("data-row-action=\"mark-read\""));
+        // Not counted yet: the masthead and the rail hold dashes, never zeros.
+        assert!(html.contains("data-mast-pending"), "{html}");
+        assert!(html.contains("aria-busy=\"true\""), "{html}");
+        assert!(!html.contains("0 unread"), "{html}");
+        assert!(!html.contains(">0</span> new chapters"), "{html}");
 
         let all_read = InboxQuery::from_params(None, None, None, None, Some("all-read"));
         let html =
             inbox_shell_at(ThemePref::Fixed(Theme::Day), "", &all_read, false, now).into_string();
         assert!(html.contains("data-theme=\"day\""));
         assert!(html.contains("0</span> stories"));
+    }
+
+    /// The masthead draws its own double rule (3 px and 1 px); the page
+    /// must not draw a second one under it.
+    #[test]
+    fn the_page_draws_the_masthead_rule_once() {
+        for state in [None, Some("loading"), Some("empty"), Some("all-read")] {
+            let query = InboxQuery::from_params(None, None, None, None, state);
+            let html =
+                inbox_shell_at(ThemePref::Auto, "", &query, false, friday_noon()).into_string();
+            assert_eq!(
+                html.matches("masthead__rule").count(),
+                1,
+                "state {state:?}: {} rules",
+                html.matches("masthead__rule").count()
+            );
+        }
     }
 
     /// The island re-renders the roll from `island_json`, so a field it

@@ -8,8 +8,8 @@ use maud::{Markup, Render, html};
 use crate::components::button::{Button, ButtonSize, IconButton};
 use crate::components::field::{Checkbox, Select, SelectOption, TextInput, Toggle};
 use crate::components::inbox::{
-    DegradedLine, FactLine, FactSeg, Masthead, Plate, RowView, SourceLead, SourceSquare,
-    group_heading, skeleton_rows,
+    DegradedLine, FactLine, FactSeg, Masthead, MastheadTotals, Plate, RowView, SourceLead,
+    SourceSquare, group_heading, skeleton_rows,
 };
 use crate::components::island_mount;
 use crate::components::link::{link, link_ink, link_quiet, link_quiet_external};
@@ -37,7 +37,9 @@ pub fn styleguide_shell_at(theme: ThemePref, csrf: &str, now: i64) -> Markup {
         title: "Styleguide",
         active: None,
         theme,
-        counts: crate::shell::NavCounts { inbox_unread: 19 },
+        counts: crate::shell::NavCounts {
+            inbox_unread: Some(19),
+        },
         csrf,
         content: styleguide(now),
         extra_scripts: &["demo.js"],
@@ -636,12 +638,13 @@ fn masthead_and_rules() -> Markup {
             (Masthead {
                 issue_no: 204,
                 date_label: "Friday 11 December",
-                today_chapters: 14,
-                today_stories: 6,
-                week_chapters: 20,
-                week_stories: 10,
+                totals: Some(MastheadTotals {
+                    today_chapters: 14,
+                    today_stories: 6,
+                    week_chapters: 20,
+                    week_stories: 10,
+                }),
             })
-            div.masthead__rule aria-hidden="true" {}
         }
     }
 }
