@@ -61,6 +61,57 @@ async fn enqueue_dedupes_on_kind_and_key() {
 }
 
 #[tokio::test]
+async fn enqueue_new_reports_insertion_and_reschedule_keeps_attempts() {
+    let t = test_store().await;
+    let key = uniq("rate");
+    let first = t
+        .store
+        .jobs()
+        .enqueue_new(&job("poll_source", Some(key.clone()), 0, 100), BASE)
+        .await
+        .unwrap()
+        .expect("the first job is inserted");
+
+    // An equivalent job is pending: nothing is inserted, so there is nothing
+    // to announce.
+    let again = t
+        .store
+        .jobs()
+        .enqueue_new(&job("poll_source", Some(key), 0, 100), ts(1))
+        .await
+        .unwrap();
+    assert!(again.is_none());
+
+    // Claimed, then put back for the server's Retry-After in one statement.
+    let claimed = t.store.jobs().claim("w1", ts(2)).await.unwrap().unwrap();
+    assert_eq!(claimed.id, first);
+    assert!(
+        t.store
+            .jobs()
+            .reschedule(first, ts(120), ts(2))
+            .await
+            .unwrap()
+    );
+    assert!(
+        t.store.jobs().claim("w1", ts(3)).await.unwrap().is_none(),
+        "not due before the pause ends"
+    );
+    let due = t.store.jobs().claim("w1", ts(120)).await.unwrap().unwrap();
+    assert_eq!(due.id, first, "the same job runs later");
+    assert_eq!(due.attempts, 0, "a rate limit is not a failed attempt");
+
+    // Once it is finished, it is no longer the runner's to reschedule.
+    t.store.jobs().complete(first, ts(121)).await.unwrap();
+    assert!(
+        !t.store
+            .jobs()
+            .reschedule(first, ts(300), ts(122))
+            .await
+            .unwrap()
+    );
+}
+
+#[tokio::test]
 async fn claim_respects_priority_due_time_and_completion() {
     let t = test_store().await;
     let _late = t

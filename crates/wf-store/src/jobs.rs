@@ -40,6 +40,12 @@ const JOB_FAIL_APPLY: &str = "UPDATE jobs SET attempts = ?, state = ?, run_at = 
 const JOB_RELEASE_STALE: &str = "UPDATE jobs SET state = 'queued', locked_by = NULL, \
     locked_at = NULL, updated_at = ? WHERE state = 'running' AND locked_at < ?";
 
+/// Puts a running job straight back into the queue for a later run, in one
+/// statement: a rate limit is not a failed attempt, so `attempts` is kept.
+const JOB_RESCHEDULE: &str = "UPDATE jobs SET state = 'queued', run_at = ?, \
+    locked_by = NULL, locked_at = NULL, updated_at = ? \
+    WHERE id = ? AND state = 'running'";
+
 /// Claim statements. The locking dialect is backend-specific (DESIGN.md §6):
 /// `FOR UPDATE SKIP LOCKED` on Postgres, a plain single UPDATE on SQLite
 /// where the serialized writer already makes it atomic. The inner SELECT
@@ -65,8 +71,10 @@ const BACKOFF_CAP_MS: i64 = 24 * 60 * 60_000;
 crate::repo! {
     group Jobs;
 
-    /// Enqueues a job, or returns the id of the equivalent queued/running job.
-    async fn enqueue(pool: &Pool, job: &NewJob, now: Timestamp) -> Result<JobId> {
+    /// Enqueues a job unless an equivalent one (same kind and dedupe key,
+    /// queued or running) already exists. `None` then, so the caller can
+    /// tell "newly queued" from "already pending" without a second read.
+    async fn enqueue_new(pool: &Pool, job: &NewJob, now: Timestamp) -> Result<Option<JobId>> {
         let inserted: Option<Scalar<i64>> = qs::<i64>(JOB_INSERT)
             .bind(&job.kind)
             .bind(job.dedupe_key.as_deref())
@@ -79,8 +87,13 @@ crate::repo! {
             .fetch_optional(pool)
             .await
             .map_err(sql_err)?;
-        if let Some(id) = inserted {
-            return Ok(JobId(id.0));
+        Ok(inserted.map(|id| JobId(id.0)))
+    }
+
+    /// Enqueues a job, or returns the id of the equivalent queued/running job.
+    async fn enqueue(pool: &Pool, job: &NewJob, now: Timestamp) -> Result<JobId> {
+        if let Some(id) = enqueue_new(pool, job, now).await? {
+            return Ok(id);
         }
         let existing = qs::<i64>(JOB_EXISTING)
             .bind(&job.kind)
@@ -147,6 +160,20 @@ crate::repo! {
             .map_err(sql_err)?;
         tx.commit().await.map_err(sql_err)?;
         Ok(())
+    }
+
+    /// Puts a running job back into the queue for `run_at` in one statement
+    /// (the server asked for a pause). Returns whether the job was running;
+    /// a job that is gone, finished or no longer held is left alone.
+    async fn reschedule(pool: &Pool, id: JobId, run_at: Timestamp, now: Timestamp) -> Result<bool> {
+        let res = q(JOB_RESCHEDULE)
+            .bind(run_at.as_micros())
+            .bind(now.as_micros())
+            .bind(id.0)
+            .execute(pool)
+            .await
+            .map_err(sql_err)?;
+        Ok(res.rows_affected() > 0)
     }
 
     /// Returns running jobs whose claim expired (worker died) to the queue.

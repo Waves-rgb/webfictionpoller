@@ -62,8 +62,8 @@ pub use crate::row::{
     JobState, KeyVal, KeysetCursor, KnownChapter, LibraryItem, LibraryQuery, LibraryRow,
     LibrarySort, LibraryTotals, NewApiToken, NewBlob, NewChapter, NewCover, NewJob, NewPage,
     NewProviderConfig, NewSession, NewSource, NewSyncAccount, NewSyncLink, NewUser, NewWork, Page,
-    PageState, PollOutcome, ProgressOrigin, ProviderConfig, Session, Source, SyncAccount, SyncLink,
-    User, Work, WorkUpdate,
+    PageState, PollOutcome, ProgressOrigin, ProviderConfig, RemoteProgress, Session, Source,
+    SyncAccount, SyncLink, User, Work, WorkUpdate,
 };
 pub use wf_core::kinds::{ArchivePolicy, Kind, LibraryStatus, PublishStatus, SourceHealth};
 

@@ -5415,11 +5415,8 @@ name = "wf-atsu"
 version = "0.1.0"
 dependencies = [
  "aes-gcm 0.11.1",
- "async-trait",
- "backon",
  "base64 0.23.1",
  "governor",
- "jiff 1.1.1",
  "rand 0.10.5",
  "reqwest",
  "rustls",
@@ -5427,10 +5424,9 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "subtle",
  "tempfile",
- "thiserror",
  "tokio",
- "tokio-util",
  "tracing",
  "url",
  "wf-core",
@@ -5553,6 +5549,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "wf-import"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "jiff 1.1.1",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tempfile",
+ "testcontainers",
+ "tokio",
+ "tracing",
+ "url",
+ "wf-content",
+ "wf-core",
+ "wf-engine",
+ "wf-engines",
+ "wf-store",
+]
+
+[[package]]
 name = "wf-search"
 version = "0.1.0"
 dependencies = [
@@ -5560,9 +5577,8 @@ dependencies = [
  "nucleo-matcher",
  "serde",
  "serde_json",
- "strsim",
  "tokio",
- "tokio-stream",
+ "tokio-util",
  "tracing",
  "unicode-normalization",
  "url",
