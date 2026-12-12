@@ -1,0 +1,22 @@
+{
+  "headers": {
+    "alt-svc": "h3=\":443\"; ma=86400",
+    "cache-control": "public, max-age=3600",
+    "cf-cache-status": "MISS",
+    "cf-ray": "a689126a9a907bc0-ATL",
+    "content-encoding": "br",
+    "content-type": "text/html; charset=UTF-8",
+    "date": "Sat, 12 Dec 2026 01:49:20 GMT",
+    "last-modified": "Sat, 12 Dec 2026 01:49:20 GMT",
+    "server": "cloudflare",
+    "speculation-rules": "\"/cdn-cgi/speculation\"",
+    "strict-transport-security": "max-age=2592000; includeSubDomains; preload",
+    "vary": "accept-encoding",
+    "x-content-type-options": "nosniff",
+    "x-frame-options": "SAMEORIGIN",
+    "x-monk": "M",
+    "x-xss-protection": "1;mode=block"
+  },
+  "status": 200,
+  "url": "https://www.fanfiction.net/s/5782108/122"
+}
