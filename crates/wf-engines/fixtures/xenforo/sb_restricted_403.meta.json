@@ -1,0 +1,10 @@
+{
+  "headers": {
+    "cache-control": "private, no-cache, max-age=0",
+    "content-type": "application/rss+xml; charset=utf-8",
+    "last-modified": "Sat, 12 Dec 2026 01:55:43 GMT",
+    "server": "cloudflare"
+  },
+  "status": 403,
+  "url": "https://forums.spacebattles.com/threads/worm-complete.291693/threadmarks.rss"
+}

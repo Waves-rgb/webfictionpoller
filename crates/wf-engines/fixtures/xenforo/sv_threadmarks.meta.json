@@ -1,0 +1,11 @@
+{
+  "headers": {
+    "cache-control": "public, max-age=3600",
+    "content-type": "application/rss+xml; charset=utf-8",
+    "etag": "\"3178b012f54d16f05d29cb46391f0ec7\"",
+    "last-modified": "Wed, 28 Jun 2023 14:01:02 GMT",
+    "server": "cloudflare"
+  },
+  "status": 200,
+  "url": "https://forums.sufficientvelocity.com/threads/a-broken-god-worm-oc-si.118661/threadmarks.rss"
+}

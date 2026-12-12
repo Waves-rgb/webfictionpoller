@@ -1,0 +1,10 @@
+{
+  "headers": {
+    "cache-control": "public, max-age=3600",
+    "content-type": "application/rss+xml; charset=utf-8",
+    "etag": "\"02f00bcf0e35c96495dd8e96ab4d5666\"",
+    "last-modified": "Sat, 28 Nov 2026 00:53:10 GMT"
+  },
+  "status": 200,
+  "url": "https://forum.questionablequesting.com/threads/partially-fixing-the-tag-system.38716/threadmarks.rss"
+}

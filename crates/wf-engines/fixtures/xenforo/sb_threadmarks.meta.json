@@ -1,0 +1,11 @@
+{
+  "headers": {
+    "cache-control": "public, max-age=3600",
+    "content-type": "application/rss+xml; charset=utf-8",
+    "etag": "\"746516b195f2df3ff4276582c0ca922e\"",
+    "last-modified": "Sun, 27 Sep 2026 05:52:56 GMT",
+    "server": "cloudflare"
+  },
+  "status": 200,
+  "url": "https://forums.spacebattles.com/threads/warhammer-naruto-a-senju-in-the-stars.1213556/threadmarks.rss"
+}
