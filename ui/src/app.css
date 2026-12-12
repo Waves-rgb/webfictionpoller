@@ -2046,9 +2046,13 @@
     height: 3px;
   }
 
+  /* The one ink line the reader draws over the page: position in the
+   * chapter. Red stays reserved for the part plates; the island moves the
+   * fill through `--reader-progress` (CSSOM, CSP-clean). */
   .reader-bar__fill {
+    width: var(--reader-progress, 0%);
     height: 100%;
-    background: var(--plate);
+    background: var(--ink);
   }
 
   .reader-top {
@@ -2077,29 +2081,357 @@
     pointer-events: auto;
   }
 
+  .reader-top__pct {
+    font-variant-numeric: tabular-nums;
+    font-size: var(--text-13);
+    color: var(--ink-2);
+    pointer-events: none;
+  }
+
+  .reader-top .reader-top__settings {
+    pointer-events: auto;
+  }
+
+  .reader-main {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+  }
+
+  /* The reading column: measure and leading leave the newsprint grid for
+   * long-form reading (DESIGN.md, Layout). The settings island moves the
+   * four custom properties; these are their designed defaults. */
+  .reader-root {
+    --reader-progress: 0%;
+    --reader-size: var(--text-17);
+    --reader-lead: 1.65;
+    --reader-measure: 68ch;
+    --reader-gap: 1.15em;
+  }
+
+  .reader-root[data-rsize="s"] {
+    --reader-size: var(--text-15);
+  }
+
+  .reader-root[data-rsize="l"] {
+    --reader-size: var(--text-22);
+  }
+
+  .reader-root[data-rlead="t"] {
+    --reader-lead: 1.5;
+  }
+
+  .reader-root[data-rlead="l"] {
+    --reader-lead: 1.9;
+  }
+
+  .reader-root[data-rmeasure="n"] {
+    --reader-measure: 52ch;
+  }
+
+  .reader-root[data-rmeasure="w"] {
+    --reader-measure: 84ch;
+  }
+
+  .reader-root[data-rspace="t"] {
+    --reader-gap: 0.85em;
+  }
+
+  .reader-root[data-rspace="l"] {
+    --reader-gap: 1.6em;
+  }
+
   .reader-body {
     flex: 1;
     width: 100%;
-    max-width: 68ch;
+    max-width: var(--reader-measure);
     margin-inline: auto;
     padding: 56px 20px 96px;
-    font-size: var(--text-17);
-    line-height: 1.65;
+    font-size: var(--reader-size);
+    line-height: var(--reader-lead);
   }
 
-  .reader-body h1 {
+  .reader-body__title {
     font-size: var(--text-22);
     font-weight: 700;
-    margin: 0 0 1.2em;
+    margin: 0 0 0.6em;
+  }
+
+  .reader-root[data-rsize="l"] .reader-body__title {
+    font-size: var(--text-30);
+  }
+
+  .reader-meta {
+    margin: 0 0 2.2em;
+    font-size: var(--text-13);
+    color: var(--ink-2);
+  }
+
+  .reader-meta__fact {
+    margin-right: 4px;
+  }
+
+  .reader-meta__sep {
+    margin-right: 8px;
+  }
+
+  .reader-meta__source {
+    color: var(--blue);
+    text-decoration: underline;
+    text-decoration-color: color-mix(in oklab, var(--blue) 45%, transparent);
+    text-underline-offset: 2px;
+  }
+
+  .reader-meta__source:hover {
+    text-decoration-color: var(--blue);
   }
 
   .reader-end {
     display: flex;
-    justify-content: space-between;
-    gap: 10px;
+    flex-direction: column;
+    gap: 12px;
     margin-top: 3em;
     padding-top: 1.5em;
     border-top: 1px solid var(--rule);
+  }
+
+  .reader-end__note {
+    font-size: var(--text-13);
+    color: var(--ink-2);
+  }
+
+  .reader-end__actions {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  /* Reading settings: segmented rows inside the dialog. */
+  .rsetting {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 0;
+    min-height: 44px;
+  }
+
+  .rsetting + .rsetting {
+    border-top: 1px solid var(--rule-faint);
+  }
+
+  .rsetting__label {
+    font-size: var(--text-13);
+    font-weight: 600;
+  }
+
+  .rsetting__value {
+    font-size: var(--text-13);
+    color: var(--ink-2);
+  }
+
+  .rsetting__choices {
+    display: flex;
+    gap: 4px;
+  }
+
+  .segbtn {
+    min-height: 36px;
+    padding: 0 10px;
+    border: 1px solid var(--rule);
+    border-radius: var(--radius-ctl);
+    background: var(--fill);
+    color: var(--ink-2);
+    font-family: var(--font-sans);
+    font-size: var(--text-13);
+    font-weight: 600;
+    cursor: pointer;
+    transition: border-color 120ms ease-out, color 120ms ease-out, background-color 120ms ease-out;
+  }
+
+  .segbtn:hover {
+    border-color: var(--ink-2);
+    color: var(--ink);
+  }
+
+  .segbtn[aria-pressed="true"] {
+    background: var(--ink);
+    border-color: var(--ink);
+    color: var(--ground);
+  }
+
+  .segbtn:focus-visible {
+    outline: 2px solid var(--ink);
+    outline-offset: 2px;
+  }
+
+  .rsetting__hint {
+    margin-top: 10px;
+    font-size: var(--text-13);
+    color: var(--ink-2);
+  }
+
+  /* A chapter whose copy is not stored yet: a breathing line, no spinner. */
+  .reader-fetch {
+    padding: 2.5em 0;
+  }
+
+  .reader-fetch__line {
+    font-size: var(--reader-size);
+    color: var(--ink);
+  }
+
+  .reader-fetch__line .reader-fetch__breath {
+    display: inline-block;
+    margin-right: 8px;
+    color: var(--ink-2);
+    animation: breathe 1.4s ease-in-out infinite alternate;
+  }
+
+  .reader-fetch__hint {
+    margin-top: 0.6em;
+    font-size: var(--text-13);
+    color: var(--ink-2);
+  }
+
+  /* -- comic reader ------------------------------------------------------------------- */
+
+  .comic-body {
+    flex: 1;
+    width: 100%;
+    max-width: 96ch;
+    margin-inline: auto;
+    padding: 56px 12px 96px;
+  }
+
+  .comic-body__title {
+    font-size: var(--text-22);
+    font-weight: 700;
+    margin: 0 0 1.4em;
+  }
+
+  .comic-strip {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    align-items: center;
+  }
+
+  .comic-page {
+    margin: 0;
+    width: 100%;
+    text-align: center;
+  }
+
+  .comic-page img {
+    max-width: 100%;
+    height: auto;
+  }
+
+  .comic-page__ph {
+    width: 100%;
+    height: auto;
+    background: var(--fill);
+    border: 1px solid var(--rule-faint);
+    border-radius: var(--radius-ctl);
+  }
+
+  .comic-page__ph:not([width]) {
+    aspect-ratio: 2 / 3;
+  }
+
+  .comic-page__note {
+    margin-top: 6px;
+    font-size: var(--text-13);
+    color: var(--ink-2);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .comic-empty {
+    padding: 48px 16px;
+    text-align: center;
+  }
+
+  .comic-empty__title {
+    font-size: var(--text-22);
+    font-weight: 700;
+  }
+
+  .comic-empty__hint {
+    margin-top: 6px;
+    font-size: var(--text-13);
+    color: var(--ink-2);
+  }
+
+  /* Paged mode: one page at a time, centred; the island marks the current
+   * one and turns the direction for right-to-left serials. */
+  .comic-root[data-cmode="p"] .comic-strip,
+  .comic-root[data-cmode="r"] .comic-strip {
+    display: block;
+  }
+
+  .comic-root[data-cmode="p"] .comic-page,
+  .comic-root[data-cmode="r"] .comic-page {
+    display: none;
+  }
+
+  .comic-root[data-cmode="p"] .comic-page--current,
+  .comic-root[data-cmode="r"] .comic-page--current {
+    display: block;
+  }
+
+  .comic-root[data-cmode="p"] .comic-page--current img,
+  .comic-root[data-cmode="r"] .comic-page--current img {
+    margin-inline: auto;
+  }
+
+  .comic-root[data-cmode="p"] .comic-page__ph,
+  .comic-root[data-cmode="r"] .comic-page__ph {
+    max-height: calc(100dvh - 120px);
+    width: auto;
+    margin-inline: auto;
+  }
+
+  /* Zoom: fit height keeps the whole page in view; original size scrolls. */
+  .comic-root[data-czoom="h"] .comic-page img {
+    max-width: none;
+    max-height: calc(100dvh - 120px);
+    width: auto;
+  }
+
+  .comic-root[data-czoom="o"] .comic-page img {
+    max-width: none;
+  }
+
+  .comic-root[data-czoom="o"] .comic-strip {
+    align-items: center;
+  }
+
+  .comic-root[data-czoom="o"] .comic-page {
+    width: auto;
+  }
+
+  /* The line the island raises when part of the strip is placeholder. */
+  .comic-fetch {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    width: 100%;
+    margin-bottom: 16px;
+    padding: 10px 14px;
+    border: 1px solid var(--rule);
+    border-radius: var(--radius-ctl);
+    background: var(--fill);
+  }
+
+  .comic-fetch__text {
+    font-size: var(--text-13);
+    color: var(--ink-2);
+    font-variant-numeric: tabular-nums;
   }
 
   /* Server-sanitised chapter prose. */
@@ -2108,7 +2440,7 @@
   }
 
   .prose-reading p {
-    margin: 0 0 1.15em;
+    margin: 0 0 var(--reader-gap);
   }
 
   .prose-reading h1,
@@ -2120,16 +2452,19 @@
     line-height: 1.3;
   }
 
+  /* Section headings inside sanitised prose stay below the chapter's own
+   * title (the column's only h1, at 22px): the hierarchy reads top down. */
   .prose-reading h1 {
-    font-size: 1.4em;
+    font-size: 1.15em;
   }
 
   .prose-reading h2 {
-    font-size: 1.2em;
+    font-size: 1.08em;
   }
 
   .prose-reading h3 {
-    font-size: 1.1em;
+    font-size: 1em;
+    color: var(--ink-2);
   }
 
   .prose-reading em {
@@ -2163,6 +2498,8 @@
 
   .prose-reading img {
     margin: 1.2em auto;
+    max-width: 100%;
+    height: auto;
   }
 
   .prose-reading code {
@@ -2217,6 +2554,41 @@
   .prose-reading li {
     margin-bottom: 0.4em;
   }
+
+  /* The reading column's own rendition: the owner can hold the column in
+   * night while the page runs day (and the other way). The tokens are the
+   * theme blocks re-declared for the subtree, so every component inside
+   * re-inks without an inline style. */
+  .reader-root[data-rtheme="night"] {
+    --ground: #201e1a;
+    --ink: #efe8d6;
+    --ink-2: #b3ab97;
+    --rule: #3a352d;
+    --rule-faint: #2b2823;
+    --fill: #1a1815;
+    --wash: rgb(239 232 214 / 0.055);
+    --wash-strong: rgb(239 232 214 / 0.1);
+    --blue: #5b8def;
+    color-scheme: dark;
+  }
+
+  .reader-root[data-rtheme="day"] {
+    --ground: #e7e2d4;
+    --ink: #17150f;
+    --ink-2: #55503f;
+    --rule: #b5ae9c;
+    --rule-faint: #cfc9b8;
+    --fill: #ded8c6;
+    --wash: rgb(23 21 15 / 0.05);
+    --wash-strong: rgb(23 21 15 / 0.09);
+    --blue: #1d46c8;
+    color-scheme: light;
+  }
+
+  .reader-root[data-rtheme] {
+    background: var(--ground);
+    color: var(--ink);
+  }
 }
 
 /* --------------------------------------------------------------- a11y motion */
@@ -2230,6 +2602,7 @@
   .masthead__pending,
   .toast,
   .dialog[open],
+  .reader-fetch__breath,
   .irow-wrap--in .irow {
     animation: none !important;
     transition: none !important;
