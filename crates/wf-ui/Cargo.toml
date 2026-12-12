@@ -1,0 +1,22 @@
+[package]
+name = "wf-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+description = "Server-rendered UI (maud) and embedded island assets"
+
+[dependencies]
+wf-core.workspace = true
+maud.workspace = true
+axum.workspace = true
+include_dir.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tower-http.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

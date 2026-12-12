@@ -13,3 +13,10 @@ webfiction_poller
 node_modules/
 tools.html
 REFACTOR_PLAN.md
+
+# Rust rewrite
+/target/
+/.worktrees/
+/ui/node_modules/
+/ui/dist/
+**/*.rs.bk

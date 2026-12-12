@@ -1,0 +1,406 @@
+# webfictionpoller — Rust rewrite design
+
+**Status:** living document, started 2026-12-12. This is the binding reference for everyone
+working on the rewrite. When code and this document disagree, fix whichever is wrong and update
+the other in the same change.
+
+**Evidence base:** `docs/breakdown/01–08` (verified live 2026-12-11/12). Read the relevant report
+before working on an area; every claim there is tagged verified-live vs inferred.
+
+## 1. Why a rewrite
+
+The owner's complaints, and the verified causes behind them:
+
+| Complaint | Root causes found |
+|---|---|
+| Fetching is slow and unreliable | No engine ever sends `If-None-Match`/`If-Modified-Since`; last-poll time is memory-only so each restart force-polls ~600 series at once (log: 5 m 15 s, SpaceBattles 429 `Retry-After: 2m`); a 429 sleeps a worker while holding one of 4 slots; NovelDex, Dreamy and TOML providers are never polled; FanFiction.net pays a 30–60 s FlareSolverr solve per request and discards the result; chapter identity breaks on source switch |
+| Saving and the viewer are terrible | Add-series always reports "0 chapters" with no progress; archive button never changes; most actions reload the page; "mark read" posts to `/api/chapters/undefined/read` on feed pages ≥ 2; comic progress is saved but never restored; the v1 API stores unsanitised HTML; the archiver crawls at ~6 chapters/min |
+| The site looks terrible | Three coexisting surface schemes, inline JS in templates forcing `unsafe-inline` + `unsafe-eval`, no feedback system, no visual identity |
+
+Goals, in priority order:
+
+1. **Fetch**: minimum requests, minimum bytes, minimum latency, and reliability that survives
+   restarts, rate limits and anti-bot challenges.
+2. **Serve**: the hot read paths answer in microseconds; the UI updates live.
+3. **One model** for prose and comics so the library and the metasearch span every source.
+4. **Lossless migration** off the existing Postgres/SQLite data.
+5. **A UI people enjoy using**, with first-class text and comic readers.
+
+Non-goals: deployment automation, multi-user support (the product is single-user, as before),
+AI/training crawling of any site.
+
+## 2. Layout
+
+Cargo workspace at the repository root (branch `rework/rust`). The Go code stays on `master`
+until the owner cuts over.
+
+| Crate | Responsibility | Depends on |
+|---|---|---|
+| `wf-core` | Domain types, IDs, time, errors, events, the outbound-fetch **port** | — |
+| `wf-engine` | `Engine` trait, `Ctx`, typed request helper, registry, fixture test kit | `wf-core` |
+| `wf-http` | The fetch pipeline (implements the port) | `wf-core` |
+| `wf-engines` | One module per site | `wf-core`, `wf-engine` |
+| `wf-store` | SQLite + Postgres behind one portable SQL core; migrations; legacy importer | `wf-core` |
+| `wf-content` | Sanitising, blob store, image dimensions, EPUB/CBZ | `wf-core`, `wf-engine` |
+| `wf-sync` | Job queue, scheduler, ingestion, offline policies, account sync | core, engine, engines, store, content |
+| `wf-search` | Metasearch fan-out, merging, linking | core, engine, store |
+| `wf-web` | HTTP API, auth, SSE, OPDS, OPML | everything below it |
+| `wf-ui` | Server-rendered templates and embedded island assets | core, web types |
+| `wf-app` | The `webfictionpoller` binary | everything |
+
+Dependency direction is strictly downward. `wf-core` must stay free of I/O, database and web
+frameworks. Engines never touch the network or the database directly.
+
+## 3. Stack (pinned in the workspace `Cargo.toml`; all versions verified 2026-12-11/12)
+
+rustc **1.98.1** (`rust-toolchain.toml`; the machine default 1.92 cannot build sqlx 0.9 or
+wreq 0.16) · edition 2024 · tokio 1.54 · axum 0.8 · reqwest 0.13 (rustls + ring provider; the
+distro aws-lc-sys bindings lack ML-KEM symbols) · wreq 0.16 (browser-profile client, feature
+`impersonate`; `rquest` is dead) · http-cache-semantics 3.0 · redb 5 (HTTP-cache index; a second
+SQLite link would conflict with sqlx) · governor 0.10 · backon 1.7 · moka 0.12 · sqlx 0.9
+(SQLite + Postgres) · scraper 0.29 · ammonia 4.2 · quick-xml 0.42 · feed-rs 3.1 · zstd ·
+imagesize · maud 0.27 · Preact 11 + signals · esbuild · Tailwind v4 CLI.
+
+## 4. Fetch pipeline (`wf-http`)
+
+Every outbound request is a `wf_core::fetch::FetchRequest` through a `wf_core::fetch::Fetcher`.
+The pipeline, in order:
+
+1. **Safety.** https only (http only for explicitly allow-listed hosts, e.g. a FlareSolverr
+   sidecar). SSRF guard on the initial URL *and every redirect hop* (redirects are followed
+   manually, at most 5): resolve with a cached Hickory resolver, reject loopback / private /
+   link-local / multicast / unspecified addresses unless the host is allow-listed. Response
+   bodies are capped (`max_bytes`), content types are checked by the engine.
+2. **Cache.** Memory LRU for small hot bodies, then a disk cache: a redb index plus
+   content-addressed zstd body files, LRU-evicted to a size cap. Freshness follows RFC 9111/5861
+   via `http-cache-semantics`. **Stale-if-error**: when the origin fails, the last good copy is
+   served with `origin = Stale`.
+3. **Cache modes.** `Default` honours origin freshness. `Revalidate` *always* sends the
+   validators and uses the cached body only to satisfy a 304 — list polls use this so an
+   origin's `max-age` can never hide a change. `NoStore`, `ForceNetwork`, `OnlyCached` do what
+   they say.
+4. **Conditional GET.** `If-None-Match` / `If-Modified-Since` come from the request's validators
+   and/or the cache entry. A 304 returns the cached body with `origin = Revalidated`. A 304 with
+   no cached body is retried as a forced network request.
+5. **Coalescing.** Identical in-flight requests (same cache key) share one network call.
+6. **Host governance.** Per host: a GCRA token bucket, a concurrency cap, a circuit breaker, and
+   a `not_before` instant set from `Retry-After` on 429/503. A request made before `not_before`
+   fails immediately with `Error::RateLimited { retry_after }` — **no worker ever sleeps**.
+   Rates adapt (AIMD) between the engine's rate and a ceiling, backing off when the host pushes
+   back.
+7. **Escalation ladder**, sticky per `(host, route class)` and persisted: `Plain` (reqwest) →
+   `BrowserProfile` (wreq) → `BrowserSession` (stored cookies + User-Agent) → `Solver`
+   (FlareSolverr, optional). A challenge is detected from the `cf-mitigated` response header,
+   with a cheap body sniff as fallback. A solver's result (`userAgent` + `cf_clearance` cookies)
+   is stored as the host's browser session and **reused**, never re-solved per request. Tiers
+   step back down after a streak of successes.
+8. **Retry.** Jittered exponential backoff (backon) for transport errors, timeouts and 5xx,
+   bounded by the request timeout and the context deadline.
+9. **Deadline and cancellation.** `req.timeout` and `req.token` are honoured; shutdown
+   interrupts in-flight requests.
+10. **Politeness profiles.** Per-engine rate, concurrency, minimum spacing and address-family
+    preference (AO3: IPv4 only, one in flight, ≥ 5 s spacing, minutes-long backoff on 429).
+11. **Metrics** per engine and host: requests, bytes, 304 rate, latency percentiles, error
+    classes, circuit state.
+
+Known site facts the pipeline must respect (see `docs/breakdown/05` and `08`):
+
+- Threadmarks feeds on SpaceBattles/Sufficient Velocity are `cf-cache-status: DYNAMIC` and
+  honour `If-None-Match` (304, 0 B, ~150 ms), 60/60 sampled tracked threads readable by guests.
+- SpaceBattles **thread HTML** is a managed challenge that TLS impersonation does **not** pass;
+  it needs a stored browser session or FlareSolverr. Sufficient Velocity and QQ do not.
+- FanFiction.net passes with a desktop Chrome User-Agent and answers `If-Modified-Since` with
+  304 in ~25–70 ms. No FlareSolverr.
+- Royal Road serves no validators on its RSS; change detection there is a body-hash diff.
+- atsu.moe's dynamic API never returns 304; its CDN images do (immutable).
+
+## 5. Engines (`wf-engine` + `wf-engines`)
+
+The contract is `wf_engine::Engine` (see `crates/wf-engine/src/engine.rs`). The worked example
+`crates/wf-engine/tests/example_engine.rs` is the template for a new engine and pins the
+guarantees engines rely on.
+
+Rules for every engine:
+
+- `ChapterList::chapters` is ordered **oldest first**.
+- A chapter's `key` is a stable, deterministic string derived only from public data. The legacy
+  importer derives the same key from stored URLs through `Engine::chapter_key`, so an import and
+  a later poll agree on identity.
+- Listing requests use `.listing().list_state(prev)`: feed route, `Revalidate`, validators and
+  body hash sent. On 304 or an identical hash the helper returns `Fetched::NotModified` and
+  nothing is parsed.
+- `ListMode::Full` must return a body-backed list (never `NotModified`).
+- Raw HTML is never sanitised in an engine; sanitising happens once, in `wf-content`.
+- Engines classify site-specific failures: an application-level 403 that means "login required"
+  is `Error::Restricted`, not a generic status error.
+- Engines hold no mutable global state. Per-call state lives in `Ctx`.
+
+Protocols (steady state; details and selectors in `docs/breakdown/05`, `06`, `04`):
+
+| Engine | Poll | Unchanged cost | Full list | Content | Search |
+|---|---|---|---|---|---|
+| `xenforo` (spacebattles, sufficientvelocity, questionablequesting, + any forum) | `{thread}/threadmarks.rss` + `If-None-Match` | 304, 0 B | threadmarks page HTML (browser session on SB) | `/posts/{id}/` → `article[data-content="post-{id}"] div.bbWrapper` | `/search/search?keywords=&type=thread` |
+| `royalroad` | `/syndication/{id}` (10 newest, each item carries the chapter HTML) | ~8 KB | fiction page chapter table | `/fiction/chapter/{id}` → `.chapter-content`, or the RSS item | `/fictions/search?search=` |
+| `fanfictionnet` | `/s/{id}/1/` + `If-Modified-Since`, browser UA | 304, 0 B | same page, `#chap_select option` | `/s/{id}/{n}/` → `#storytext` | — |
+| `ao3` | `/works/{id}?view_adult=true` | 0.3–1 MB, 5–8 s | same page | `/works/{id}/chapters/{cid}` → `div.userstuff` | `/works/search?work_search[query]=` (429-prone) |
+| `mangadex` | `/manga/{id}/feed?limit=5&order[readableAt]=desc&translatedLanguage[]=en&includeExternalUrl=0&includeFutureUpdates=0&contentRating[]=safe&contentRating[]=suggestive` | ~0.5 KB | full feed, paginated | `/at-home/server/{chapterId}` (40/min; base URL valid 15 min) resolved at read time | `/manga?title=` |
+| `atsu` | `/api/manga/chapters?id={id}&page=1` | ~1.2 KB | `/api/manga/allChapters?mangaId=` | `/api/read/chapter?mangaId=&chapterId=` → CDN images | `/collections/manga/documents/search?q=&query_by=title` |
+| `noveldex` | `/api/ai/series/{slug}?chapters=none` | ~1.1 KB | `/api/ai/series/{slug}/chapters?limit=100` | v1 API with a key (`/api/v1/series/{slug}/chapters/{n}`), else `Unavailable` | `/api/ai/search?q=` |
+| `dreamy` | story page anchors | ~25 KB | same | `article.chapter-content` | — |
+| `declarative` | RSS template / CSS selectors from TOML | per definition | selector | selector | optional |
+
+MangaDex notes: persist the chapter id, hash and filenames — never `{baseUrl}`-qualified page
+URLs, which 403 after ~15 minutes. Keep licensed (`externalUrl`) chapters as "link-out" chapters
+rather than dropping them. Cover thumbnails are
+`uploads.mangadex.org/covers/{mangaId}/{full-filename}.512.jpg` (suffix appended to the full
+filename), fetched with a non-browser User-Agent.
+
+Chapter keys: xenforo → post id; royalroad → chapter id; fanfictionnet → chapter number; ao3 →
+chapter id; mangadex → chapter UUID; atsu → chapter id; noveldex → chapter number; dreamy →
+chapter index.
+
+## 6. Data model (`wf-store`)
+
+One model for prose and comics. Conventions for portable SQL: timestamps are `BIGINT`
+epoch-**microseconds** UTC; JSON is `TEXT`; booleans are `INTEGER` 0/1 (SQLite) / `BOOLEAN`
+(Postgres); IDs are `BIGINT` autoincrement. One SQL source instantiated per backend.
+
+```text
+users(id PK, username UNIQUE NOT NULL, password_hash NOT NULL, created_at, last_login_at)
+
+works(id PK, kind NOT NULL DEFAULT 'text', title NOT NULL, title_sort NOT NULL DEFAULT '',
+      author NOT NULL DEFAULT '', description NOT NULL DEFAULT '', cover_key NULL,
+      publish_status NOT NULL DEFAULT 'unknown', started_at NULL,
+      aliases NOT NULL DEFAULT '[]', tags NOT NULL DEFAULT '[]', ext_ids NOT NULL DEFAULT '{}',
+      legacy_kind NULL, legacy_id NULL,            -- legacy series/comic_series id for /api/v1
+      created_at NOT NULL, updated_at NOT NULL)
+
+sources(id PK, work_id → works ON DELETE CASCADE, provider NOT NULL, ext_id NOT NULL, url NOT NULL,
+        title, author, description, cover_url (TEXT, defaults ''),
+        kind NOT NULL DEFAULT 'text', publish_status NOT NULL DEFAULT 'unknown',
+        is_primary INTEGER NOT NULL DEFAULT 1, priority INTEGER NOT NULL DEFAULT 100,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        list_state NOT NULL DEFAULT '{}',          -- JSON: wf_engine::ListState
+        health NOT NULL DEFAULT 'ok', last_error NOT NULL DEFAULT '',
+        last_polled_at NULL, last_ok_at NULL, last_change_at NULL,
+        consecutive_failures INTEGER NOT NULL DEFAULT 0, consecutive_empty INTEGER NOT NULL DEFAULT 0,
+        poll_interval_ms INTEGER NOT NULL DEFAULT 0, next_poll_at INTEGER NOT NULL DEFAULT 0,
+        created_at NOT NULL, updated_at NOT NULL,
+        UNIQUE(provider, ext_id))
+
+chapters(id PK, source_id → sources ON DELETE CASCADE, ch_key NOT NULL, url, title,
+         ch_number REAL NULL, volume NULL, published_at NULL, word_count NULL, page_count NULL,
+         ord INTEGER NOT NULL DEFAULT 0,                        -- position within the source, 0-based
+         progress REAL NOT NULL DEFAULT 0,                      -- 0..1
+         progress_at NULL, read_at NULL, progress_origin NULL,  -- 'local' | 'atsu' | 'legacy'
+         content_key NULL, content_hash NULL, content_at NULL, content_error NULL,
+         extras NOT NULL DEFAULT '{}',
+         first_seen_at NOT NULL,                                -- when the tracker discovered it
+         is_backlog INTEGER NOT NULL DEFAULT 0,                 -- existed when the work was added
+         UNIQUE(source_id, ch_key))
+  indexes: (source_id, ord), (source_id, published_at), (is_backlog, first_seen_at, id)  -- inbox
+
+pages(chapter_id → chapters ON DELETE CASCADE, page_index, url DEFAULT '', src NOT NULL DEFAULT '{}',
+      blob_key NULL, width NULL, height NULL, content_type DEFAULT '',
+      state NOT NULL DEFAULT 'pending', fetched_at NULL, PRIMARY KEY(chapter_id, page_index))
+
+library(work_id PK → works ON DELETE CASCADE, status NOT NULL DEFAULT 'reading', rating REAL NOT NULL DEFAULT -1,
+        notes DEFAULT '', archive_policy NOT NULL DEFAULT 'none', pinned INTEGER NOT NULL DEFAULT 0,
+        added_at NOT NULL, last_read_at NULL,
+        current_chapter_id NULL, current_progress REAL NOT NULL DEFAULT 0,
+        chapter_count, unread_count, new_unread_count, read_count  (INTEGER NOT NULL DEFAULT 0, maintained on write),
+        last_update_at NULL, updated_at NOT NULL)
+
+covers(key PK, work_id NULL, url NOT NULL, blob_key NOT NULL, content_type, width, height, fetched_at)
+
+jobs(id PK, kind NOT NULL, dedupe_key NULL, payload NOT NULL DEFAULT '{}',
+     state NOT NULL DEFAULT 'queued',            -- queued | running | done | dead
+     run_at NOT NULL, priority INTEGER NOT NULL DEFAULT 100 (lower = sooner),
+     attempts INTEGER NOT NULL DEFAULT 0, max_attempts INTEGER NOT NULL DEFAULT 5,
+     locked_by NULL, locked_at NULL, last_error NULL, created_at, updated_at)
+  index (state, run_at, priority, id)
+  UNIQUE (kind, dedupe_key) WHERE dedupe_key IS NOT NULL AND state IN ('queued','running')
+
+events(id PK autoincrement, at NOT NULL, kind NOT NULL, work_id NULL, source_id NULL, chapter_id NULL,
+       data NOT NULL DEFAULT '{}')                -- id doubles as the SSE event id
+
+sync_accounts(id PK, provider NOT NULL, mode NOT NULL, label DEFAULT '', secret NOT NULL DEFAULT '' (encrypted JSON),
+              status NOT NULL DEFAULT 'disconnected', last_sync_at NULL, last_error DEFAULT '',
+              options NOT NULL DEFAULT '{}', created_at, updated_at)
+sync_links(id PK, account_id → sync_accounts ON DELETE CASCADE, work_id → works ON DELETE CASCADE,
+           ext_id NOT NULL, remote_status NULL, remote_updated_at NULL, last_seen_at NULL,
+           dirty INTEGER NOT NULL DEFAULT 0, UNIQUE(account_id, work_id), UNIQUE(account_id, ext_id))
+
+sessions(token_hash PK, user_id → users ON DELETE CASCADE, csrf_token NOT NULL, data NOT NULL DEFAULT '{}',
+         created_at NOT NULL, expires_at NOT NULL, last_seen_at NOT NULL)
+api_tokens(id PK, user_id → users ON DELETE CASCADE, token_hash UNIQUE NOT NULL (SHA-256 hex), prefix DEFAULT '',
+           label DEFAULT '', device_id DEFAULT '', legacy_bcrypt NULL, created_at, last_used_at NULL,
+           expires_at NULL, revoked_at NULL)
+provider_configs(provider PK, cookies NOT NULL DEFAULT '' (encrypted), username DEFAULT '',
+                 secret NOT NULL DEFAULT '' (encrypted JSON), options NOT NULL DEFAULT '{}', updated_at)
+settings(key PK, value NOT NULL)
+
+blobs(key PK, kind NOT NULL, size NOT NULL, content_type DEFAULT '', created_at, last_access_at)  -- blob catalogue
+```
+
+Semantics:
+
+- **Read state.** A chapter is unread iff `read_at IS NULL`. `progress` is the position inside
+  the chapter (text: scroll fraction; comics: `(page + frac) / pages`). Marking read sets
+  `read_at` and `progress = 1`; marking unread clears both. Reaching the end marks read.
+- **Inbox.** The inbox lists chapters discovered *after* the work was added (`is_backlog = 0`),
+  newest first, keyset on `(first_seen_at, id)`. Chapters that existed at add time are backlog:
+  they count toward `unread_count` but not toward `new_unread_count`, so adding a 300-chapter
+  story does not flood the inbox. The UI shows "N new" from `new_unread_count` and "Not started"
+  when nothing has been read.
+- **Counters** in `library` are maintained in the same transaction as the chapter/read change.
+  Never compute them with `COUNT(*)` for a list.
+- **Sources.** A work has exactly one `is_primary` source; alternates are polled too and serve
+  as failover. `next_poll_at` is persisted so restarts never cause a poll storm.
+- **Health** mirrors `wf_core::kinds::SourceHealth`.
+
+Backend-specific (never in the portable core): FTS (SQLite FTS5 virtual table
+`library_fts(work_id, title, author, aliases)`; Postgres generated `tsvector` + GIN), upsert
+dialects if any, and pragmas (SQLite: `journal_mode=WAL`, `synchronous=NORMAL`,
+`foreign_keys=ON`, `busy_timeout`).
+
+Migrations: `migrations/sqlite/*.sql` and `migrations/postgres/*.sql`, applied with sqlx-migrate;
+a parity test asserts both backends expose the same tables and columns.
+
+## 7. Polling and ingestion (`wf-sync`)
+
+- **Durable job queue** in `jobs` (claim with `FOR UPDATE SKIP LOCKED` on Postgres, a single
+  `UPDATE … WHERE id = (SELECT …)` on SQLite). Kinds: `poll_source`, `fetch_content`,
+  `fetch_pages`, `sync_account`, `refresh_cover`, `link_work`, `import_legacy`, `gc`.
+- **No boot storm.** `next_poll_at` is persisted; the first import spreads sources evenly across
+  one interval.
+- **Cadence.** `interval = clamp(target × dormant × status × failure, engine.min, engine.max)`
+  with ±15 % jitter. `target` is the user's per-engine setting (default 15 min, overridden per
+  engine: AO3 6 h, MangaDex/atsu/Dreamy 1 h, NovelDex 30 min). `dormant` doubles every 30 days
+  without a change (cap 16×). `status`: reading/caught_up 1×, plan 2×, on_hold/dropped 16×,
+  completed 32×. `failure`: 2^min(failures, 6). After a change is detected the source is
+  re-checked after 2 minutes up to 3 times (authors post in bursts). "Check now" is always
+  available.
+- **Ingestion**: `engine.list` → if `NotModified`, one small state update; else in-memory diff
+  against the source's known keys → one batched upsert in a transaction → counters updated →
+  `ChaptersAdded` event. If a tail window contains no previously known key, a `Full` listing is
+  scheduled to backfill the gap.
+- **Events** go to the `events` table and an in-process broadcast bus; `wf-web` streams them as
+  SSE with `Last-Event-ID` replay.
+- **Offline policies** per work (`none` / `new` / `all`) enqueue `fetch_content` jobs that run
+  through the same queue at the engine's allowed rate — no fixed sleeps.
+- **Content on demand.** When a reader opens an uncached chapter the request awaits a
+  single-flight fetch (bounded by a deadline) and emits `ChapterContentReady` when done.
+
+## 8. atsu.moe sync
+
+- **Engine `atsu`** (anonymous): track chapters, search, read in the comic reader.
+- **Account sync — official path.** OAuth2 + PKCE against the documented developer API
+  (`https://atsu.moe/api/v1`): `GET /me/library` (bookmarks with status and `addedAt`),
+  `GET /me/history` (last-read chapter per series). Access tokens live 1 h and rotate on
+  refresh; everything is stored encrypted. At most 30 req/min; `Retry-After` is honoured.
+- **Account sync — rich path** (opt-in). The user pastes a browser session cookie; the internal
+  RPC then provides per-chapter progress (`allChapters` rows) and ratings, and optionally
+  accepts progress write-back (`POST /api/read/syncProgress`), labelled unofficial.
+- **Conflicts**: last write wins by timestamp (configurable per direction).
+- **Linking** to local works via AniList/MAL IDs (from the manga page's `anilistId`/`malId`),
+  then title + author.
+- **Churn watch**: poll `GET /api` (`buildVersion`) periodically; when it changes, re-run a
+  cheap RPC smoke check and surface "atsu integration needs attention" instead of failing
+  silently. The internal RPC is unversioned.
+
+## 9. Metasearch and linking (`wf-search`)
+
+- One query fans out to all enabled engines in parallel (per-engine timeout 4–8 s; AO3 only on
+  explicit request) and streams hits as they arrive, then merges duplicates into one card with
+  source badges.
+- Merge keys, in order: shared external IDs (`anilist` → `mal` → `manga_updates`), normalised
+  title (NFKC, lowercase, punctuation and leading articles stripped), then fuzzy title
+  (nucleo-matcher) gated by author-surname match.
+- "Track" lets the user pick sources; alternates are suggested on the work page ("Also on…").
+- NovelDex (with a v1 key) maps novels to their other hosting sources via
+  `/api/v1/search?source_url=`.
+
+## 10. HTTP layer (`wf-web`)
+
+- **`/api/v2`** JSON: library, work aggregate, inbox, content, progress, search (SSE), sync,
+  admin. Keyset pagination; one round-trip aggregates; ETags from per-scope version counters
+  (`settings`-backed `data_version` bumped on every mutation) so a 304 never re-renders a body.
+- **`/api/v1`** compatibility shim on the new model (legacy IDs mapped through
+  `works.legacy_kind/legacy_id`).
+- **Auth.** argon2id passwords (legacy bcrypt hashes verified, then upgraded on login);
+  DB-backed sessions (HttpOnly, SameSite=Lax, Secure on https, 30-day sliding); CSRF
+  double-submit for cookie-authenticated mutations; bearer tokens stored as SHA-256 with
+  constant-time lookup (imported bcrypt tokens upgraded on first use); login throttling.
+- **Interchange.** OPDS 1.2 (navigation by status and kind; acquisition feeds with real
+  `updated` timestamps; EPUB and CBZ; Basic or bearer auth), OPML, versioned JSON backup.
+- **Ops.** `/healthz`, `/readyz`, `/metrics`. TCP_NODELAY on the listener (without it axum's
+  keep-alive connections stall ~41 ms on multi-write responses).
+
+## 11. UI (`wf-ui` + `ui/`)
+
+Server-rendered HTML in Rust (maud) with small TypeScript islands (Preact + signals, built by
+esbuild) and Tailwind v4. No inline scripts, strict CSP.
+
+**Pages**: Inbox · Library · Discover (metasearch) · Work · Text reader · Comic reader · Sync ·
+Admin (engines, activity, storage, tokens, import/export). Left rail on desktop, bottom bar on
+mobile. Dark, light, sepia and OLED themes; self-hosted fonts; PWA with offline reading and a
+progress outbox.
+
+**Saving rules** (the direct fix for "saving is terrible"):
+
+1. Every action is optimistic with pending / confirmed / failed states and a toast.
+2. Destructive actions offer undo; bulk actions confirm first.
+3. State changes never reload the page (fetch + SSE).
+4. Adding a work shows live stages (resolving → fetching chapters n/N → done with the real
+   count) and a visible error with retry.
+
+**Text reader**: typographic settings (font, size, line height, measure, theme, spacing),
+progress as a fraction plus a text anchor (survives font changes), keyboard shortcuts,
+next-chapter prefetch, images served locally with reserved dimensions, read-marking on
+completion or on request — never on open.
+
+**Comic reader**: vertical and paged (LTR/RTL) modes, aspect-ratio placeholders, preload
+settings, zoom, progress that restores; "Continue reading" everywhere.
+
+## 12. Security and operations
+
+- One sanitisation policy (`wf-content`) for all chapter HTML on every path.
+- Provider passwords and cookies are encrypted at rest and write-only from the browser.
+- No Docker socket unless self-update is explicitly enabled.
+- Multi-stage Dockerfile (pnpm assets → rust build → slim runtime), non-root, healthcheck.
+  Compose keeps Postgres; FlareSolverr is an optional profile.
+
+## 13. Contributor conventions (binding)
+
+- **Toolchain**: `rust-toolchain.toml` pins 1.98.1. Always build with `--locked`.
+- **Never edit** the workspace `Cargo.toml`, `Cargo.lock`, another crate's files, or a contract
+  crate (`wf-core`, `wf-engine`) without the integrator's agreement. If you need a dependency or
+  a contract change, stop and report it.
+- **Gates** (must be clean before you finish):
+  `cargo fmt --all`, `cargo clippy -p <crate> --all-targets --locked -- -D warnings`,
+  `cargo test -p <crate> --locked`.
+- **Lints**: clippy `all` + `pedantic` are errors. No `unwrap`, `expect`, `panic` or `todo` in
+  non-test code — return `wf_core::Error`. Tests and `#[cfg(test)]` modules may.
+- **Errors**: use the `wf_core::Error` variant that lets the caller act (`RateLimited`,
+  `Blocked`, `Restricted`, `NotFound`, `Gone`, `Timeout`, `Cancelled`, …). Never string-match.
+- **Logging**: `tracing` with structured fields; no `println!` in libraries.
+- **Tests never touch the network.** Engines are tested against recorded fixtures
+  (`crates/wf-engines/fixtures/<engine>/`, see `wf_engine::testing`). Live smoke tests are
+  opt-in behind `WFP_LIVE=1` and make at most a handful of requests.
+- **Being a good citizen online**: anonymous GET only; ≤ 8 requests per host per session, ≥ 2 s
+  apart; stop on 403/429; never log in; never solve a challenge.
+- **Time** is `wf_core::time::Timestamp` (epoch micros). **IDs** are the newtypes in
+  `wf_core::ids`. **Engine ids** equal the legacy Go `provider_name`s.
+
+## 14. Verification
+
+- Every wave gate: fmt, clippy and tests green across the workspace.
+- Store tests run on SQLite and Postgres 16 (set `WFP_TEST_PG`).
+- Fetch-pipeline contract tests with a mock transport: 304 revalidation, stale-if-error,
+  coalescing, host pause on 429, escalation, deadline cancellation.
+- End-to-end: temp SQLite → setup → add → poll → read → progress → OPDS → OPML → backup.
+- Benchmarks against the Go numbers (library p50 41.9 ms, inbox 72–113 ms, token check
+  50–100 ms per cache miss): targets < 2 ms, < 2 ms, < 0.1 ms on SQLite.
+- Import dry run: the Go binary builds a legacy database; the importer must reconcile every
+  entity count, every (series, chapter URL) and every read flag.

@@ -1,0 +1,47 @@
+[package]
+name = "wf-http"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+description = "Outbound fetch pipeline: cache, conditional GET, coalescing, host governance, escalation"
+
+[features]
+default = ["impersonate"]
+# Browser-profile client (wreq). Its BoringSSL build needs cmake, perl and libclang.
+impersonate = ["dep:wreq", "dep:wreq-util"]
+
+[dependencies]
+wf-core.workspace = true
+async-trait.workspace = true
+backon.workspace = true
+blake3.workspace = true
+bytes.workspace = true
+governor.workspace = true
+hickory-resolver.workspace = true
+http.workspace = true
+http-cache-semantics.workspace = true
+ipnet.workspace = true
+moka.workspace = true
+reqwest.workspace = true
+redb.workspace = true
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+url.workspace = true
+wreq = { workspace = true, optional = true }
+wreq-util = { workspace = true, optional = true }
+zstd.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+wiremock.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true
