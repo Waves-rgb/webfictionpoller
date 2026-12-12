@@ -109,26 +109,79 @@ const CHAPTER_HTML: &str = r#"<html><body>
 // ---------------------------------------------------------------------------
 
 #[test]
-fn from_toml_reports_the_missing_dependency() {
+fn from_toml_parses_multi_provider_tables() {
     let toml_src = r#"
         [[provider]]
         name = "example"
         homepage = "https://example-fiction.test"
         [provider.poll]
         rss_feed_template = "https://example-fiction.test/rss/{id}"
+        interval = "30m"
+
+        [[provider]]
+        name = "scraper"
+        homepage = "https://scraper.test"
+        [provider.scrape]
+        chapter_list_selector = "a.chapter-link"
     "#;
-    match declarative::from_toml(toml_src) {
-        Err(Error::InvalidInput(msg)) => {
-            assert!(
-                msg.contains("toml"),
-                "the error names the missing crate: {msg}"
-            );
-        }
-        Err(other) => panic!("expected InvalidInput, got {other}"),
-        Ok(engines) => panic!(
-            "expected an error until toml lands, got {n} engines",
-            n = engines.len()
-        ),
+    let engines = declarative::from_toml(toml_src).expect("two engines");
+    assert_eq!(engines.len(), 2);
+    let first = engines[0].descriptor();
+    assert_eq!(first.provider.as_str(), "example");
+    assert_eq!(first.cadence.target, Duration::from_mins(30));
+    assert_eq!(engines[1].descriptor().provider.as_str(), "scraper");
+}
+
+#[test]
+fn from_toml_accepts_the_legacy_single_provider_file() {
+    let engines = declarative::from_toml(include_str!("../../../docs/provider.example.toml"))
+        .expect("example parses");
+    assert_eq!(engines.len(), 1);
+    let desc = engines[0].descriptor();
+    assert_eq!(desc.provider.as_str(), "example");
+    assert_eq!(desc.display_name, "Example Fiction Site");
+    assert_eq!(desc.cadence.target, Duration::from_mins(30));
+    assert!((desc.rate.requests_per_second - 0.5).abs() < 1e-9);
+    assert_eq!(desc.rate.burst, 1);
+    assert_eq!(desc.rate.max_concurrent, 1);
+}
+
+#[test]
+fn from_toml_reports_clear_errors() {
+    let bad = declarative::from_toml("name = ")
+        .err()
+        .expect("malformed TOML");
+    assert!(matches!(bad, Error::InvalidInput(ref m) if m.contains("declarative provider TOML")));
+
+    let unsupported = declarative::from_toml(
+        "name = \"c\"\nhomepage = \"https://c.test\"\nkind = \"comic\"\n[scrape]\nchapter_list_selector = \"a\"",
+    )
+    .err().expect("declarative providers are text-only");
+    assert!(matches!(unsupported, Error::InvalidInput(ref m) if m.contains("text-only")));
+
+    let interval = declarative::from_toml(
+        "name = \"d\"\nhomepage = \"https://d.test\"\n[scrape]\nchapter_list_selector = \"a\"\n[poll]\ninterval = \"soon\"",
+    )
+    .err().expect("interval must be a duration");
+    assert!(matches!(interval, Error::InvalidInput(ref m) if m.contains("poll.interval")));
+
+    let empty = declarative::from_toml("").err().expect("no provider");
+    assert!(matches!(empty, Error::InvalidInput(_)));
+}
+
+#[test]
+fn parse_interval_accepts_go_style_durations() {
+    let base = "name = \"e\"\nhomepage = \"https://e.test\"\n[scrape]\nchapter_list_selector = \"a\"\n[poll]\n";
+    for (text, expected) in [
+        ("15m", Duration::from_mins(15)),
+        ("1h", Duration::from_hours(1)),
+        ("90s", Duration::from_secs(90)),
+        ("2", Duration::from_mins(2)),
+        ("500ms", Duration::from_millis(500)),
+    ] {
+        let specs = declarative::parse_specs(&format!("{base}interval = \"{text}\""))
+            .expect("interval parses");
+        assert_eq!(specs[0].poll_interval, Some(expected), "{text}");
     }
 }
 

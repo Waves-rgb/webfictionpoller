@@ -1,8 +1,6 @@
 //! The declarative TOML engine: RSS-and-CSS-selector sites without code.
 //!
-//! One engine per `[[provider]]` table (the legacy format is one provider per
-//! file — see `docs/provider.example.toml` and `internal/plugin/
-//! declarative.go`). Unlike the legacy engine, whose biggest defect was that
+//! Unlike the legacy engine, whose biggest defect was that
 //! TOML providers were never polled at all, this one implements [`Engine::list`]
 //! fully:
 //!
@@ -18,14 +16,10 @@
 //! - **Search**: none — declarative engines are read-only scrapers, and the
 //!   capabilities say so truthfully.
 //!
-//! **Dependency note:** TOML parsing needs the `toml` crate, which the
-//! workspace pins (=1.2.3) but `wf-engines/Cargo.toml` does not list and this
-//! crate must not edit. [`from_toml`] therefore returns a clear error until
-//! the integrator adds `toml.workspace = true` and replaces [`parse_specs`]
-//! with a `toml::from_str` call (the [`Spec`] fields match the TOML keys one
-//! to one, so that is a ten-line change). Everything downstream of the
-//! parsing — validation, the engine, selectors, RSS, conditional polls — is
-//! implemented and tested here against `Spec` values directly.
+//! **File formats:** a file is either one provider (the legacy layout in
+//! `docs/provider.example.toml`: `name`/`homepage` at the top level plus
+//! `[poll]`, `[scrape]`, `[rate]`) or several (`[[provider]]` tables with the
+//! same keys), so existing `data/providers/*.toml` files load unchanged.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -129,32 +123,141 @@ impl Spec {
     }
 }
 
-/// Parses TOML source into provider specs.
-///
-/// **Stub:** the workspace pins `toml =1.2.3` but `wf-engines/Cargo.toml`
-/// (which this crate must not edit) does not declare it. With the dependency
-/// added, this is the whole implementation:
-///
-/// ```text
-/// toml::from_str::<Vec<SpecToml>>(src).map(|v| v.iter().map(Spec::from).collect())
-/// ```
-///
-/// (one `[[provider]]` array-of-tables entry per engine, with the field
-/// names matching `docs/provider.example.toml`).
-pub fn parse_specs(src: &str) -> Result<Vec<Spec>> {
-    Err(Error::InvalidInput(format!(
-        "declarative TOML parsing needs the `toml` crate (workspace pin =1.2.3), \
-         which crates/wf-engines/Cargo.toml does not declare; add \
-         `toml.workspace = true` and parse [[provider]] tables into \
-         declarative::Spec ({src_len} bytes of TOML provided)",
-        src_len = src.len()
-    )))
+/// TOML wire format of one provider (keys match `docs/provider.example.toml`).
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(default)]
+struct SpecToml {
+    name: String,
+    display_name: String,
+    homepage: String,
+    kind: Option<String>,
+    poll: PollToml,
+    scrape: ScrapeToml,
+    rate: RateToml,
 }
 
-/// Builds engines from TOML source: one engine per `[[provider]]` table.
-///
-/// Until the `toml` dependency lands (see [`parse_specs`]) this returns the
-/// dependency error; validation and construction of each engine already work.
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(default)]
+struct PollToml {
+    rss_feed_template: String,
+    interval: Option<String>,
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(default)]
+struct ScrapeToml {
+    series_title_selector: String,
+    series_author_selector: String,
+    series_summary_selector: String,
+    chapter_list_selector: String,
+    chapter_title_selector: String,
+    chapter_content_selector: String,
+    chapter_url_attribute: String,
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(default)]
+struct RateToml {
+    requests_per_second: f64,
+    burst: u32,
+    concurrency: u32,
+}
+
+/// A file holding several providers (`[[provider]]` tables).
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(default)]
+struct MultiToml {
+    provider: Vec<SpecToml>,
+}
+
+/// Parses a Go-style interval (`"30m"`, `"1h"`, `"90s"`, `"500ms"`); a bare
+/// number means minutes.
+fn parse_interval(value: &str) -> Result<Duration> {
+    let value = value.trim();
+    let split = value
+        .find(|c: char| c.is_ascii_alphabetic())
+        .unwrap_or(value.len());
+    let (number, unit) = value.split_at(split);
+    let bad = || {
+        Error::InvalidInput(format!(
+            "poll.interval {value:?}: expected a duration such as \"30m\""
+        ))
+    };
+    let n: f64 = number.trim().parse().map_err(|_| bad())?;
+    let unit = unit.trim().to_ascii_lowercase();
+    let seconds = match unit.as_str() {
+        "" | "m" | "min" | "mins" | "minutes" => n * 60.0,
+        "h" | "hr" | "hrs" | "hours" => n * 3600.0,
+        "s" | "sec" | "secs" | "seconds" => n,
+        "ms" => n / 1000.0,
+        _ => return Err(bad()),
+    };
+    if !seconds.is_finite() || seconds < 0.0 {
+        return Err(bad());
+    }
+    Ok(Duration::from_secs_f64(seconds))
+}
+
+impl TryFrom<SpecToml> for Spec {
+    type Error = Error;
+
+    fn try_from(t: SpecToml) -> Result<Self> {
+        if let Some(kind) = t.kind.as_deref().map(str::trim)
+            && !kind.is_empty()
+            && kind != "text"
+        {
+            return Err(Error::InvalidInput(format!(
+                "provider {:?}: kind {kind:?} is unsupported (declarative providers are text-only)",
+                t.name
+            )));
+        }
+        let poll_interval = t.poll.interval.as_deref().map(parse_interval).transpose()?;
+        Ok(Self {
+            name: t.name,
+            display_name: t.display_name,
+            homepage: t.homepage,
+            rss_feed_template: t.poll.rss_feed_template,
+            poll_interval,
+            series_title_selector: t.scrape.series_title_selector,
+            series_author_selector: t.scrape.series_author_selector,
+            series_summary_selector: t.scrape.series_summary_selector,
+            chapter_list_selector: t.scrape.chapter_list_selector,
+            chapter_title_selector: t.scrape.chapter_title_selector,
+            chapter_content_selector: t.scrape.chapter_content_selector,
+            chapter_url_attribute: t.scrape.chapter_url_attribute,
+            requests_per_second: t.rate.requests_per_second,
+            burst: t.rate.burst,
+            concurrency: t.rate.concurrency,
+        })
+    }
+}
+
+/// Parses TOML source into provider specs: every `[[provider]]` table, or the
+/// whole file when it is a single legacy-layout provider.
+pub fn parse_specs(src: &str) -> Result<Vec<Spec>> {
+    let parse = |msg: &'static str| {
+        toml::from_str::<MultiToml>(src)
+            .map_err(|e| Error::InvalidInput(format!("declarative provider TOML ({msg}): {e}")))
+    };
+    let multi = parse("checking for [[provider]] tables")?;
+    let raw: Vec<SpecToml> = if multi.provider.is_empty() {
+        vec![
+            toml::from_str(src)
+                .map_err(|e| Error::InvalidInput(format!("declarative provider TOML: {e}")))?,
+        ]
+    } else {
+        multi.provider
+    };
+    if raw.is_empty() {
+        return Err(Error::InvalidInput(
+            "declarative provider TOML: no provider defined (expected `name`/`homepage` or [[provider]] tables)".into(),
+        ));
+    }
+    raw.into_iter().map(Spec::try_from).collect()
+}
+
+/// Builds engines from TOML source (see [`parse_specs`] for the accepted
+/// layouts). Each spec gets its defaults and is validated before construction.
 pub fn from_toml(src: &str) -> wf_core::Result<Vec<std::sync::Arc<dyn Engine>>> {
     let specs = parse_specs(src)?;
     specs
@@ -777,17 +880,25 @@ mod tests {
     }
 
     #[test]
-    fn from_toml_reports_the_missing_dependency_until_it_lands() {
-        let src = "name = \"example\"\nhomepage = \"https://x.test\"\n";
-        match from_toml(src) {
+    fn from_toml_validates_the_single_provider_layout() {
+        // Legacy layout: one provider per file. A provider with neither a feed
+        // template nor a chapter-list selector must fail validation by name.
+        let bare = "name = \"example\"\nhomepage = \"https://x.test\"\n";
+        match from_toml(bare) {
             Err(Error::InvalidInput(msg)) => {
-                assert!(msg.contains("toml"), "the error names the fix: {msg}");
+                assert!(msg.contains("\"example\""), "names the provider: {msg}");
+                assert!(msg.contains("rss_feed_template"), "names the fix: {msg}");
             }
-            Err(other) => panic!("expected the dependency error, got {other}"),
-            Ok(engines) => panic!(
-                "expected the dependency error, got engines: {engines_len}",
-                engines_len = engines.len()
-            ),
+            Err(other) => panic!("expected a validation error, got {other:?}"),
+            Ok(engines) => panic!("expected a validation error, got {} engines", engines.len()),
         }
+
+        let ok = "name = \"example\"\nhomepage = \"https://x.test\"\n[poll]\nrss_feed_template = \"https://x.test/rss/{id}\"\ninterval = \"45m\"\n";
+        let engines = from_toml(ok).expect("valid single provider");
+        assert_eq!(engines.len(), 1);
+        assert_eq!(
+            engines[0].descriptor().cadence.target,
+            Duration::from_mins(45)
+        );
     }
 }
