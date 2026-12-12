@@ -168,13 +168,42 @@ impl Render for Plate<'_> {
 #[derive(Debug, Clone)]
 pub enum FactSeg {
     Text(String),
+    /// A fact that yields first on a narrow screen (the size of a part).
+    Minor(String),
     Hiatus,
     /// Emphasised lead segment (`resume · 62% in`).
     Lead(String),
 }
 
+/// Joins the items of a wrapping dotted line (the fact line, a degraded
+/// source line). Such a line is a wrapping flex line, which breaks only
+/// between its items; an item on its own, a separator could start a row
+/// (`· updated 2 h ago`). So each item carries the separator that follows
+/// it, and the last item carries none. An item pairs an extra class (or an
+/// empty string) with its content.
+fn dotted(items: &[(&str, Markup)]) -> Markup {
+    let last = items.len().saturating_sub(1);
+    html! {
+        @for (i, (extra, item)) in items.iter().enumerate() {
+            @let class = if extra.is_empty() {
+                "dotted__item".to_string()
+            } else {
+                format!("dotted__item {extra}")
+            };
+            span class=(class) {
+                (item)
+                @if i < last {
+                    span.fact__sep aria-hidden="true" { "·" }
+                }
+            }
+        }
+    }
+}
+
 /// The fact line: 13px secondary ink, segments separated by spaced middots,
-/// no repeated labels, no colons.
+/// no repeated labels, no colons. Each segment is an item of a wrapping
+/// dotted line and carries the separator that follows it, so the minor fact
+/// takes its dot with it when the phone drops it.
 #[derive(Debug, Clone)]
 pub struct FactLine {
     pub segments: Vec<FactSeg>,
@@ -182,19 +211,18 @@ pub struct FactLine {
 
 impl Render for FactLine {
     fn render(&self) -> Markup {
+        let items = self
+            .segments
+            .iter()
+            .map(|seg| match seg {
+                FactSeg::Text(text) => ("", html! { span { (text) } }),
+                FactSeg::Lead(text) => ("", html! { span.fact__lead { (text) } }),
+                FactSeg::Minor(text) => ("fact__minor", html! { span { (text) } }),
+                FactSeg::Hiatus => ("", html! { span.hiatus { "on hiatus" } }),
+            })
+            .collect::<Vec<_>>();
         html! {
-            p.fact {
-                @for (i, seg) in self.segments.iter().enumerate() {
-                    @if i > 0 {
-                        span.fact__sep aria-hidden="true" { "·" }
-                    }
-                    @match seg {
-                        FactSeg::Text(text) => span { (text) }
-                        FactSeg::Lead(text) => span.fact__lead { (text) }
-                        FactSeg::Hiatus => span.hiatus { "on hiatus" }
-                    }
-                }
-            }
+            p.fact { (dotted(&items)) }
         }
     }
 }
@@ -429,13 +457,20 @@ impl Render for DegradedLine<'_> {
     fn render(&self) -> Markup {
         html! {
             div.srcline role="status" {
-                span {
-                    (format!("{} is slow · {} works waiting", self.source, self.works_waiting))
-                }
-                span.fact__sep aria-hidden="true" { "·" }
-                button.srcline__retry type="button" data-row-action="retry-source" {
-                    "Retry"
-                }
+                (dotted(&[
+                    (
+                        "",
+                        html! { span {
+                            (format!("{} is slow · {} works waiting", self.source, self.works_waiting))
+                        } },
+                    ),
+                    (
+                        "",
+                        html! { button.srcline__retry type="button" data-row-action="retry-source" {
+                            "Retry"
+                        } },
+                    ),
+                ]))
             }
         }
     }
@@ -494,10 +529,61 @@ mod tests {
         }
         .render()
         .into_string();
-        assert!(html.contains("fact__sep"));
-        assert!(html.contains("on hiatus"));
-        assert!(html.contains("fact__lead"));
+        // Each segment is an item carrying the separator that follows it.
+        assert_eq!(
+            html,
+            "<p class=\"fact\">\
+             <span class=\"dotted__item\"><span>ErraticErrata</span><span class=\"fact__sep\" aria-hidden=\"true\">·</span></span>\
+             <span class=\"dotted__item\"><span>Royal Road</span><span class=\"fact__sep\" aria-hidden=\"true\">·</span></span>\
+             <span class=\"dotted__item\"><span class=\"hiatus\">on hiatus</span><span class=\"fact__sep\" aria-hidden=\"true\">·</span></span>\
+             <span class=\"dotted__item\"><span>updated 3 weeks ago</span><span class=\"fact__sep\" aria-hidden=\"true\">·</span></span>\
+             <span class=\"dotted__item\"><span class=\"fact__lead\">resume · 62% in</span></span>\
+             </p>"
+        );
         assert!(!html.contains("style="));
+    }
+
+    /// A separator that is an item of its own can start a row, so every
+    /// separator sits inside the item it follows; the minor fact is that
+    /// item, dot included.
+    #[test]
+    fn a_separator_never_stands_on_its_own() {
+        let html = FactLine {
+            segments: vec![
+                FactSeg::Text("nobody103".into()),
+                FactSeg::Minor("812,405 words".into()),
+                FactSeg::Text("updated 2 h ago".into()),
+            ],
+        }
+        .render()
+        .into_string();
+        assert!(
+            html.contains(
+                "<span class=\"dotted__item fact__minor\"><span>812,405 words</span>\
+                 <span class=\"fact__sep\" aria-hidden=\"true\">·</span></span>"
+            ),
+            "{html}"
+        );
+        assert_eq!(html.matches("dotted__item").count(), 3, "{html}");
+        assert_eq!(html.matches("fact__sep").count(), 2, "{html}");
+    }
+
+    #[test]
+    fn a_degraded_line_keeps_its_dot_with_the_message() {
+        let html = DegradedLine {
+            source: "Dreamy Translations",
+            works_waiting: 4,
+        }
+        .render()
+        .into_string();
+        assert!(
+            html.contains(
+                "<span class=\"dotted__item\"><span>Dreamy Translations is slow · 4 works waiting</span>\
+                 <span class=\"fact__sep\" aria-hidden=\"true\">·</span></span>\
+                 <span class=\"dotted__item\"><button class=\"srcline__retry\" type=\"button\" data-row-action=\"retry-source\">Retry</button></span>"
+            ),
+            "{html}"
+        );
     }
 
     #[test]

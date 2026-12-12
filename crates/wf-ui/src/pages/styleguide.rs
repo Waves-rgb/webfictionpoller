@@ -484,7 +484,7 @@ fn fact_lines() -> Markup {
                 FactSeg::Text("nobody103".into()),
                 FactSeg::Text("Royal Road".into()),
                 FactSeg::Text("46 of 62 read".into()),
-                FactSeg::Text("812,405 words".into()),
+                FactSeg::Minor("812,405 words".into()),
                 FactSeg::Text("updated 2 h ago".into()),
                 FactSeg::Text("+1 new".into()),
             ] })
@@ -492,7 +492,7 @@ fn fact_lines() -> Markup {
                 FactSeg::Text("Naoya Matsumoto".into()),
                 FactSeg::Text("MangaDex".into()),
                 FactSeg::Text("chapter 47 read".into()),
-                FactSeg::Text("19 pages".into()),
+                FactSeg::Minor("19 pages".into()),
                 FactSeg::Text("updated 6 h ago".into()),
                 FactSeg::Text("+3 new".into()),
             ] })
@@ -500,7 +500,7 @@ fn fact_lines() -> Markup {
                 FactSeg::Text("Wildbow".into()),
                 FactSeg::Text("SpaceBattles".into()),
                 FactSeg::Lead("resume · 62% in".into()),
-                FactSeg::Text("1,680,000 words".into()),
+                FactSeg::Minor("1,680,000 words".into()),
             ] })
             (FactLine { segments: vec![
                 FactSeg::Text("ErraticErrata".into()),

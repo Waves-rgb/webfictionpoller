@@ -5,7 +5,7 @@
 use maud::{Markup, Render, html};
 
 use crate::components::button::Button;
-use crate::glyphs::Glyph;
+use crate::glyphs::{Caret, Glyph};
 
 /// A `<dialog>`-based modal: focus-trapped and `aria-modal` by the platform.
 /// Reserved for destructive confirmations.
@@ -246,7 +246,12 @@ impl Render for Menu<'_> {
                     @if let Some(glyph) = self.glyph {
                         span class=(trigger_class) { (glyph) }
                     } @else if self.text_trigger {
-                        span.btn.btn--quiet { (self.label) }
+                        // The caret says the name opens something; without
+                        // it the trigger reads as a stray label.
+                        span.btn.btn--quiet.btn--menu {
+                            (self.label)
+                            (Caret)
+                        }
                     }
                 }
                 div class=(align_class) role="menu" {
@@ -336,6 +341,10 @@ mod tests {
         assert!(html.contains("data-theme-choice=\"night\""));
         assert!(html.contains("data-theme-choice=\"day\""));
         assert!(html.contains("data-theme-choice=\"auto\""));
-        assert!(html.contains("btn btn--quiet"));
+        assert!(html.contains("btn btn--quiet btn--menu"));
+        assert!(
+            html.contains("glyph--caret"),
+            "a text trigger shows a caret"
+        );
     }
 }

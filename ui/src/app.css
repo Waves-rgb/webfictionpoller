@@ -248,6 +248,11 @@
   h4 {
     font-weight: 700;
     line-height: 1.3;
+    text-wrap: balance;
+  }
+
+  p {
+    text-wrap: pretty;
   }
 
   button,
@@ -619,6 +624,19 @@
   .glyph {
     width: 16px;
     height: 16px;
+    flex: none;
+  }
+
+  /* A menu named in text says so with the select's chevron after its name. */
+  .btn--menu {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .glyph--caret {
+    width: 10px;
+    height: 10px;
     flex: none;
   }
 
@@ -1378,6 +1396,9 @@
     font-size: var(--text-15);
     color: var(--ink-2);
     line-height: 1.3;
+    /* On the phone the line folds in two; folded evenly it keeps the
+     * totals in one piece. */
+    text-wrap: balance;
   }
 
   .masthead__rule {
@@ -1397,9 +1418,67 @@
     font-size: var(--text-15);
   }
 
+  /* On the phone the toolbar is a grid of three rows: the search; the source
+   * filter, the unread switch and the rendition; the sort and the actions. */
   @media (width < 64rem) {
     .toolbar {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto auto;
+      column-gap: 8px;
       padding: 12px 16px;
+    }
+
+    .toolbar__search {
+      grid-column: 1 / -1;
+      grid-row: 1;
+    }
+
+    .toolbar__source {
+      grid-column: 1;
+      grid-row: 2;
+    }
+
+    .toolbar__unread {
+      grid-column: 2;
+      grid-row: 2;
+    }
+
+    .toolbar__theme {
+      grid-column: 3;
+      grid-row: 2;
+    }
+
+    .toolbar__sort {
+      grid-column: 1;
+      grid-row: 3;
+      justify-self: start;
+    }
+
+    .toolbar__spacer {
+      display: none;
+    }
+
+    .toolbar__mark {
+      grid-column: 2;
+      grid-row: 3;
+    }
+
+    .toolbar__check {
+      grid-column: 3;
+      grid-row: 3;
+    }
+
+    /* The source filter fills its cell, and gives text back when the cell
+     * is narrower than the longest source name. */
+    .toolbar__source .select-wrap {
+      display: flex;
+      width: 100%;
+    }
+
+    .toolbar__source .select {
+      width: 100%;
+      min-width: 0;
+      text-overflow: ellipsis;
     }
   }
 
@@ -1495,8 +1574,13 @@
     animation: file-in 200ms ease-out both;
   }
 
+  /* Only a row filing out clips its content. At any other time the clip
+   * would cut off the row's own menu, which opens over the rows below. */
   .irow-clip {
     min-height: 0;
+  }
+
+  .irow-wrap--out .irow-clip {
     overflow: hidden;
   }
 
@@ -1510,11 +1594,21 @@
     border-bottom: 1px solid var(--rule-faint);
   }
 
+  /* On the phone the row has two columns, and its menu sits over the first
+   * title line at the trailing corner: the fact line keeps the whole width
+   * of the row and holds to two lines. */
   @media (width < 64rem) {
     .irow {
+      --irow-pt: 5px;
+      position: relative;
+      grid-template-columns: auto 1fr;
       gap: 12px;
       min-height: 44px;
-      padding: 5px 0;
+      padding: var(--irow-pt) 0;
+    }
+
+    .irow__title {
+      padding-right: 52px;
     }
   }
 
@@ -1575,8 +1669,25 @@
     color: var(--ink-2);
   }
 
+  /* A wrapping flex line breaks only between its items, so a separator that
+   * is an item on its own can start a row (`· updated 2 h ago`). In the
+   * lines that wrap (the fact line, a degraded source line) each item
+   * carries the separator that follows it. */
+  .dotted__item {
+    display: flex;
+    align-items: baseline;
+  }
+
   .fact__sep {
     padding: 0 6px;
+  }
+
+  /* The size of a part is the first fact the phone does without, so a fact
+   * line holds to two lines. It takes its separator with it. */
+  @media (width < 64rem) {
+    .fact__minor {
+      display: none;
+    }
   }
 
   /* Desktop row actions appear at the end of the fact line while the row is
@@ -1610,9 +1721,12 @@
   }
 
   @media (width < 64rem) {
+    /* The 44px button, centred on the first title line. */
     .irow__menu {
       display: block;
-      position: relative;
+      position: absolute;
+      top: calc(var(--irow-pt) + var(--text-17) * 1.3 / 2 - 22px);
+      right: 0;
     }
   }
 
@@ -1663,6 +1777,13 @@
   .menu--left {
     right: auto;
     left: 0;
+  }
+
+  /* Room for the bottom bar when a menu scrolls into view. */
+  @media (width < 64rem) {
+    .menu {
+      scroll-margin-bottom: calc(56px + env(safe-area-inset-bottom));
+    }
   }
 
   .menu-item {

@@ -1,8 +1,9 @@
 //! The authored glyph set.
 //!
-//! The world communicates in type; these three marks exist only where a text
+//! The world communicates in type; these marks exist only where a text
 //! label cannot fit (a per-row menu trigger, a dialog close, the select
-//! chevron). One consistent 1.5 stroke on a 24 grid, drawn here — no icon
+//! chevron) or where a text label needs to say it opens something (the
+//! caret after a menu's name). One consistent 1.5 stroke on a 24 grid, drawn here — no icon
 //! library, no emoji, no Unicode stand-ins. All are decorative: carriers of
 //! an adjacent text label or `aria-label`.
 
@@ -60,6 +61,22 @@ impl Render for Glyph {
     }
 }
 
+/// The downward angle that follows a menu's name, saying it opens
+/// something. The select's chevron at the select's size.
+pub struct Caret;
+
+impl Render for Caret {
+    fn render(&self) -> Markup {
+        html! {
+            svg class="glyph glyph--caret" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                stroke-width="1.5" stroke-linecap="square" aria-hidden="true" focusable="false"
+            {
+                (maud::PreEscaped(Glyph::ChevronDown.body()))
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -79,5 +96,9 @@ mod tests {
             assert!(html.contains("viewBox=\"0 0 24 24\""));
             assert!(!html.contains("style="));
         }
+        let caret = Caret.render().into_string();
+        assert!(caret.starts_with("<svg"));
+        assert!(caret.contains("glyph--caret"));
+        assert!(caret.contains("aria-hidden=\"true\""));
     }
 }

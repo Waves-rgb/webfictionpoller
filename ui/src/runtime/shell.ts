@@ -3,6 +3,8 @@
  * All delegation-based; the server only adds data attributes.
  */
 
+import { prefersReducedMotion } from './media';
+
 const RAIL_KEY = 'wfp.rail';
 
 export function initShell(): void {
@@ -46,6 +48,25 @@ export function initShell(): void {
       }
     }
   });
+
+  // A menu that opens low in the viewport scrolls into view; the menu's
+  // scroll margin keeps it clear of the bottom bar.
+  document.addEventListener(
+    'toggle',
+    (e) => {
+      const details = e.target;
+      if (
+        details instanceof HTMLDetailsElement &&
+        details.matches('details[data-menu]') &&
+        details.open
+      ) {
+        details
+          .querySelector('.menu')
+          ?.scrollIntoView({ block: 'nearest', behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
+      }
+    },
+    true,
+  );
 
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;

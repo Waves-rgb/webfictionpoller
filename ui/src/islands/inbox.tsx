@@ -23,6 +23,8 @@ interface RowData {
   facts: string[];
   hiatusAt: number | null;
   leadAt: number | null;
+  /** The fact the phone does without (the size of a part). */
+  sizeAt: number | null;
   unread: boolean;
   newParts: number;
   readerHref: string;
@@ -610,41 +612,54 @@ function rowMatches(row: RowData, f: Filters): boolean {
 
 // ------------------------------------------------------------------ view
 
+// The same structure the server renders (`dotted` in components/inbox.rs):
+// a fact line is a wrapping flex line, which breaks only between its items,
+// so each segment is an item carrying the separator that follows it. A row
+// can then only break after a dot, and the phone drops the minor fact
+// together with its dot.
 function FactSegments({ row }: { row: RowData }) {
-  const nodes: preact.ComponentChildren[] = [];
+  const segments: { node: preact.VNode; minor: boolean }[] = [];
   row.facts.forEach((fact, i) => {
     if (row.hiatusAt === i) {
-      nodes.push(
-        <span class="hiatus" key={`h${i}`}>
-          on hiatus
-        </span>,
-        <span class="fact__sep" aria-hidden="true" key={`hs${i}`}>
-          ·
-        </span>,
-      );
+      segments.push({
+        node: (
+          <span class="hiatus" key={`h${i}`}>
+            on hiatus
+          </span>
+        ),
+        minor: false,
+      });
     }
-    nodes.push(
-      <span class={row.leadAt === i ? 'fact__lead' : undefined} key={`f${i}`}>
-        {fact}
-      </span>,
-    );
-    const isLast = i === row.facts.length - 1 && row.hiatusAt !== row.facts.length;
-    if (!isLast) {
-      nodes.push(
-        <span class="fact__sep" aria-hidden="true" key={`sep${i}`}>
-          ·
-        </span>,
-      );
-    }
+    segments.push({
+      node: (
+        <span class={row.leadAt === i ? 'fact__lead' : undefined} key={`f${i}`}>
+          {fact}
+        </span>
+      ),
+      minor: row.sizeAt === i,
+    });
   });
   if (row.hiatusAt === row.facts.length) {
-    nodes.push(
-      <span class="hiatus" key="h-end">
-        on hiatus
-      </span>,
-    );
+    segments.push({
+      node: (
+        <span class="hiatus" key="h-end">
+          on hiatus
+        </span>
+      ),
+      minor: false,
+    });
   }
-  return nodes;
+  const last = segments.length - 1;
+  return segments.map(({ node, minor }, i) => (
+    <span class={minor ? 'dotted__item fact__minor' : 'dotted__item'} key={`s${i}`}>
+      {node}
+      {i < last && (
+        <span class="fact__sep" aria-hidden="true" key="sep">
+          ·
+        </span>
+      )}
+    </span>
+  ));
 }
 
 function MoreGlyph() {

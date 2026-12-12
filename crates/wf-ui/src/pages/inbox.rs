@@ -181,10 +181,13 @@ pub struct RowVm {
     /// The source's display name (custom providers carry their own).
     pub source_label: String,
     /// Fact segments in order; `hiatus_at` marks where the hiatus box sits,
-    /// `lead_at` marks the emphasised segment (`resume · 62% in`).
+    /// `lead_at` marks the emphasised segment (`resume · 62% in`) and
+    /// `size_at` the one that yields first on a narrow screen (the size of a
+    /// part).
     pub facts: Vec<String>,
     pub hiatus_at: Option<usize>,
     pub lead_at: Option<usize>,
+    pub size_at: Option<usize>,
     pub unread: bool,
     pub new_parts: u32,
     pub reader_href: String,
@@ -383,6 +386,7 @@ fn row_json(row: &RowVm) -> serde_json::Value {
         "facts": row.facts,
         "hiatusAt": row.hiatus_at,
         "leadAt": row.lead_at,
+        "sizeAt": row.size_at,
         "unread": row.unread,
         "newParts": row.new_parts,
         "readerHref": row.reader_href,
@@ -426,6 +430,7 @@ impl Arrival {
         let mut facts: Vec<String> = vec![self.author.to_string(), source_label.clone()];
         let mut hiatus_at = None;
         let mut lead_at = None;
+        let mut size_at = None;
         if let Some(resume_pct) = self.resume_pct {
             lead_at = Some(facts.len());
             facts.push(format!("resume · {resume_pct}% in"));
@@ -434,6 +439,7 @@ impl Arrival {
             facts.push(progress.to_string());
         }
         if let Some(size) = self.size_text {
+            size_at = Some(facts.len());
             facts.push(size.to_string());
         }
         if self.hiatus {
@@ -455,6 +461,7 @@ impl Arrival {
             facts,
             hiatus_at,
             lead_at,
+            size_at,
             unread: self.unread,
             new_parts: self.new_parts,
             reader_href: self.reader_href.to_string(),
@@ -1110,6 +1117,8 @@ fn row_view(row: &RowVm, pending: bool) -> Markup {
         }
         if row.lead_at == Some(i) {
             segments.push(FactSeg::Lead(fact.clone()));
+        } else if row.size_at == Some(i) {
+            segments.push(FactSeg::Minor(fact.clone()));
         } else {
             segments.push(FactSeg::Text(fact.clone()));
         }
@@ -1173,34 +1182,43 @@ fn toolbar(query: &InboxQuery, unread: u32) -> Markup {
                     .value(&query.q)
                     .aria_label("Search the inbox"))
             }
-            (Select::new(
-                "inbox-source",
-                "source",
-                sources
-                    .iter()
-                    .map(|(value, label)| {
-                        SelectOption::new(value, label).selected(*value == selected_source)
-                    })
-                    .collect(),
-            )
-            .aria_label("Source"))
-            (Checkbox::new("inbox-unread", "unread", "Unread only")
-                .checked(query.unread)
-                .large(true))
-            (Select::new("inbox-sort", "sort", {
-                vec![
-                    SelectOption::new("newest", "Newest").selected(selected_sort == "newest"),
-                    SelectOption::new("title", "Title A to Z").selected(selected_sort == "title"),
-                    SelectOption::new("source", "Source").selected(selected_sort == "source"),
-                ]
-            })
-            .aria_label("Sort"))
+            // The wrappers carry the phone row order (see `.toolbar`).
+            span.toolbar__source {
+                (Select::new(
+                    "inbox-source",
+                    "source",
+                    sources
+                        .iter()
+                        .map(|(value, label)| {
+                            SelectOption::new(value, label).selected(*value == selected_source)
+                        })
+                        .collect(),
+                )
+                .aria_label("Source"))
+            }
+            span.toolbar__unread {
+                (Checkbox::new("inbox-unread", "unread", "Unread only")
+                    .checked(query.unread)
+                    .large(true))
+            }
+            span.toolbar__sort {
+                (Select::new("inbox-sort", "sort", {
+                    vec![
+                        SelectOption::new("newest", "Newest").selected(selected_sort == "newest"),
+                        SelectOption::new("title", "Title A to Z").selected(selected_sort == "title"),
+                        SelectOption::new("source", "Source").selected(selected_sort == "source"),
+                    ]
+                })
+                .aria_label("Sort"))
+            }
             span.toolbar__spacer {}
-            (mark_all_read_trigger(unread))
-            (Button::primary("Check now").loading_label("Checking…").submit())
+            span.toolbar__mark { (mark_all_read_trigger(unread)) }
+            span.toolbar__check {
+                (Button::primary("Check now").loading_label("Checking…").submit())
+            }
             // Phone rendition control: the desktop rail carries the same
             // three choices at its foot.
-            div.phone-only {
+            div.phone-only.toolbar__theme {
                 (Menu::text_trigger(
                     "Theme",
                     &[
@@ -1570,6 +1588,81 @@ mod tests {
             inbox_shell_at(ThemePref::Fixed(Theme::Day), "", &all_read, false, now).into_string();
         assert!(html.contains("data-theme=\"day\""));
         assert!(html.contains("0</span> stories"));
+    }
+
+    /// The island re-renders the roll from `island_json`, so a field it
+    /// declares that the payload leaves out comes back `undefined` — the
+    /// phone showed word counts again that way. Both lists are written by
+    /// hand; this holds them together, in both directions.
+    #[test]
+    fn the_island_declares_exactly_what_the_payload_carries() {
+        /// The field names of one `interface` in the island source, or none
+        /// when the island no longer declares it.
+        fn fields(source: &str, interface: &str) -> Vec<String> {
+            let open = format!("interface {interface} {{");
+            let Some((_, body)) = source.split_once(&open) else {
+                return Vec::new();
+            };
+            let body = body.split_once('}').map_or("", |(body, _)| body);
+            let mut names: Vec<String> = body
+                .lines()
+                .map(str::trim)
+                .filter(|line| {
+                    !line.is_empty()
+                        && !line.starts_with("/**")
+                        && !line.starts_with('*')
+                        && !line.starts_with("//")
+                })
+                .map(|line| {
+                    line.split_once(':')
+                        .map_or(line, |(name, _)| name)
+                        .trim_end_matches('?')
+                        .to_string()
+                })
+                .collect();
+            names.sort();
+            names
+        }
+
+        /// The keys of one object in the payload, or none when the payload
+        /// has no object there.
+        fn keys(payload: &serde_json::Value, path: &str) -> Vec<String> {
+            let mut keys: Vec<String> = payload
+                .pointer(path)
+                .and_then(serde_json::Value::as_object)
+                .map_or_else(Vec::new, |object| object.keys().cloned().collect());
+            keys.sort();
+            keys
+        }
+
+        let source = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../ui/src/islands/inbox.tsx"
+        ))
+        .expect("the island source sits beside the crate");
+
+        let payload: serde_json::Value =
+            serde_json::from_str(&demonstration_inbox(friday_noon()).island_json(true))
+                .expect("the payload is JSON");
+        for (interface, path) in [
+            ("InboxData", ""),
+            ("IssueData", "/issue"),
+            ("RowData", "/resume"),
+            ("GroupData", "/groups/0"),
+            ("DegradedData", "/degraded"),
+            ("Endpoints", "/endpoints"),
+        ] {
+            assert_eq!(
+                fields(&source, interface),
+                keys(&payload, path),
+                "{interface} at `{path}` (an empty side means it is gone)"
+            );
+        }
+        assert_eq!(
+            fields(&source, "RowData"),
+            keys(&payload, "/groups/0/rows/0"),
+            "a roll row carries what the resume row carries"
+        );
     }
 
     /// Render cost of a full 60-row issue. Target: under 2 ms per render.
