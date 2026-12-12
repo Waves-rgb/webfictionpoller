@@ -68,9 +68,15 @@ pub async fn app() -> TestApp {
         search: Some(search.clone()),
         content: Some(content.clone()),
     };
-    let state = WebState::build(store, blobs, config, ports)
-        .await
-        .expect("state");
+    let state = WebState::build_with(
+        store,
+        blobs,
+        config,
+        ports,
+        Arc::new(wf_engines::RegistryBuild::builtin().registry),
+    )
+    .await
+    .expect("state");
     let router = wf_web::router(&state);
     TestApp {
         state,

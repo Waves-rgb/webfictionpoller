@@ -5430,6 +5430,8 @@ dependencies = [
  "uuid",
  "wf-content",
  "wf-core",
+ "wf-engine",
+ "wf-engines",
  "wf-store",
 ]
 

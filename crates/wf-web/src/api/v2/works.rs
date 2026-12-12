@@ -196,8 +196,9 @@ pub async fn add_source(
 ) -> Result<Response, ApiError> {
     let work_id = WorkId(id);
     let work = work_or_404(&state, work_id).await.map_err(ApiError::from)?;
-    let identity = crate::interchange::normalize(&body.url, body.provider.as_deref())
-        .map_err(ApiError::from)?;
+    let identity =
+        crate::interchange::normalize(&state.registry, &body.url, body.provider.as_deref())
+            .map_err(ApiError::from)?;
     if state
         .store
         .sources()

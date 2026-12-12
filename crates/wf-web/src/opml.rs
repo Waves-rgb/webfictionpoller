@@ -163,7 +163,7 @@ pub async fn import(state: &WebState, text: &str) -> Result<ImportSummary> {
         // Prefer htmlUrl when present: it is the work URL; xmlUrl may be a
         // feed whose suffixes we strip anyway.
         let url = outline.html_url.as_deref().unwrap_or(&outline.xml_url);
-        let identity = match crate::interchange::normalize(url, None) {
+        let identity = match crate::interchange::normalize(&state.registry, url, None) {
             Ok(identity) => identity,
             Err(err) => {
                 summary.skipped += 1;

@@ -985,8 +985,9 @@ async fn sources_add(
     let item = resolve_work(&state, None, id)
         .await
         .map_err(ApiError::from)?;
-    let identity = crate::interchange::normalize(&body.url, body.provider.as_deref())
-        .map_err(ApiError::from)?;
+    let identity =
+        crate::interchange::normalize(&state.registry, &body.url, body.provider.as_deref())
+            .map_err(ApiError::from)?;
     if state
         .store
         .sources()

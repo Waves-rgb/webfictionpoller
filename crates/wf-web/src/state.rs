@@ -27,6 +27,10 @@ pub struct WebState {
     pub config: WebConfig,
     /// The optional `wf-sync` / `wf-search` adapters.
     pub ports: Ports,
+    /// The loaded site engines: the authority on which engine owns a URL
+    /// and where a work lives canonically. Empty until the app installs
+    /// the real one; nothing is recognised by a table of this crate's own.
+    pub registry: Arc<wf_engine::Registry>,
     /// Prometheus registry.
     pub metrics: Arc<Metrics>,
     /// When this instance started (for `/api/v1/meta` and uptime).
@@ -50,8 +54,27 @@ impl WebState {
         config: WebConfig,
         ports: Ports,
     ) -> wf_core::Result<Arc<Self>> {
+        Self::build_with(
+            store,
+            blobs,
+            config,
+            ports,
+            Arc::new(wf_engine::Registry::empty()),
+        )
+        .await
+    }
+
+    /// Like [`WebState::build`], with the engines the app loaded.
+    pub async fn build_with(
+        store: Store,
+        blobs: Arc<BlobStore>,
+        config: WebConfig,
+        ports: Ports,
+        registry: Arc<wf_engine::Registry>,
+    ) -> wf_core::Result<Arc<Self>> {
         let users_exist = store.users().count().await? > 0;
         let state = Arc::new(Self {
+            registry,
             users_exist: AtomicBool::new(users_exist),
             auth: AuthGuards::default(),
             started_at: wf_core::time::Timestamp::now(),
