@@ -24,7 +24,7 @@ use wf_sync::{CredentialsSource, EventBus, Sync};
 use wf_web::ports::job_kinds;
 use wf_web::ports::{
     CardSource, ContentOnDemand, EventStream, JobControl, JobRequest, JobView, Search, SearchCard,
-    SearchEngine, SearchHit, SearchUpdate,
+    SearchEngine, SearchHit, SearchUpdate, TrackedCard,
 };
 
 /// What metasearch is given besides the engines.
@@ -241,6 +241,17 @@ fn card_view(card: &wf_search::SearchCard) -> SearchCard {
             })
             .collect(),
         ext_ids: serde_json::to_value(&card.ext_ids).unwrap_or(serde_json::Value::Null),
+        summary: card.summary.clone(),
+        chapter_count: card.chapter_count,
+        updated_at: card.updated_at.map(Timestamp::to_rfc3339),
+        tracked: card.tracked.as_ref().map(|tracked| TrackedCard {
+            work_id: tracked.work_id.0,
+            by: match tracked.by {
+                wf_search::TrackBy::SourceId => "source_id",
+                wf_search::TrackBy::Title => "title",
+            }
+            .to_owned(),
+        }),
     }
 }
 

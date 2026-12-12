@@ -609,6 +609,10 @@ impl FakeSearch {
                 url: "https://www.royalroad.com/fiction/123".to_owned(),
             }],
             ext_ids: json!({}),
+            summary: None,
+            chapter_count: None,
+            updated_at: None,
+            tracked: None,
         };
         Arc::new(Self {
             ao3: std::sync::atomic::AtomicBool::new(false),

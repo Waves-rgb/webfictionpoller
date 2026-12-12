@@ -179,6 +179,10 @@ pub struct AtsuView {
     pub redirect_uri: Option<String>,
     /// Whether a browser can be sent to atsu.moe now.
     pub ready: bool,
+    /// Which way changes flow.
+    pub direction: SyncDirection,
+    /// Whether the unofficial path writes progress back to atsu.moe.
+    pub write_back: bool,
     /// What the page must leave alone.
     pub locked: Locked,
 }
@@ -474,6 +478,8 @@ impl Atsu {
             session_cookie: self.cookie().is_some(),
             redirect_uri: self.redirect_uri.clone(),
             ready: app.is_some(),
+            direction: self.direction,
+            write_back: self.write_back,
             locked: self.locked(),
         })
     }

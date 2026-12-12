@@ -237,6 +237,15 @@ pub struct SearchHit {
     pub description: String,
 }
 
+/// The work in this library that a search card is, when it is one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrackedCard {
+    /// The work's id.
+    pub work_id: i64,
+    /// How it was matched: `source_id` or `title`.
+    pub by: String,
+}
+
 /// One merged result card: duplicates from several engines combined.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SearchCard {
@@ -252,6 +261,18 @@ pub struct SearchCard {
     pub sources: Vec<CardSource>,
     /// External ids shared by the merged hits (`anilist`, `mal`, ...).
     pub ext_ids: Value,
+    /// What the work is about, when an engine says.
+    #[serde(default)]
+    pub summary: Option<String>,
+    /// How many chapters the site lists, when it says.
+    #[serde(default)]
+    pub chapter_count: Option<u32>,
+    /// When the work last changed, as the site reports it.
+    #[serde(default)]
+    pub updated_at: Option<String>,
+    /// The work in this library that the card is, when it is one.
+    #[serde(default)]
+    pub tracked: Option<TrackedCard>,
 }
 
 /// One engine's contribution to a [`SearchCard`].
