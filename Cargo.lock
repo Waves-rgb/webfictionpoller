@@ -3671,6 +3671,8 @@ dependencies = [
  "rustls",
  "rustls-pki-types",
  "rustls-platform-verifier",
+ "serde",
+ "serde_json",
  "sync_wrapper",
  "tokio",
  "tokio-rustls",
@@ -5409,6 +5411,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "wf-atsu"
+version = "0.1.0"
+dependencies = [
+ "aes-gcm 0.11.1",
+ "async-trait",
+ "backon",
+ "base64 0.23.1",
+ "governor",
+ "jiff 1.1.1",
+ "rand 0.10.5",
+ "reqwest",
+ "rustls",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "url",
+ "wf-core",
+ "wf-engine",
+ "wf-store",
+ "wiremock",
+ "zeroize",
+]
+
+[[package]]
 name = "wf-content"
 version = "0.1.0"
 dependencies = [
@@ -5524,15 +5556,20 @@ dependencies = [
 name = "wf-search"
 version = "0.1.0"
 dependencies = [
+ "futures",
  "nucleo-matcher",
  "serde",
  "serde_json",
  "strsim",
  "tokio",
+ "tokio-stream",
  "tracing",
  "unicode-normalization",
+ "url",
  "wf-core",
  "wf-engine",
+ "wf-engines",
+ "wf-store",
 ]
 
 [[package]]
@@ -5557,11 +5594,15 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "backon",
+ "futures",
+ "jiff 1.1.1",
  "reqwest",
+ "rustls",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
+ "tokio-stream",
  "tokio-util",
  "tracing",
  "url",
@@ -5569,6 +5610,7 @@ dependencies = [
  "wf-core",
  "wf-engine",
  "wf-engines",
+ "wf-http",
  "wf-store",
  "wiremock",
 ]
@@ -5599,7 +5641,11 @@ dependencies = [
  "base64 0.23.1",
  "bcrypt",
  "bytes",
+ "futures",
  "http",
+ "http-body-util",
+ "hyper",
+ "jiff 1.1.1",
  "quick-xml",
  "rand 0.10.5",
  "secrecy",
@@ -5615,6 +5661,7 @@ dependencies = [
  "tower-http 0.7.1",
  "tracing",
  "url",
+ "uuid",
  "wf-content",
  "wf-core",
  "wf-engine",

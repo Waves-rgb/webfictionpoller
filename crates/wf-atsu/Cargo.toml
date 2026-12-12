@@ -1,0 +1,40 @@
+[package]
+name = "wf-atsu"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+description = "atsu.moe account sync: official OAuth API, opt-in session path, linking"
+
+[dependencies]
+aes-gcm.workspace = true
+async-trait.workspace = true
+backon.workspace = true
+base64.workspace = true
+governor.workspace = true
+jiff.workspace = true
+rand.workspace = true
+reqwest.workspace = true
+rustls.workspace = true
+secrecy.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio-util.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+wf-core.workspace = true
+wf-engine.workspace = true
+wf-store.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+tempfile.workspace = true
+wiremock.workspace = true
+
+[lints]
+workspace = true
