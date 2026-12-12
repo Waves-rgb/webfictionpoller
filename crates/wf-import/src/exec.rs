@@ -366,8 +366,13 @@ impl Executor<'_> {
                 continue;
             }
             let Some(user_id) = self.ids.users.get(&token.user_id).copied() else {
+                let dry = self.dry_run();
                 let entity = self.report.entity(entity::API_TOKENS);
-                entity.unmapped_row(token.id, "token references a user that did not import");
+                if dry {
+                    entity.written += 1;
+                } else {
+                    entity.unmapped_row(token.id, "token references a user that did not import");
+                }
                 continue;
             };
             self.report.entity(entity::API_TOKENS).written += 1;

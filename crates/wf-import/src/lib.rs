@@ -107,8 +107,10 @@ pub async fn import(
     report.time("read_legacy", started.elapsed());
 
     let write_started = Instant::now();
+    // The dry run reads the target too (accurate already-present counts);
+    // every write site checks `Options::dry_run` instead.
     let ctx = exec::Ctx {
-        store: (!options.dry_run).then_some(target),
+        store: Some(target),
         blobs: (!options.dry_run).then_some(blobs),
         registry,
         options,
