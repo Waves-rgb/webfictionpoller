@@ -20,3 +20,16 @@ REFACTOR_PLAN.md
 /ui/node_modules/
 /ui/dist/
 **/*.rs.bk
+
+# Impeccable (design skill): only shared artifacts are committed — config.json,
+# design.json, surfaces/*.md and critique/ignore.md. Everything under it is
+# local working state (captures, decision sketches, question rounds, caches).
+/.impeccable/*
+!/.impeccable/config.json
+!/.impeccable/design.json
+!/.impeccable/surfaces/
+/.impeccable/surfaces/*
+!/.impeccable/surfaces/*.md
+!/.impeccable/critique/
+/.impeccable/critique/*
+!/.impeccable/critique/ignore.md
