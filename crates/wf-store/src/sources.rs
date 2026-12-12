@@ -1,0 +1,210 @@
+//! Sources: hosting locations of a work, poll bookkeeping and scheduling.
+
+use wf_core::Result;
+use wf_core::ids::{SourceId, WorkId};
+use wf_core::kinds::SourceHealth;
+use wf_core::time::Timestamp;
+
+use crate::row::{NewSource, PollOutcome, Source};
+use crate::support::sql_err;
+
+// --- portable SQL, written once -------------------------------------------
+
+const SOURCE_INSERT: &str = "INSERT INTO sources (work_id, provider, ext_id, url, title, \
+    author, description, cover_url, kind, publish_status, is_primary, priority, enabled, \
+    created_at, updated_at) \
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id";
+
+const SOURCE_GET: &str = "SELECT id, work_id, provider, ext_id, url, title, author, \
+    description, cover_url, kind, publish_status, is_primary, priority, enabled, list_state, \
+    health, last_error, last_polled_at, last_ok_at, last_change_at, consecutive_failures, \
+    consecutive_empty, poll_interval_ms, next_poll_at, created_at, updated_at \
+    FROM sources WHERE id = ?";
+
+const SOURCE_BY_EXT: &str = "SELECT id, work_id, provider, ext_id, url, title, author, \
+    description, cover_url, kind, publish_status, is_primary, priority, enabled, list_state, \
+    health, last_error, last_polled_at, last_ok_at, last_change_at, consecutive_failures, \
+    consecutive_empty, poll_interval_ms, next_poll_at, created_at, updated_at \
+    FROM sources WHERE provider = ? AND ext_id = ?";
+
+const SOURCE_LIST_FOR_WORK: &str = "SELECT id, work_id, provider, ext_id, url, title, \
+    author, description, cover_url, kind, publish_status, is_primary, priority, enabled, \
+    list_state, health, last_error, last_polled_at, last_ok_at, last_change_at, \
+    consecutive_failures, consecutive_empty, poll_interval_ms, next_poll_at, created_at, \
+    updated_at FROM sources WHERE work_id = ? ORDER BY priority ASC, is_primary DESC, id ASC";
+
+const SOURCE_DEMOTE_ALL: &str = "UPDATE sources SET is_primary = ?, priority = 100, \
+    updated_at = ? WHERE work_id = (SELECT work_id FROM sources WHERE id = ?) AND id <> ?";
+
+const SOURCE_PROMOTE: &str =
+    "UPDATE sources SET is_primary = ?, priority = 0, updated_at = ? WHERE id = ?";
+
+const SOURCE_SET_ENABLED: &str = "UPDATE sources SET enabled = ?, updated_at = ? WHERE id = ?";
+
+const SOURCE_SET_LIST_STATE: &str =
+    "UPDATE sources SET list_state = ?, updated_at = ? WHERE id = ?";
+
+const SOURCE_RECORD_POLL: &str = "UPDATE sources SET health = ?, last_error = ?, \
+    last_polled_at = ?, \
+    last_ok_at = CASE WHEN ? THEN ? ELSE last_ok_at END, \
+    last_change_at = CASE WHEN ? THEN ? ELSE last_change_at END, \
+    consecutive_failures = CASE WHEN ? THEN 0 ELSE consecutive_failures + 1 END, \
+    consecutive_empty = CASE WHEN ? AND NOT ? THEN consecutive_empty + 1 ELSE 0 END, \
+    poll_interval_ms = ?, next_poll_at = ?, updated_at = ? \
+    WHERE id = ?";
+
+const SOURCE_DUE: &str = "SELECT id, work_id, provider, ext_id, url, title, author, \
+    description, cover_url, kind, publish_status, is_primary, priority, enabled, list_state, \
+    health, last_error, last_polled_at, last_ok_at, last_change_at, consecutive_failures, \
+    consecutive_empty, poll_interval_ms, next_poll_at, created_at, updated_at \
+    FROM sources WHERE enabled = ? AND next_poll_at <= ? \
+    ORDER BY next_poll_at ASC, id ASC LIMIT ?";
+
+pub(crate) const SOURCE_WORK_OF: &str = "SELECT work_id FROM sources WHERE id = ?";
+
+// --- one body, instantiated for both backends ------------------------------
+
+crate::repo! {
+    group Sources;
+
+    /// Inserts a source and returns its id.
+    async fn insert(pool: &Pool, source: &NewSource, now: Timestamp) -> Result<SourceId> {
+        let id = qs::<i64>(SOURCE_INSERT)
+            .bind(source.work_id.0)
+            .bind(&source.provider)
+            .bind(&source.ext_id)
+            .bind(&source.url)
+            .bind(source.title.as_deref())
+            .bind(source.author.as_deref())
+            .bind(source.description.as_deref())
+            .bind(&source.cover_url)
+            .bind(source.kind.as_str())
+            .bind(source.publish_status.as_str())
+            .bind(source.is_primary)
+            .bind(source.priority)
+            .bind(source.enabled)
+            .bind(now.as_micros())
+            .bind(now.as_micros())
+            .fetch_one(pool)
+            .await
+            .map_err(sql_err)?;
+        Ok(SourceId(id.0))
+    }
+
+    /// Fetches one source by id.
+    async fn get(pool: &Pool, id: SourceId) -> Result<Option<Source>> {
+        qa::<Source>(SOURCE_GET).bind(id.0).fetch_optional(pool).await.map_err(sql_err)
+    }
+
+    /// Fetches a source by its `(provider, ext_id)` identity.
+    async fn by_provider_ext(pool: &Pool, provider: &str, ext_id: &str) -> Result<Option<Source>> {
+        qa::<Source>(SOURCE_BY_EXT)
+            .bind(provider)
+            .bind(ext_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(sql_err)
+    }
+
+    /// Lists a work's sources, primary first.
+    async fn list_for_work(pool: &Pool, work_id: WorkId) -> Result<Vec<Source>> {
+        qa::<Source>(SOURCE_LIST_FOR_WORK)
+            .bind(work_id.0)
+            .fetch_all(pool)
+            .await
+            .map_err(sql_err)
+    }
+
+    /// Makes one source the work's only primary.
+    async fn set_primary(pool: &Pool, id: SourceId, now: Timestamp) -> Result<()> {
+        let mut tx = begin(pool).await?;
+        q(SOURCE_DEMOTE_ALL)
+            .bind(false)
+            .bind(now.as_micros())
+            .bind(id.0)
+            .bind(id.0)
+            .execute(&mut *tx)
+            .await
+            .map_err(sql_err)?;
+        q(SOURCE_PROMOTE)
+            .bind(true)
+            .bind(now.as_micros())
+            .bind(id.0)
+            .execute(&mut *tx)
+            .await
+            .map_err(sql_err)?;
+        tx.commit().await.map_err(sql_err)?;
+        Ok(())
+    }
+
+    /// Enables or disables polling of a source.
+    async fn set_enabled(pool: &Pool, id: SourceId, enabled: bool, now: Timestamp) -> Result<()> {
+        q(SOURCE_SET_ENABLED)
+            .bind(enabled)
+            .bind(now.as_micros())
+            .bind(id.0)
+            .execute(pool)
+            .await
+            .map_err(sql_err)?;
+        Ok(())
+    }
+
+    /// Replaces the engine's persisted list state (`wf_engine::ListState` JSON).
+    async fn set_list_state(pool: &Pool, id: SourceId, list_state: &str, now: Timestamp) -> Result<()> {
+        q(SOURCE_SET_LIST_STATE)
+            .bind(list_state)
+            .bind(now.as_micros())
+            .bind(id.0)
+            .execute(pool)
+            .await
+            .map_err(sql_err)?;
+        Ok(())
+    }
+
+    /// Records the outcome of one poll: health, timestamps, failure/empty
+    /// streaks and the next scheduled poll.
+    async fn record_poll(
+        pool: &Pool,
+        id: SourceId,
+        outcome: &PollOutcome,
+        now: Timestamp,
+    ) -> Result<()> {
+        let is_ok = outcome.health == SourceHealth::Ok;
+        q(SOURCE_RECORD_POLL)
+            .bind(outcome.health.as_str())
+            .bind(outcome.error.as_deref().unwrap_or(""))
+            .bind(now.as_micros())
+            .bind(is_ok)
+            .bind(now.as_micros())
+            .bind(outcome.changed)
+            .bind(now.as_micros())
+            .bind(is_ok)
+            .bind(is_ok)
+            .bind(outcome.changed)
+            .bind(outcome.poll_interval_ms)
+            .bind(outcome.next_poll_at.as_micros())
+            .bind(now.as_micros())
+            .bind(id.0)
+            .execute(pool)
+            .await
+            .map_err(sql_err)?;
+        Ok(())
+    }
+
+    /// Sources due for a poll now, most overdue first.
+    async fn due(pool: &Pool, now: Timestamp, limit: i64) -> Result<Vec<Source>> {
+        qa::<Source>(SOURCE_DUE)
+            .bind(true)
+            .bind(now.as_micros())
+            .bind(limit)
+            .fetch_all(pool)
+            .await
+            .map_err(sql_err)
+    }
+
+    /// The work a source belongs to.
+    async fn work_of(pool: &Pool, id: SourceId) -> Result<i64> {
+        let row = qs::<i64>(SOURCE_WORK_OF).bind(id.0).fetch_one(pool).await.map_err(sql_err)?;
+        Ok(row.0)
+    }
+}
