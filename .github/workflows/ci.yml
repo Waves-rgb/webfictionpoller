@@ -1,0 +1,95 @@
+name: CI
+
+on:
+  push:
+    branches: [master, "rework/**"]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  # One-shot builds gain nothing from incremental compilation, and halved
+  # debug info keeps the rust-cache entries small.
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  fmt:
+    name: format
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the pinned toolchain
+        uses: dtolnay/rust-toolchain@1.98.1
+        with:
+          components: rustfmt
+      - name: Check formatting
+        run: cargo fmt --all --check
+
+  clippy:
+    name: clippy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the pinned toolchain
+        uses: dtolnay/rust-toolchain@1.98.1
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: clippy
+      - name: Lint everything, examples and tests included
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Build the wf-ui examples (proves the committed assets compile)
+        run: cargo build -p wf-ui --examples --locked
+
+  test:
+    name: tests
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: wfp_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the pinned toolchain
+        uses: dtolnay/rust-toolchain@1.98.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: test
+      - name: Run the workspace tests (SQLite and Postgres 16)
+        env:
+          # The store, sync and import harnesses run their suites against
+          # Postgres when this is set (crates/wf-store/src/tests/common.rs).
+          WFP_TEST_PG: postgres://postgres:postgres@localhost:5432/wfp_test
+        run: cargo test --workspace --locked
+
+  ui:
+    name: ui assets
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: ui/pnpm-lock.yaml
+      - name: Install and typecheck the islands
+        working-directory: ui
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm typecheck
+      - name: Build the assets (esbuild + Tailwind)
+        working-directory: ui
+        run: node esbuild.config.mjs
