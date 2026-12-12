@@ -7,6 +7,10 @@ license.workspace = true
 
 description = "The webfictionpoller binary: configuration, CLI and wiring"
 
+[[bin]]
+name = "webfictionpoller"
+path = "src/main.rs"
+
 [dependencies]
 wf-core.workspace = true
 wf-engine.workspace = true
@@ -26,6 +30,7 @@ axum.workspace = true
 clap.workspace = true
 figment.workspace = true
 futures.workspace = true
+maud.workspace = true
 rand.workspace = true
 secrecy.workspace = true
 serde.workspace = true
@@ -35,7 +40,7 @@ tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
 tracing-appender.workspace = true
-tracing-subscriber.workspace = true
+tracing-subscriber = { workspace = true, features = ["json"] }
 url.workspace = true
 zeroize.workspace = true
 

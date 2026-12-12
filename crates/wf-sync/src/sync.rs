@@ -334,6 +334,18 @@ impl Sync {
         handlers.insert(kind.into(), handler);
     }
 
+    /// Whether a handler is registered for `kind`. The runner fails a job
+    /// that has none, so the application checks, as it starts, that every
+    /// kind it or the web layer enqueues is covered.
+    #[must_use]
+    pub fn handles(&self, kind: &str) -> bool {
+        self.shared
+            .handlers
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains_key(kind)
+    }
+
     /// The engines in use.
     #[must_use]
     pub fn registry(&self) -> &Registry {

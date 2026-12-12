@@ -14,7 +14,7 @@ mod common;
 use tower::ServiceExt as _;
 
 async fn bearer(app: &TestApp) -> String {
-    let (cookie, csrf) = setup(app, "owner", "pw").await;
+    let (cookie, csrf) = setup(app, "owner", "pw-12345678").await;
     bearer_token(app, &cookie, &csrf).await
 }
 

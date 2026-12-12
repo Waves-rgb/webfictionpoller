@@ -41,7 +41,7 @@ fn basic_header() -> (&'static str, String) {
         "Authorization",
         format!(
             "Basic {}",
-            base64::engine::general_purpose::STANDARD.encode("owner:pw")
+            base64::engine::general_purpose::STANDARD.encode("owner:pw-12345678")
         ),
     )
 }
@@ -49,7 +49,7 @@ fn basic_header() -> (&'static str, String) {
 #[tokio::test]
 async fn opds_requires_basic_or_bearer() {
     let app = app().await;
-    setup(&app, "owner", "pw").await;
+    setup(&app, "owner", "pw-12345678").await;
 
     // Anonymous: 401 with the Basic challenge.
     let denied = app.request("GET", "/opds").await;
@@ -67,7 +67,7 @@ async fn opds_requires_basic_or_bearer() {
     assert_eq!(basic.status(), axum::http::StatusCode::OK);
 
     // Bearer works too.
-    let token = bearer_for(&app, "owner", "pw").await;
+    let token = bearer_for(&app, "owner", "pw-12345678").await;
     let bearer_ok = app
         .request_headers("GET", "/opds", &[auth_header(&token)])
         .await;
@@ -77,7 +77,7 @@ async fn opds_requires_basic_or_bearer() {
 #[tokio::test]
 async fn navigation_feed_lists_status_and_kind_sections_wellformed() {
     let app = app().await;
-    let (cookie, csrf) = setup(&app, "owner", "pw").await;
+    let (cookie, csrf) = setup(&app, "owner", "pw-12345678").await;
     let token = bearer_token(&app, &cookie, &csrf).await;
     seed_work(&app, "Nav Work", Kind::Text).await;
 
@@ -112,7 +112,7 @@ async fn navigation_feed_lists_status_and_kind_sections_wellformed() {
 #[tokio::test]
 async fn acquisition_feed_has_real_updated_and_working_epub_link() {
     let app = app().await;
-    let (cookie, csrf) = setup(&app, "owner", "pw").await;
+    let (cookie, csrf) = setup(&app, "owner", "pw-12345678").await;
     let token = bearer_token(&app, &cookie, &csrf).await;
     let (work_id, source_id) = seed_work(&app, "Epub Work", Kind::Text).await;
     seed_chapters(&app, source_id, 2).await;
@@ -187,7 +187,7 @@ async fn acquisition_feed_has_real_updated_and_working_epub_link() {
 #[tokio::test]
 async fn acquisition_link_serves_a_whole_series_cbz() {
     let app = app().await;
-    let (cookie, csrf) = setup(&app, "owner", "pw").await;
+    let (cookie, csrf) = setup(&app, "owner", "pw-12345678").await;
     let token = bearer_token(&app, &cookie, &csrf).await;
     let (work_id, source_id) = seed_work(&app, "Comic Work", Kind::Comic).await;
     seed_chapters(&app, source_id, 2).await;

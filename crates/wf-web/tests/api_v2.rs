@@ -11,7 +11,7 @@ use wf_core::time::Timestamp;
 mod common;
 
 async fn bearer(app: &TestApp) -> String {
-    let (cookie, csrf) = setup(app, "owner", "pw").await;
+    let (cookie, csrf) = setup(app, "owner", "pw-12345678").await;
     bearer_token(app, &cookie, &csrf).await
 }
 
@@ -196,7 +196,7 @@ async fn inbox_lists_new_chapters_and_honours_backlog() {
 #[tokio::test]
 async fn chapter_content_is_sanitised_and_cached() {
     let app = app().await;
-    let (cookie, csrf) = setup(&app, "owner", "pw").await;
+    let (cookie, csrf) = setup(&app, "owner", "pw-12345678").await;
     let token = bearer_token(&app, &cookie, &csrf).await;
     let (_work_id, source_id) = seed_work(&app, "Content Work", Kind::Text).await;
     seed_chapters(&app, source_id, 1).await;

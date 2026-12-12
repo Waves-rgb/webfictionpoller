@@ -34,7 +34,7 @@ async fn healthz_and_readyz_answer() {
 #[tokio::test]
 async fn metrics_renders_prometheus_text() {
     let app = app().await;
-    let (cookie, csrf) = setup(&app, "owner", "pw").await;
+    let (cookie, csrf) = setup(&app, "owner", "pw-12345678").await;
     let token = bearer_token(&app, &cookie, &csrf).await;
     let (_w, source) = seed_work(&app, "Metric Work", wf_core::kinds::Kind::Text).await;
     seed_chapters(&app, source, 1).await;

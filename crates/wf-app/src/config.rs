@@ -518,7 +518,8 @@ impl Config {
     }
 }
 
-fn process_env(name: &str) -> Option<String> {
+/// The process environment, blank values read as unset.
+pub(crate) fn process_env(name: &str) -> Option<String> {
     std::env::var(name)
         .ok()
         .filter(|value| !value.trim().is_empty())

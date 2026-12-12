@@ -16,7 +16,7 @@ mod common;
 /// App with an owner and a bearer token.
 async fn ready() -> (TestApp, String) {
     let app = app().await;
-    let (cookie, csrf) = setup(&app, "owner", "pw").await;
+    let (cookie, csrf) = setup(&app, "owner", "pw-12345678").await;
     let token = bearer_token(&app, &cookie, &csrf).await;
     (app, token)
 }
@@ -70,7 +70,7 @@ async fn v1_auth_login_answers_the_legacy_shape() {
         .request_json(
             "POST",
             "/api/v1/auth/login",
-            json!({ "username": "owner", "password": "pw" }),
+            json!({ "username": "owner", "password": "pw-12345678" }),
             &[],
         )
         .await;

@@ -15,7 +15,7 @@ use wf_web::ports::job_keys;
 
 async fn ready() -> (TestApp, String) {
     let app = app().await;
-    let (cookie, csrf) = setup(&app, "owner", "pw").await;
+    let (cookie, csrf) = setup(&app, "owner", "pw-12345678").await;
     let token = bearer_token(&app, &cookie, &csrf).await;
     (app, token)
 }

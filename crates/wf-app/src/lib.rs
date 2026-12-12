@@ -12,8 +12,15 @@
 // Tests may assert freely; library code returns `wf_core::Error`.
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
+pub mod app;
+pub mod atsu;
+pub mod cli;
+pub mod commands;
 pub mod config;
 pub mod credentials;
+pub mod inbox;
+pub mod logging;
+pub mod pages;
 pub mod ports;
 pub mod secrets;
 

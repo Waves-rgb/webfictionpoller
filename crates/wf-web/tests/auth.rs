@@ -72,7 +72,7 @@ async fn read_json(response: axum::response::Response) -> serde_json::Value {
 #[tokio::test]
 async fn login_throttles_with_backoff() {
     let app = app().await;
-    setup(&app, "owner", "right").await;
+    setup(&app, "owner", "right-password").await;
 
     for attempt in 1..=5 {
         let response = app
@@ -94,7 +94,7 @@ async fn login_throttles_with_backoff() {
         .request_json(
             "POST",
             "/api/v2/auth/login",
-            json!({ "username": "owner", "password": "right" }),
+            json!({ "username": "owner", "password": "right-password" }),
             &[],
         )
         .await;
@@ -150,13 +150,13 @@ async fn bcrypt_password_is_upgraded_on_login() {
 #[tokio::test]
 async fn session_cookie_has_the_right_attributes() {
     let app = app().await;
-    let (cookie, _csrf) = setup(&app, "owner", "pw").await;
+    let (cookie, _csrf) = setup(&app, "owner", "pw-12345678").await;
     // cookie_pair strips attributes; check them on the raw Set-Cookie.
     let response = app
         .request_json(
             "POST",
             "/api/v2/auth/login",
-            json!({ "username": "owner", "password": "pw" }),
+            json!({ "username": "owner", "password": "pw-12345678" }),
             &[],
         )
         .await;
@@ -176,7 +176,7 @@ async fn session_cookie_has_the_right_attributes() {
 #[tokio::test]
 async fn session_authenticates_and_carries_csrf() {
     let app = app().await;
-    let (cookie, csrf) = setup(&app, "owner", "pw").await;
+    let (cookie, csrf) = setup(&app, "owner", "pw-12345678").await;
 
     let response = app
         .request_headers("GET", "/api/v2/auth/me", &[("Cookie", cookie.clone())])
@@ -209,7 +209,7 @@ async fn setup_guard_blocks_protected_routes_while_no_user_exists() {
 #[tokio::test]
 async fn csrf_is_enforced_for_cookie_mutations() {
     let app = app().await;
-    let (cookie, csrf) = setup(&app, "owner", "pw").await;
+    let (cookie, csrf) = setup(&app, "owner", "pw-12345678").await;
     let (work_id, source_id) = seed_work(&app, "CSRF Target", wf_core::kinds::Kind::Text).await;
     let chapters = seed_chapters(&app, source_id, 1).await;
     let chapter_id = chapter_id_from_key(&chapters[0], &app, source_id).await;
@@ -257,7 +257,7 @@ async fn csrf_is_enforced_for_cookie_mutations() {
 #[tokio::test]
 async fn bearer_requests_are_exempt_from_csrf() {
     let app = app().await;
-    let (cookie, csrf) = setup(&app, "owner", "pw").await;
+    let (cookie, csrf) = setup(&app, "owner", "pw-12345678").await;
     let token = bearer_token(&app, &cookie, &csrf).await;
     let (_work_id, source_id) = seed_work(&app, "Bearer Target", wf_core::kinds::Kind::Text).await;
     let chapters = seed_chapters(&app, source_id, 1).await;
@@ -277,7 +277,7 @@ async fn bearer_requests_are_exempt_from_csrf() {
 #[tokio::test]
 async fn bearer_token_verifies_and_is_upgraded_from_bcrypt() {
     let app = app().await;
-    let (_cookie, _csrf) = setup(&app, "owner", "pw").await;
+    let (_cookie, _csrf) = setup(&app, "owner", "pw-12345678").await;
     let user = app
         .state
         .store
@@ -351,7 +351,7 @@ async fn bearer_token_verifies_and_is_upgraded_from_bcrypt() {
 #[tokio::test]
 async fn bearer_rejects_unknown_and_revoked_tokens() {
     let app = app().await;
-    let (cookie, csrf) = setup(&app, "owner", "pw").await;
+    let (cookie, csrf) = setup(&app, "owner", "pw-12345678").await;
     let token = bearer_token(&app, &cookie, &csrf).await;
 
     // Unknown token.
@@ -405,7 +405,7 @@ async fn bearer_rejects_unknown_and_revoked_tokens() {
 #[tokio::test]
 async fn logout_destroys_the_session() {
     let app = app().await;
-    let (cookie, csrf) = setup(&app, "owner", "pw").await;
+    let (cookie, csrf) = setup(&app, "owner", "pw-12345678").await;
 
     let response = app
         .request_json(
@@ -429,7 +429,7 @@ async fn logout_destroys_the_session() {
 async fn redirects_are_configurable() {
     // JSON mode (default): 401 body.
     let app = app().await;
-    setup(&app, "owner", "pw").await;
+    setup(&app, "owner", "pw-12345678").await;
     let json_response = app.request("GET", "/api/v2/library").await;
     assert_eq!(json_response.status(), axum::http::StatusCode::UNAUTHORIZED);
 

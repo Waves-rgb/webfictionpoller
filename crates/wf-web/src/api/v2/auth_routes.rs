@@ -37,6 +37,29 @@ pub async fn setup(
     headers: HeaderMap,
     Json(body): Json<SetupBody>,
 ) -> Result<Response, ApiError> {
+    // A gate that is closed is a conflict whatever the body holds, so that
+    // is answered before the body is looked at.
+    if state.store.users().count().await.map_err(ApiError::from)? > 0 {
+        return Err(ApiError::conflict("setup already completed"));
+    }
+    // The same rules the admin's account route applies: an account made at
+    // first run is no less an account.
+    if body.username.is_empty()
+        || body.username.len() > 64
+        || !body
+            .username
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        return Err(ApiError::invalid_input(
+            "username must be 1..64 characters: letters, digits, `-`, `_`, `.`",
+        ));
+    }
+    if body.password.chars().count() < 8 {
+        return Err(ApiError::invalid_input(
+            "password must be at least 8 characters",
+        ));
+    }
     let now = Timestamp::now();
     let user_id = crate::auth::setup_first_user(&state.store, &body.username, &body.password, now)
         .await

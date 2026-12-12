@@ -54,7 +54,7 @@ async fn collect_events(
 #[tokio::test]
 async fn events_replay_from_last_event_id_then_follow_live() {
     let app = app().await;
-    let (cookie, csrf) = setup(&app, "owner", "pw").await;
+    let (cookie, csrf) = setup(&app, "owner", "pw-12345678").await;
     let token = bearer_token(&app, &cookie, &csrf).await;
 
     // Three persisted events (ids 1..3).
@@ -116,7 +116,7 @@ async fn events_replay_from_last_event_id_then_follow_live() {
 #[tokio::test]
 async fn events_without_last_event_id_start_live_only() {
     let app = app().await;
-    let (cookie, csrf) = setup(&app, "owner", "pw").await;
+    let (cookie, csrf) = setup(&app, "owner", "pw-12345678").await;
     let token = bearer_token(&app, &cookie, &csrf).await;
 
     // One historical event.
@@ -152,7 +152,7 @@ async fn events_without_last_event_id_start_live_only() {
 #[tokio::test]
 async fn a_signal_is_sent_live_without_an_id() {
     let app = app().await;
-    let (cookie, csrf) = setup(&app, "owner", "pw").await;
+    let (cookie, csrf) = setup(&app, "owner", "pw-12345678").await;
     let token = bearer_token(&app, &cookie, &csrf).await;
     app.events
         .emit(&Event::new(

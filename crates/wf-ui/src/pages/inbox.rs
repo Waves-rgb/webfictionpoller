@@ -1177,6 +1177,14 @@ fn roll_state(vm: &InboxVm, filtered: &InboxVm, query: &InboxQuery, state: Inbox
             }
             InboxState::Default => {
                 (roll_content(filtered, query))
+                // An issue with nothing waiting says so before the island
+                // runs, with the same words it draws after.
+                @if vm.groups.is_empty() {
+                    (EmptyState {
+                        watched: vm.watched,
+                        next_check_min: vm.next_check_min,
+                    })
+                }
             }
         }
     }
@@ -1697,6 +1705,28 @@ mod tests {
         // Every source square has its lead hook.
         assert!(html.contains("data-lead=\"royalroad\""));
         assert!(html.contains("data-lead=\"atsumoe\""));
+    }
+
+    #[test]
+    fn an_issue_with_nothing_waiting_says_so_before_the_island_runs() {
+        let now = friday_noon();
+        let vm = assemble_inbox(now, now - 10, 3, 5, None, Vec::new());
+        let page = inbox_layout(
+            ThemePref::from_cookie_header(None),
+            "token",
+            &InboxQuery::default(),
+            false,
+            now,
+            &vm,
+        )
+        .into_string();
+        assert!(
+            page.contains("Nothing new."),
+            "the empty state is server-rendered"
+        );
+        assert!(page.contains("3 stories are being watched"), "{page}");
+        assert!(page.contains("5 minutes"), "{page}");
+        assert!(!page.contains("preview-note"));
     }
 
     #[test]

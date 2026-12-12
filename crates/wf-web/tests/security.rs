@@ -67,7 +67,7 @@ async fn racing_setups_create_one_owner() {
 #[tokio::test]
 async fn the_legacy_token_path_is_bounded() {
     let app = app().await;
-    let (cookie, csrf) = setup(&app, "owner", "pw").await;
+    let (cookie, csrf) = setup(&app, "owner", "pw-12345678").await;
     let user = app
         .state
         .store
@@ -147,7 +147,7 @@ async fn the_legacy_token_path_is_bounded() {
 #[tokio::test]
 async fn a_paused_address_does_not_lock_the_owner_out() {
     let app = app().await;
-    let (cookie, _) = setup(&app, "owner", "pw").await;
+    let (cookie, _) = setup(&app, "owner", "pw-12345678").await;
     let user = app
         .state
         .store
@@ -196,7 +196,7 @@ async fn a_paused_address_does_not_lock_the_owner_out() {
 #[tokio::test]
 async fn an_invalid_bearer_falls_back_to_the_session() {
     let app = app().await;
-    let (cookie, _) = setup(&app, "owner", "pw").await;
+    let (cookie, _) = setup(&app, "owner", "pw-12345678").await;
     let made_up = format!("wfp_{}", "f".repeat(64));
     let response = app
         .request_headers(
@@ -219,7 +219,7 @@ async fn an_invalid_bearer_falls_back_to_the_session() {
 #[tokio::test]
 async fn a_csrf_token_in_the_url_is_not_accepted() {
     let app = app().await;
-    let (cookie, csrf) = setup(&app, "owner", "pw").await;
+    let (cookie, csrf) = setup(&app, "owner", "pw-12345678").await;
     let response = app
         .request_headers(
             "POST",
@@ -231,7 +231,7 @@ async fn a_csrf_token_in_the_url_is_not_accepted() {
 
     // …while the header is. (A fresh session: the refused request above
     // left the first one intact.)
-    let (cookie, csrf) = login(&app, "owner", "pw").await;
+    let (cookie, csrf) = login(&app, "owner", "pw-12345678").await;
     let response = app
         .request_headers(
             "POST",
@@ -257,10 +257,10 @@ fn basic(user: &str, password: &str) -> (&'static str, String) {
 #[tokio::test]
 async fn opds_basic_guesses_are_throttled() {
     let app = app().await;
-    setup(&app, "owner", "pw").await;
+    setup(&app, "owner", "pw-12345678").await;
 
     let ok = app
-        .request_headers("GET", "/opds", &[basic("owner", "pw")])
+        .request_headers("GET", "/opds", &[basic("owner", "pw-12345678")])
         .await;
     assert_eq!(ok.status().as_u16(), 200);
 
@@ -282,7 +282,7 @@ async fn opds_basic_guesses_are_throttled() {
     // …which costs a guessing attacker everything and the real reader
     // nothing: the credential it already proved is remembered.
     let again = app
-        .request_headers("GET", "/opds", &[basic("owner", "pw")])
+        .request_headers("GET", "/opds", &[basic("owner", "pw-12345678")])
         .await;
     assert_eq!(again.status().as_u16(), 200);
     let still_wrong = app
@@ -296,14 +296,18 @@ async fn opds_basic_guesses_are_throttled() {
 #[tokio::test]
 async fn images_accept_the_readers_basic_credentials() {
     let app = app().await;
-    setup(&app, "owner", "pw").await;
+    setup(&app, "owner", "pw-12345678").await;
     let key = store_image(&app, &tiny_png());
 
     let anonymous = app.request("GET", &format!("/img/{key}")).await;
     assert_eq!(anonymous.status().as_u16(), 401);
 
     let reader = app
-        .request_headers("GET", &format!("/img/{key}"), &[basic("owner", "pw")])
+        .request_headers(
+            "GET",
+            &format!("/img/{key}"),
+            &[basic("owner", "pw-12345678")],
+        )
         .await;
     assert_eq!(reader.status().as_u16(), 200);
     assert_eq!(
