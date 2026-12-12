@@ -426,6 +426,20 @@ impl Sync {
             .map(Duration::from_millis))
     }
 
+    /// Enqueues a `gc` job (prune old events, delete orphaned text/cover
+    /// blobs). The app calls this on its own cadence (e.g. nightly).
+    pub async fn schedule_gc(&self) -> Result<JobId> {
+        let job = NewJob {
+            kind: job_kinds::GC.to_owned(),
+            dedupe_key: Some("gc".to_owned()),
+            payload: payload_to_value(&crate::handler::GcJob {})?,
+            run_at: Timestamp::now(),
+            priority: 200,
+            max_attempts: 3,
+        };
+        self.enqueue_job(job).await
+    }
+
     /// Enqueues a poll job for `source_id` with a full listing (backfill).
     pub async fn schedule_full_poll(&self, source_id: SourceId) -> Result<JobId> {
         let job = NewJob {
