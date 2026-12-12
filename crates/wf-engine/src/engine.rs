@@ -190,6 +190,18 @@ pub trait Engine: Send + Sync {
     /// The engine's static description.
     fn descriptor(&self) -> &Descriptor;
 
+    /// The hosts this engine sends requests to. The fetch pipeline governs
+    /// each by the descriptor's [`RateSpec`], so an engine names every host
+    /// it talks to: the site, an API on its own subdomain, a CDN. The default
+    /// is the homepage's host.
+    fn hosts(&self) -> Vec<String> {
+        self.descriptor()
+            .homepage
+            .host_str()
+            .map(|host| vec![host.to_owned()])
+            .unwrap_or_default()
+    }
+
     /// Recognises a URL of this site and returns the canonical [`SourceRef`]
     /// for the work it belongs to. Must be pure (no network).
     fn parse_url(&self, url: &Url) -> Option<SourceRef>;

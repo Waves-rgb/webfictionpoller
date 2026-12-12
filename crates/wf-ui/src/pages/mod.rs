@@ -4,9 +4,12 @@
 //! shell and components.
 
 pub mod inbox;
+pub mod login;
 pub mod styleguide;
 
 pub use inbox::{
-    InboxQuery, InboxState, InboxVm, inbox_layout, inbox_shell, inbox_shell_at, inbox_state_block,
+    InboxQuery, InboxState, InboxVm, Serial, assemble_inbox, inbox_layout, inbox_shell,
+    inbox_shell_at, inbox_state_block,
 };
+pub use login::{Gate, gate_shell};
 pub use styleguide::{styleguide_shell, styleguide_shell_at};

@@ -351,9 +351,26 @@ impl InboxVm {
     }
 
     /// Serialises the view-model for the island (the TS side owns the row
-    /// shape after this handoff).
+    /// shape after this handoff). The preview names its own fixtures; a page
+    /// served by the application names what it serves.
     #[must_use]
     pub fn island_json(&self, preview: bool) -> String {
+        let endpoints = if preview {
+            serde_json::json!({
+                "confirm": "/api/demo/confirm",
+                "fail": "/api/demo/fail",
+                "check": "/api/demo/check",
+                "events": "/api/demo/events",
+                "retrySource": "/api/demo/confirm",
+            })
+        } else {
+            serde_json::json!({
+                "confirm": "/inbox/read",
+                "check": "/api/v2/poll",
+                "events": "/api/v2/events",
+                "retrySource": "/inbox/retry-source",
+            })
+        };
         let payload = serde_json::json!({
             "preview": preview,
             "issue": {
@@ -376,13 +393,7 @@ impl InboxVm {
                 "source": d.source,
                 "works": d.works_waiting,
             })),
-            "endpoints": {
-                "confirm": "/api/demo/confirm",
-                "fail": "/api/demo/fail",
-                "check": "/api/demo/check",
-                "events": "/api/demo/events",
-                "retrySource": "/api/demo/confirm",
-            },
+            "endpoints": endpoints,
         });
         payload.to_string()
     }
@@ -434,12 +445,44 @@ pub struct Arrival {
     pub fail_on_read: bool,
 }
 
-impl Arrival {
+/// One serial as the library reports it. Owned, so it can come from the
+/// store as readily as from a constant table; [`Serial::row`] words it.
+#[derive(Debug, Clone)]
+pub struct Serial {
+    /// What the island sends back to act on this serial.
+    pub id: String,
+    /// The plate: the number of the newest part.
+    pub plate: String,
+    pub title: String,
+    pub author: String,
+    pub lead: SourceLead,
+    /// Overrides [`SourceLead::label`] for custom providers.
+    pub source_label: Option<String>,
+    /// Progress fact, already worded (`46 of 62 read`, `chapter 44 read`).
+    pub progress_text: Option<String>,
+    /// Size fact (`812,405 words`, `19 pages`).
+    pub size_text: Option<String>,
+    pub new_parts: u32,
+    pub unread: bool,
+    pub hiatus: bool,
+    /// When the newest part arrived.
+    pub published_at: i64,
+    /// How far in the owner is, for the one serial they stopped reading.
+    pub resume_pct: Option<u8>,
+    pub reader_href: String,
+    pub source_href: String,
+}
+
+impl Serial {
     /// Builds the row's display facts against a clock. Fact lines carry no
     /// repeated labels and no colons.
-    fn row(self, now: i64) -> RowVm {
-        let source_label = self.source_label.unwrap_or(self.lead.label()).to_string();
-        let mut facts: Vec<String> = vec![self.author.to_string(), source_label.clone()];
+    #[must_use]
+    pub fn row(&self, now: i64) -> RowVm {
+        let source_label = self
+            .source_label
+            .clone()
+            .unwrap_or_else(|| self.lead.label().to_string());
+        let mut facts: Vec<String> = vec![self.author.clone(), source_label.clone()];
         let mut hiatus_at = None;
         let mut lead_at = None;
         let mut size_at = None;
@@ -447,12 +490,12 @@ impl Arrival {
             lead_at = Some(facts.len());
             facts.push(format!("resume · {resume_pct}% in"));
         }
-        if let Some(progress) = self.progress_text {
-            facts.push(progress.to_string());
+        if let Some(progress) = &self.progress_text {
+            facts.push(progress.clone());
         }
-        if let Some(size) = self.size_text {
+        if let Some(size) = &self.size_text {
             size_at = Some(facts.len());
-            facts.push(size.to_string());
+            facts.push(size.clone());
         }
         if self.hiatus {
             hiatus_at = Some(facts.len());
@@ -465,9 +508,9 @@ impl Arrival {
             facts.push(format!("+{} new", self.new_parts));
         }
         RowVm {
-            id: self.id.to_string(),
-            plate: self.plate.to_string(),
-            title: self.title.to_string(),
+            id: self.id.clone(),
+            plate: self.plate.clone(),
+            title: self.title.clone(),
             lead: self.lead,
             source_label,
             facts,
@@ -476,17 +519,43 @@ impl Arrival {
             size_at,
             unread: self.unread,
             new_parts: self.new_parts,
-            reader_href: self.reader_href.to_string(),
-            source_href: self.source_href.to_string(),
+            reader_href: self.reader_href.clone(),
+            source_href: self.source_href.clone(),
             resume_pct: self.resume_pct,
-            fail_on_read: self.fail_on_read,
+            fail_on_read: false,
             published_at: self.published_at,
         }
     }
 }
 
-/// Builds the view-model from raw arrivals. The resume row (an arrival with
-/// `resume_pct`) moves out of the day groups into `resume`.
+impl Arrival {
+    /// The same serial as the library would report it, plus the
+    /// demonstration's failure hook.
+    fn row(self, now: i64) -> RowVm {
+        let serial = Serial {
+            id: self.id.to_string(),
+            plate: self.plate.to_string(),
+            title: self.title.to_string(),
+            author: self.author.to_string(),
+            lead: self.lead,
+            source_label: self.source_label.map(ToOwned::to_owned),
+            progress_text: self.progress_text.map(ToOwned::to_owned),
+            size_text: self.size_text.map(ToOwned::to_owned),
+            new_parts: self.new_parts,
+            unread: self.unread,
+            hiatus: self.hiatus,
+            published_at: self.published_at,
+            resume_pct: self.resume_pct,
+            reader_href: self.reader_href.to_string(),
+            source_href: self.source_href.to_string(),
+        };
+        let mut row = serial.row(now);
+        row.fail_on_read = self.fail_on_read;
+        row
+    }
+}
+
+/// Builds the view-model from the demonstration's arrivals.
 #[must_use]
 pub fn build_inbox(
     now: i64,
@@ -496,13 +565,32 @@ pub fn build_inbox(
     degraded: Option<DegradedVm>,
     arrivals: Vec<Arrival>,
 ) -> InboxVm {
+    let rows = arrivals
+        .into_iter()
+        .map(|arrival| arrival.row(now))
+        .collect();
+    assemble_inbox(now, first_tracked, watched, next_check_min, degraded, rows)
+}
+
+/// Builds the view-model from rows as the library reports them, each worded
+/// by [`Serial::row`]. The resume row (one with `resume_pct`) moves out of
+/// the day groups into `resume`; every other row takes the day its newest
+/// part arrived.
+#[must_use]
+pub fn assemble_inbox(
+    now: i64,
+    first_tracked: i64,
+    watched: u32,
+    next_check_min: u32,
+    degraded: Option<DegradedVm>,
+    rows: Vec<RowVm>,
+) -> InboxVm {
     let today_days = day_index(now);
     let this_week = week_index(today_days);
 
     let mut resume: Option<RowVm> = None;
     let mut buckets: Vec<(String, Vec<RowVm>)> = Vec::new();
-    for arrival in arrivals {
-        let row = arrival.row(now);
+    for row in rows {
         if row.resume_pct.is_some() {
             if resume.is_none() {
                 resume = Some(row);

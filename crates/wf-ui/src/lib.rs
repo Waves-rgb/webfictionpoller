@@ -13,6 +13,7 @@
 pub mod assets;
 pub mod components;
 pub mod glyphs;
+pub mod http;
 pub mod pages;
 pub mod shell;
 pub mod theme;

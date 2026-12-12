@@ -236,6 +236,14 @@ impl Engine for Atsu {
         &self.desc
     }
 
+    /// The site and the image host: [`CDN`].
+    fn hosts(&self) -> Vec<String> {
+        ["atsu.moe", "cdn.atsu.moe"]
+            .iter()
+            .map(|host| (*host).to_owned())
+            .collect()
+    }
+
     /// Recognises `/manga/{id}` and `/read/{mangaId}/{chapterId}` on
     /// `atsu.moe` (a read URL names its parent work, unlike `MangaDex`).
     fn parse_url(&self, url: &Url) -> Option<SourceRef> {

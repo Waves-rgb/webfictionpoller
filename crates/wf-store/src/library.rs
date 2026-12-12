@@ -53,6 +53,7 @@ const LIBRARY_TOTALS: &str = "SELECT COUNT(*) AS works, \
     CAST(COALESCE(SUM(new_unread_count), 0) AS BIGINT) AS new_unread, \
     CAST(COALESCE(SUM(read_count), 0) AS BIGINT) AS read_count FROM library";
 
+const LIBRARY_FIRST_TRACKED: &str = "SELECT MIN(added_at) FROM library";
 const LIBRARY_STATUS_COUNTS: &str =
     "SELECT status, COUNT(*) FROM library GROUP BY status ORDER BY status";
 
@@ -121,6 +122,14 @@ crate::repo! {
             .map_err(sql_err)
     }
 
+    /// When the first work was tracked. The issue count starts there.
+    async fn first_tracked(pool: &Pool) -> Result<Option<Timestamp>> {
+        let row = qa::<(Option<i64>,)>(LIBRARY_FIRST_TRACKED)
+            .fetch_one(pool)
+            .await
+            .map_err(sql_err)?;
+        Ok(row.0.map(Timestamp::from_micros))
+    }
     /// Lists the library with filters, one sort order and keyset pagination,
     /// reading the maintained counters (never a per-row subquery).
     async fn list(pool: &Pool, query: &LibraryQuery) -> Result<Vec<LibraryItem>> {

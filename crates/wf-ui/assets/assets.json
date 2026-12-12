@@ -48,12 +48,12 @@
    "integrity": "sha384-b+Yz0L8L67dZS6PUFy2CaxyJvbk7kMMAycGddRTxEafQ8fK3jCmJBa4jy2kafu2J"
   },
   "app.css": {
-   "path": "app.e29e6d0ebd.css",
-   "bytes": 37683,
-   "hash": "e29e6d0ebd",
-   "brotli": "app.e29e6d0ebd.css.br",
-   "zstd": "app.e29e6d0ebd.css.zst",
-   "integrity": "sha384-kTVk/Kt+psTwKNECGA0nIiEyt78Xgq9ayRj4b8kjnu6Yb2VmJmwYOovA0Qt4Ndwc"
+   "path": "app.3c806cb70c.css",
+   "bytes": 38298,
+   "hash": "3c806cb70c",
+   "brotli": "app.3c806cb70c.css.br",
+   "zstd": "app.3c806cb70c.css.zst",
+   "integrity": "sha384-YdVxTm+x7Y14uNiHLdBvKN4LV9OaWQF4mXqheW66Jpdm6jVLGLKgt1bbEbaYC0w5"
   },
   "sw.js": {
    "path": "sw.js",

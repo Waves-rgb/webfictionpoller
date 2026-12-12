@@ -208,6 +208,18 @@ impl Engine for MangaDex {
         &self.desc
     }
 
+    /// The site, the JSON:API and the cover host: [`API`] and [`UPLOADS`].
+    fn hosts(&self) -> Vec<String> {
+        [
+            "mangadex.org",
+            "api.mangadex.org",
+            "uploads.mangadex.org",
+        ]
+        .iter()
+        .map(|host| (*host).to_owned())
+        .collect()
+    }
+
     /// Recognises `/title/{uuid}[/{slug}]` and `/manga/{uuid}[/{slug}]` on
     /// `mangadex.org` (canonicalised to `/title/{uuid}`). A `/chapter/{uuid}`
     /// URL identifies no work by itself, so it is rejected here and handled

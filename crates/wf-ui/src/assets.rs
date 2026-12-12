@@ -137,6 +137,14 @@ pub fn logical_for_path(path: &str) -> String {
         .unwrap_or_else(|| path.to_string())
 }
 
+/// Whether an asset's served path carries its content hash, so a browser may
+/// keep it for good. Stable-named files (`sw.js`, the manifest, the icons)
+/// are not: the browser has to come back and ask.
+#[must_use]
+pub fn is_versioned(path: &str) -> bool {
+    logical_for_path(path) != path
+}
+
 /// Content-hash fallback (FNV-1a) for stable-named files that carry no
 /// manifest hash — stable across runs, weak but sufficient for preview
 /// caching.

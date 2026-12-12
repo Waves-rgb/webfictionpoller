@@ -4,16 +4,14 @@
 //! Append `?theme=night|day|auto` to a URL to set the theme cookie — handy
 //! for screenshots. `?state=loading|empty|all-read` forces an `Inbox` state.
 
-use axum::extract::{Path, Query};
+use axum::extract::Query;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
-use axum::response::{Html, IntoResponse, Response};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use maud::Markup;
 use serde::Deserialize;
 use std::sync::Mutex;
-use wf_ui::CSP;
-use wf_ui::assets;
 use wf_ui::pages::{InboxQuery, inbox_shell};
 use wf_ui::shell::{ReaderShell, reader_layout};
 use wf_ui::theme::ThemePref;
@@ -41,12 +39,14 @@ async fn main() {
         .route("/inbox", get(inbox_route))
         .route("/styleguide", get(styleguide_route))
         .route("/reader-demo", get(reader_route))
-        .route("/assets/{*path}", get(asset_route))
+        .merge(wf_ui::http::assets_router())
         .route("/api/demo/confirm", post(demo_confirm))
         .route("/api/demo/fail", get(demo_fail).post(demo_fail))
         .route("/api/demo/check", post(demo_check))
         .route("/api/demo/events", get(demo_events))
-        .layer(axum::middleware::from_fn(csp_middleware));
+        .layer(axum::middleware::from_fn(
+            wf_ui::http::content_security_policy,
+        ));
 
     let listener = tokio::net::TcpListener::bind(BIND_ADDR)
         .await
@@ -135,88 +135,10 @@ log 9.4.3: no wind; rain ruled" }
 }
 
 fn finish_page(page: Markup, cookie: Option<HeaderValue>) -> Response {
-    let mut response = Html(page).into_response();
+    let mut response = wf_ui::http::page(page);
     if let Some(cookie) = cookie {
         response.headers_mut().append(header::SET_COOKIE, cookie);
     }
-    response
-}
-
-/// Serves embedded assets with immutable caching and pre-compressed variants
-/// negotiated from `Accept-Encoding`.
-async fn asset_route(Path(path): Path<String>, request: axum::extract::Request) -> Response {
-    // axum already percent-decodes Path.
-    let Some(asset) = assets::asset_by_path(&path) else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    let accept = request
-        .headers()
-        .get(header::ACCEPT_ENCODING)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or_default();
-
-    let logical = assets::logical_for_path(&path);
-    let etag: std::borrow::Cow<'_, str> = assets::asset_etag(&logical).map_or_else(
-        || assets::fallback_etag(asset.bytes).into(),
-        std::borrow::Cow::Borrowed,
-    );
-
-    // Pre-compressed sidecars first (brotli preferred over zstd when the
-    // client accepts both).
-    let encodings = [
-        ("br", assets::asset_precompressed(&logical, "br")),
-        ("zstd", assets::asset_precompressed(&logical, "zstd")),
-    ];
-    for (encoding, variant) in encodings {
-        let Some(compressed) = variant else { continue };
-        if !accept
-            .split(',')
-            .any(|part| part.trim().starts_with(encoding))
-        {
-            continue;
-        }
-        let mut response = Response::new(axum::body::Body::from(compressed.bytes.to_vec()));
-        insert_common_headers(&mut response, assets::mime_for(&path));
-        response.headers_mut().insert(
-            header::CONTENT_ENCODING,
-            HeaderValue::from_static(compressed.encoding),
-        );
-        insert_etag(&mut response, &etag);
-        return response;
-    }
-
-    let mut response = Response::new(axum::body::Body::from(asset.bytes.to_vec()));
-    insert_common_headers(&mut response, asset.mime);
-    insert_etag(&mut response, &etag);
-    response
-}
-
-fn insert_common_headers(response: &mut Response, mime: &str) {
-    if let Ok(value) = mime.parse() {
-        response.headers_mut().insert(header::CONTENT_TYPE, value);
-    }
-    response.headers_mut().insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("public, max-age=31536000, immutable"),
-    );
-    response
-        .headers_mut()
-        .insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
-}
-
-fn insert_etag(response: &mut Response, etag: &str) {
-    if let Ok(value) = format!("\"{etag}\"").parse() {
-        response.headers_mut().insert(header::ETAG, value);
-    }
-}
-
-/// CSP on every response, exactly what production will send.
-async fn csp_middleware(request: axum::extract::Request, next: axum::middleware::Next) -> Response {
-    let mut response = next.run(request).await;
-    response.headers_mut().insert(
-        header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(CSP),
-    );
     response
 }
 

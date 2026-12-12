@@ -28,6 +28,12 @@ const SOURCE_BY_EXT: &str = "SELECT id, work_id, provider, ext_id, url, title, a
     consecutive_empty, poll_interval_ms, next_poll_at, created_at, updated_at \
     FROM sources WHERE provider = ? AND ext_id = ?";
 
+const SOURCE_NEXT_POLL: &str = "SELECT MIN(next_poll_at) FROM sources WHERE enabled = ?";
+const SOURCE_DEGRADED: &str = "SELECT s.provider AS provider, COUNT(*) AS works \
+    FROM sources s JOIN library l ON l.work_id = s.work_id \
+    WHERE s.is_primary = ? AND s.enabled = ? AND s.health <> 'ok' \
+    GROUP BY s.provider ORDER BY works DESC, s.provider ASC";
+
 const SOURCE_LIST_FOR_WORK: &str = "SELECT id, work_id, provider, ext_id, url, title, \
     author, description, cover_url, kind, publish_status, is_primary, priority, enabled, \
     list_state, health, last_error, last_polled_at, last_ok_at, last_change_at, \
@@ -370,6 +376,27 @@ crate::repo! {
         qa::<Source>(SOURCE_ENABLED)
             .bind(true)
             .bind(limit)
+            .fetch_all(pool)
+            .await
+            .map_err(sql_err)
+    }
+
+    /// When the next poll of any enabled source falls due.
+    async fn next_poll(pool: &Pool) -> Result<Option<Timestamp>> {
+        let row = qa::<(Option<i64>,)>(SOURCE_NEXT_POLL)
+            .bind(true)
+            .fetch_one(pool)
+            .await
+            .map_err(sql_err)?;
+        Ok(row.0.map(Timestamp::from_micros))
+    }
+
+    /// Tracked works per provider whose primary source is not answering as
+    /// it should, the provider with the most waiting first.
+    async fn degraded(pool: &Pool) -> Result<Vec<(String, i64)>> {
+        qa::<(String, i64)>(SOURCE_DEGRADED)
+            .bind(true)
+            .bind(true)
             .fetch_all(pool)
             .await
             .map_err(sql_err)
