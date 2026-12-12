@@ -389,6 +389,7 @@ async fn release_stale_claims() {
 #[tokio::test]
 async fn events_append_replay_and_prune() {
     let t = test_store().await;
+    assert_eq!(t.store.events().latest_seq().await.unwrap(), 0);
     let mut e1 = Event::new(EventKind::ChaptersAdded, serde_json::json!({"count": 2}));
     let e1_at = ts(1);
     e1.at = e1_at;
@@ -401,6 +402,7 @@ async fn events_append_replay_and_prune() {
     let seq1 = t.store.events().append(&e1).await.unwrap();
     let seq2 = t.store.events().append(&e2).await.unwrap();
     assert!(seq1 < seq2, "ids double as the SSE sequence");
+    assert_eq!(t.store.events().latest_seq().await.unwrap(), seq2);
 
     let replay = t.store.events().after(seq1, 10).await.unwrap();
     assert_eq!(replay.len(), 1);
@@ -415,6 +417,8 @@ async fn events_append_replay_and_prune() {
     let pruned = t.store.events().prune(ts(2)).await.unwrap();
     assert_eq!(pruned, 1, "e1 was older than the cutoff");
     assert_eq!(t.store.events().after(0, 10).await.unwrap().len(), 1);
+    // Pruning old rows never moves the sequence backwards.
+    assert_eq!(t.store.events().latest_seq().await.unwrap(), seq2);
 }
 
 #[tokio::test]

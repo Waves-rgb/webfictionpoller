@@ -15,6 +15,8 @@ const EVENT_AFTER: &str = "SELECT id, at, kind, work_id, source_id, chapter_id, 
 
 const EVENT_PRUNE: &str = "DELETE FROM events WHERE at < ?";
 
+const EVENT_LATEST: &str = "SELECT COALESCE(MAX(id), 0) FROM events";
+
 crate::repo! {
     group Events;
 
@@ -27,6 +29,16 @@ crate::repo! {
             .bind(event.source_id.map(|s| s.0))
             .bind(event.chapter_id.map(|c| c.0))
             .bind(json_text(&event.data)?)
+            .fetch_one(pool)
+            .await
+            .map_err(sql_err)?;
+        Ok(seq.0)
+    }
+
+    /// The newest event's sequence number; 0 while none is recorded. A
+    /// client that subscribes after it sees only what comes next.
+    async fn latest_seq(pool: &Pool) -> Result<i64> {
+        let seq = qs::<i64>(EVENT_LATEST)
             .fetch_one(pool)
             .await
             .map_err(sql_err)?;
