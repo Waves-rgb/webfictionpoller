@@ -32,6 +32,11 @@ const JOB_GET: &str = "SELECT id, kind, dedupe_key, payload, state, run_at, prio
     attempts, max_attempts, locked_by, locked_at, last_error, created_at, updated_at \
     FROM jobs WHERE id = ?";
 
+/// Removes queued jobs by dedupe key: work whose subject is gone (a work
+/// removed from the library) must not run and fail job by job. Running jobs
+/// are left to finish.
+const JOB_CANCEL_QUEUED: &str = "DELETE FROM jobs WHERE state = 'queued' AND dedupe_key IN (";
+
 /// How many jobs sit in each state (the admin overview, poll status).
 const JOB_COUNTS: &str = "SELECT state, COUNT(*) FROM jobs GROUP BY state";
 
@@ -156,6 +161,23 @@ crate::repo! {
             .map(Job::from_row)
             .collect::<std::result::Result<Vec<_>, _>>()
             .map_err(sql_err)
+    }
+
+    /// Removes the queued jobs among `dedupe_keys`; answers how many.
+    async fn cancel_queued(pool: &Pool, dedupe_keys: &[String]) -> Result<u64> {
+        let mut removed = 0_u64;
+        for chunk in dedupe_keys.chunks(500) {
+            let mut b = builder();
+            b.push(JOB_CANCEL_QUEUED);
+            let mut sep = b.separated(", ");
+            for key in chunk {
+                sep.push_bind(key.clone());
+            }
+            sep.push_unseparated(")");
+            let res = b.build().execute(pool).await.map_err(sql_err)?;
+            removed += u64::try_from(res.rows_affected()).unwrap_or(u64::MAX);
+        }
+        Ok(removed)
     }
 
     /// How many jobs are in each state.

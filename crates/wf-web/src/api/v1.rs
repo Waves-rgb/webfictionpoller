@@ -26,8 +26,8 @@
 //! | GET `/api/v1/library/{id}/page?kind=` | bearer/session | fat aggregate: series + sources + full chapters + counters + `next_chapter_id` | `next_chapter_id` = first unread else last |
 //! | GET `/api/v1/library/{id}/sources` | bearer/session | `sources().list_for_work` | |
 //! | POST `/api/v1/library/{id}/sources` | bearer/session | URL normalisation + `sources().insert` | 201; validates provider/URL |
-//! | PATCH `/api/v1/library/{id}/sources/{sid}` | bearer/session | `set_enabled` (and priority when the store supports it) | `priority` updates are `501` — wf-store has no `set_priority` |
-//! | DELETE `/api/v1/library/{id}/sources/{sid}` | bearer/session | — | `409 last_source` when it is the only one; otherwise `501` — wf-store has no source delete |
+//! | PATCH `/api/v1/library/{id}/sources/{sid}` | bearer/session | `set_enabled`, `set_priority` | `priority` `0` is the primary; `-1` leaves it |
+//! | DELETE `/api/v1/library/{id}/sources/{sid}` | bearer/session | `Sources::delete` | `409 last_source` when it is the only one; the primary's successor is promoted |
 //! | POST `/api/v1/library/{id}/sources/{sid}/promote` | bearer/session | `sources().set_primary` | |
 //! | GET `/api/v1/chapters` | bearer/session | the **inbox** (`is_backlog = 0`) | legacy envelope `{chapters, has_more, next_cursor}` with `provider`/`word_count_label`/`published_label`; `page` (1-indexed offset) and `sort` (`received` default \| `published`/`newest` \| `oldest`) honoured; keyset cursors only advance the `received` order |
 //! | GET `/api/v1/chapters/{id}` | bearer/session | `chapters().get` + source context | |
@@ -43,7 +43,7 @@
 //! | GET `/api/v1/downloads/comics/{cid}/status` | bearer/session | page manifest state | |
 //! | GET `/api/v1/downloads/comics/{cid}/cbz` | bearer/session | `wf_content::build_cbz` over stored pages | `409` when any page blob is missing |
 //! | GET `/api/v1/downloads/chapters/{cid}` | bearer/session | cached blob, else `ContentOnDemand` under deadline | premium `402`; timeout `504 {url, provider}` |
-//! | POST `/api/v1/library/{id}/archive` | bearer/session | `archive_policy = all` + `fetch_content` jobs | the legacy "bulk fetch" archive |
+//! | POST `/api/v1/library/{id}/archive` | bearer/session | `archive_policy = all` + one `apply_archive_policy` job | the legacy "bulk fetch" archive |
 //! | GET `/api/v1/library/{id}/archive/status` | bearer/session | queued/running `fetch_content` job counts | counts are queue-wide (per-work tracking lives in wf-sync) |
 //! | GET `/api/v1/providers` | bearer/session | providers derived from enabled sources | legacy `providerInfo` fields (`name`, `display_name`, `kind`, `auth_modes`); `homepage`/`poll_interval_default` are never known, so omitted |
 //! | GET `/api/v1/discover/providers` | bearer/session | text providers, legacy bare array | |
@@ -192,16 +192,24 @@ pub async fn library_items(state: &WebState) -> CoreResult<Vec<LegacySeries>> {
     let works = state.store.works().by_ids(&ids).await?;
     let by_id: std::collections::HashMap<i64, Work> =
         works.into_iter().map(|work| (work.id.0, work)).collect();
+    // One query for every primary source, however many works are listed.
+    let by_work: std::collections::HashMap<i64, Source> = state
+        .store
+        .sources()
+        .primary_of(&ids)
+        .await?
+        .into_iter()
+        .map(|source| (source.work_id.0, source))
+        .collect();
     let mut out = Vec::with_capacity(rows.len());
     for row in &rows {
         let Some(work) = by_id.get(&row.work_id.0) else {
             continue;
         };
-        let primary = primary_source(state, work.id).await?;
         out.push(LegacySeries {
             work: work.clone(),
             library: Some(row_into_library(row)),
-            primary,
+            primary: by_work.get(&row.work_id.0).cloned(),
         });
     }
     Ok(out)
@@ -1051,9 +1059,9 @@ pub struct V1UpdateSourceBody {
     pub disabled: Option<bool>,
 }
 
-/// `PATCH /api/v1/library/{id}/sources/{sid}` — applies `disabled`; a
-/// concrete `priority` (not `-1`) answers `501` because wf-store has no
-/// priority setter yet.
+/// `PATCH /api/v1/library/{id}/sources/{sid}` — applies `disabled` and, for
+/// a concrete `priority` (not `-1`), the source's place in the work's
+/// failover order (`0` makes it the primary).
 async fn source_update(
     State(state): State<Arc<WebState>>,
     Path((id, sid)): Path<(i64, i64)>,
@@ -1075,9 +1083,12 @@ async fn source_update(
     if let Some(priority) = body.priority
         && priority != -1
     {
-        return Err(ApiError::not_representable(
-            "wf-store does not expose a priority update; use promote (priority 0) or report the gap",
-        ));
+        state
+            .store
+            .sources()
+            .set_priority(source.id, priority, Timestamp::now())
+            .await
+            .map_err(ApiError::from)?;
     }
     if let Some(disabled) = body.disabled
         && disabled == source.enabled
@@ -1103,28 +1114,35 @@ async fn source_update(
         .into_response())
 }
 
-/// `DELETE /api/v1/library/{id}/sources/{sid}` — `409` when it is the last
-/// remaining source; otherwise `501` (no store-level source delete; the v2
-/// equivalent is disable).
+/// `DELETE /api/v1/library/{id}/sources/{sid}` — `404` for a source of
+/// another work, `409` when it is the work's last one.
 async fn source_delete(
     State(state): State<Arc<WebState>>,
-    Path((id, _sid)): Path<(i64, i64)>,
+    Path((id, sid)): Path<(i64, i64)>,
 ) -> Result<Response, ApiError> {
     let item = resolve_work(&state, None, id)
         .await
         .map_err(ApiError::from)?;
-    let sources = state
+    let source = state
         .store
         .sources()
-        .list_for_work(item.work.id)
+        .get(wf_core::ids::SourceId(sid))
         .await
-        .map_err(ApiError::from)?;
-    if sources.len() <= 1 {
+        .map_err(ApiError::from)?
+        .ok_or_else(|| ApiError::from(Error::NotFound(format!("source {sid}"))))?;
+    if source.work_id != item.work.id {
+        return Err(ApiError::from(Error::NotFound(format!("source {sid}"))));
+    }
+    if !state
+        .store
+        .sources()
+        .delete(source.id, Timestamp::now())
+        .await
+        .map_err(ApiError::from)?
+    {
         return Err(ApiError::conflict("last_source"));
     }
-    Err(ApiError::not_representable(
-        "wf-store does not expose source deletion; disable the source instead",
-    ))
+    Ok((StatusCode::OK, Json(json!({ "ok": true }))).into_response())
 }
 
 /// `POST /api/v1/library/{id}/sources/{sid}/promote`.
@@ -1926,58 +1944,46 @@ async fn archive_start(
     Path(id): Path<i64>,
 ) -> Result<Response, ApiError> {
     let item = resolve_work(&state, None, id).await?;
-    let now = Timestamp::now();
+    // The legacy "archive" set the policy and fetched what was missing.
+    // The policy change is instant; the downloads are one job, so a work
+    // with a thousand chapters does not hold this request open.
     state
         .store
         .library()
-        .set_archive_policy(item.work.id, wf_store::ArchivePolicy::All, now)
-        .await?;
-    let mut queued = 0u32;
-    if let Some(port) = state.ports.jobs.clone() {
-        for source in state
-            .store
-            .sources()
-            .list_for_work(item.work.id)
-            .await
-            .map_err(ApiError::from)?
-        {
-            for chapter in state
-                .store
-                .chapters()
-                .list_for_source(source.id)
-                .await
-                .map_err(ApiError::from)?
-            {
-                if chapter.content_key.is_some() {
-                    continue;
-                }
-                port.enqueue(
-                    crate::ports::JobRequest::new("fetch_content")
-                        .dedupe(format!("chapter:{}", chapter.id.0))
-                        .with_payload(json!({ "chapter_id": chapter.id.0 })),
-                )
-                .await
-                .map_err(ApiError::from)?;
-                queued += 1;
-            }
-        }
-    }
+        .set_archive_policy(item.work.id, wf_store::ArchivePolicy::All, Timestamp::now())
+        .await
+        .map_err(ApiError::from)?;
+    let port = state
+        .ports
+        .jobs
+        .clone()
+        .ok_or_else(|| ApiError::port_unavailable("JobControl"))?;
+    port.run_now(
+        crate::ports::JobRequest::new(crate::ports::job_kinds::APPLY_ARCHIVE_POLICY)
+            .dedupe(format!("policy:{}", item.work.id.0))
+            .with_payload(json!({ "work_id": item.work.id.0 })),
+    )
+    .await
+    .map_err(ApiError::from)?;
     Ok((
         StatusCode::ACCEPTED,
-        Json(json!({ "ok": true, "policy": "all", "queued": queued })),
+        Json(json!({ "ok": true, "policy": "all", "queued": true })),
     )
         .into_response())
 }
 
-/// `GET /api/v1/library/{id}/archive/status` — queue-wide `fetch_content`
-/// counts (per-work tracking lives in the wf-sync tracker).
+/// `GET /api/v1/library/{id}/archive/status` — whether the work's
+/// "download what is missing" job is still at it (the content jobs it
+/// queued count too; they carry only a chapter id, so that count is
+/// queue-wide).
 async fn archive_status(
     State(state): State<Arc<WebState>>,
     Path(id): Path<i64>,
 ) -> Result<Response, ApiError> {
-    let _item = resolve_work(&state, None, id)
+    let item = resolve_work(&state, None, id)
         .await
         .map_err(ApiError::from)?;
+    let key = format!("policy:{}", item.work.id.0);
     let Some(port) = state.ports.jobs.clone() else {
         return Ok((
             StatusCode::OK,
@@ -1986,22 +1992,27 @@ async fn archive_status(
             .into_response());
     };
     let jobs = port.list(1000).await.map_err(ApiError::from)?;
-    let mut queued = 0i64;
-    let mut running = 0i64;
+    let (mut queued, mut running) = (0i64, 0i64);
+    let mut applying = false;
     for job in &jobs {
-        if job.kind != "fetch_content" {
-            continue;
-        }
-        match job.state {
-            wf_store::JobState::Queued => queued += 1,
-            wf_store::JobState::Running => running += 1,
-            _ => {}
+        if job.kind == crate::ports::job_kinds::APPLY_ARCHIVE_POLICY {
+            applying |= job.dedupe_key.as_deref() == Some(key.as_str())
+                && matches!(
+                    job.state,
+                    wf_store::JobState::Queued | wf_store::JobState::Running
+                );
+        } else if matches!(job.kind.as_str(), "fetch_content" | "fetch_pages") {
+            match job.state {
+                wf_store::JobState::Queued => queued += 1,
+                wf_store::JobState::Running => running += 1,
+                _ => {}
+            }
         }
     }
     Ok((
         StatusCode::OK,
         Json(json!({
-            "running": running > 0 || queued > 0,
+            "running": applying || running > 0 || queued > 0,
             "queued": queued,
             "running_jobs": running,
         })),

@@ -193,28 +193,100 @@ pub async fn delete_setting(
     Ok((StatusCode::OK, Json(json!({ "ok": true }))).into_response())
 }
 
-/// `GET /api/v2/admin/users` — the known accounts. The product is
-/// single-user; the store exposes `count` and per-id lookups only, so this
-/// lists the authenticated user plus the total (a full account list needs a
-/// `Users::list` that wf-store does not have yet).
+/// `GET /api/v2/admin/users` — every account (never hashes), oldest first.
 pub async fn users(
     State(state): State<Arc<WebState>>,
     auth: RequiredAuth,
 ) -> Result<Response, ApiError> {
-    let total = state.store.users().count().await.map_err(ApiError::from)?;
+    let listed = state.store.users().list().await.map_err(ApiError::from)?;
+    // The caller is one of them; a user deleted meanwhile still gets an
+    // answer about the accounts that exist.
+    if !listed.iter().any(|user| user.id == auth.0.user_id()) {
+        tracing::debug!("an account listing was read by a user that is gone");
+    }
+    Ok((
+        StatusCode::OK,
+        Json(json!({
+            "users": listed.iter().map(crate::dto::UserDto::from_row).collect::<Vec<_>>(),
+            "me": auth.0.user_id().0,
+            "total": listed.len(),
+        })),
+    )
+        .into_response())
+}
+
+/// Body of `POST /api/v2/admin/users`.
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct CreateUserBody {
+    /// Account name (1..=64 characters; letters, digits, `-`, `_`, `.`).
+    pub username: String,
+    /// Initial password (at least 8 characters).
+    pub password: String,
+}
+
+/// `POST /api/v2/admin/users` — creates an account. `409` when the name is
+/// taken; a race on the name is caught by the store and answered the same.
+pub async fn create_user(
+    State(state): State<Arc<WebState>>,
+    Json(body): Json<CreateUserBody>,
+) -> Result<Response, ApiError> {
+    let username = body.username.trim();
+    if username.is_empty()
+        || username.len() > 64
+        || !username
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        return Err(ApiError::invalid_input(
+            "username must be 1..64 characters: letters, digits, `-`, `_`, `.`",
+        ));
+    }
+    if body.password.len() < 8 {
+        return Err(ApiError::invalid_input(
+            "password must be at least 8 characters",
+        ));
+    }
+    if state
+        .store
+        .users()
+        .by_name(username)
+        .await
+        .map_err(ApiError::from)?
+        .is_some()
+    {
+        return Err(ApiError::conflict("that username is taken"));
+    }
+    let hash = crate::auth::password::hash_password(&body.password).map_err(ApiError::from)?;
+    let id = state
+        .store
+        .users()
+        .create(
+            &wf_store::NewUser {
+                username: username.to_owned(),
+                password_hash: hash,
+            },
+            Timestamp::now(),
+        )
+        .await
+        .map_err(|err| {
+            // Two requests racing on one name: the unique index decides.
+            if err.to_string().to_lowercase().contains("unique") {
+                ApiError::conflict("that username is taken")
+            } else {
+                ApiError::from(err)
+            }
+        })?;
+    state.mark_users_exist();
     let user = state
         .store
         .users()
-        .get(auth.0.user_id())
+        .get(id)
         .await
         .map_err(ApiError::from)?
         .ok_or_else(|| ApiError::from(Error::NotFound("user".to_owned())))?;
     Ok((
-        StatusCode::OK,
-        Json(json!({
-            "users": [crate::dto::UserDto::from_row(&user)],
-            "total": total,
-        })),
+        StatusCode::CREATED,
+        Json(json!({ "user": crate::dto::UserDto::from_row(&user) })),
     )
         .into_response())
 }

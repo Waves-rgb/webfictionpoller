@@ -35,6 +35,80 @@ use wf_core::{Error, Result};
 
 use wf_store::JobState;
 
+/// The names of the jobs this crate enqueues. The worker (`wf-sync`)
+/// registers a handler for each; its own constants must agree, and the
+/// app's adapter tests say so.
+pub mod job_kinds {
+    /// Poll one source (`{"source_id": n}`).
+    pub const POLL_SOURCE: &str = "poll_source";
+    /// Poll every enabled source (`{}`).
+    pub const POLL_SWEEP: &str = "poll_sweep";
+    /// Start tracking a work known by its location
+    /// (`{"url", "provider"?, "ext_id"?, "title"?}`).
+    pub const TRACK_SOURCE: &str = "track_source";
+    /// The name OPML outlines are enqueued under; same handler as
+    /// [`TRACK_SOURCE`].
+    pub const IMPORT_OPML: &str = "import_opml";
+    /// Fetch one chapter's text (`{"chapter_id": n}`).
+    pub const FETCH_CONTENT: &str = "fetch_content";
+    /// Materialise one comic chapter's pages (`{"chapter_id": n}`).
+    pub const FETCH_PAGES: &str = "fetch_pages";
+    /// Download what a work still lacks under its policy
+    /// (`{"work_id": n}`).
+    pub const APPLY_ARCHIVE_POLICY: &str = "apply_archive_policy";
+}
+
+/// Dedupe keys, in the format the worker uses for the same job: a request
+/// and a scheduled poll of one source must recognise each other.
+pub mod job_keys {
+    use crate::ports::job_kinds;
+
+    /// The regular poll of a source.
+    #[must_use]
+    pub fn poll(source_id: i64) -> String {
+        format!("poll:{source_id}")
+    }
+
+    /// The one-off complete listing of a source (after a gap in its feed).
+    #[must_use]
+    pub fn poll_full(source_id: i64) -> String {
+        format!("poll:{source_id}:full")
+    }
+
+    /// Refreshing a source's cover.
+    #[must_use]
+    pub fn cover(source_id: i64) -> String {
+        format!("cover:{source_id}")
+    }
+
+    /// Fetching a chapter's text.
+    #[must_use]
+    pub fn content(chapter_id: i64) -> String {
+        format!("content:{chapter_id}")
+    }
+
+    /// Materialising a comic chapter's pages.
+    #[must_use]
+    pub fn pages(chapter_id: i64) -> String {
+        format!("pages:{chapter_id}")
+    }
+
+    /// Tracking one location (two adds of it are one job).
+    #[must_use]
+    pub fn track(provider: &str, ext_id: &str) -> String {
+        format!("track:{provider}:{ext_id}")
+    }
+
+    /// Bringing one work's offline copies up to date.
+    #[must_use]
+    pub fn policy(work_id: i64) -> String {
+        format!("policy:{work_id}")
+    }
+
+    /// Checking everything.
+    pub const SWEEP: &str = job_kinds::POLL_SWEEP;
+}
+
 /// Live event subscription (SSE `/api/v2/events`).
 #[async_trait]
 pub trait EventStream: Send + Sync + 'static {
@@ -129,10 +203,17 @@ pub trait JobControl: Send + Sync + 'static {
     async fn enqueue(&self, job: JobRequest) -> Result<JobId>;
 
     /// Enqueues a job to run immediately (`run_at = now`, front priority).
+    /// An equivalent job (same kind and dedupe key) that is already queued
+    /// is brought forward rather than duplicated — one waiting out a
+    /// rate-limit pause or a retry backoff runs now — and one that is
+    /// running is answered as it is.
     async fn run_now(&self, job: JobRequest) -> Result<JobId>;
 
     /// The most recent jobs, newest first.
     async fn list(&self, limit: usize) -> Result<Vec<JobView>>;
+
+    /// One job by id, for a client following work it asked for.
+    async fn get(&self, id: JobId) -> Result<Option<JobView>>;
 }
 
 /// One result found by one engine.

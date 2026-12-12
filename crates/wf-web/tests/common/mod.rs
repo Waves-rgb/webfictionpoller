@@ -531,6 +531,16 @@ impl FakeJobs {
             .map(|job| (job.kind.clone(), job.payload.clone()))
             .collect()
     }
+
+    /// Settles a recorded job the way the worker would.
+    pub fn settle(&self, id: JobId, state: wf_store::JobState, error: Option<String>) {
+        let mut jobs = self.jobs.lock().expect("no poisoning");
+        if let Some(job) = jobs.iter_mut().find(|job| job.id == id) {
+            job.state = state;
+            job.last_error = error;
+            job.updated_at = Timestamp::now();
+        }
+    }
 }
 
 #[async_trait::async_trait]
@@ -560,6 +570,11 @@ impl JobControl for FakeJobs {
     async fn list(&self, limit: usize) -> Result<Vec<JobView>> {
         let jobs = self.jobs.lock().expect("no poisoning");
         Ok(jobs.iter().rev().take(limit).cloned().collect())
+    }
+
+    async fn get(&self, id: JobId) -> Result<Option<JobView>> {
+        let jobs = self.jobs.lock().expect("no poisoning");
+        Ok(jobs.iter().find(|job| job.id == id).cloned())
     }
 }
 

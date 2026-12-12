@@ -301,4 +301,45 @@ async fn jobs_can_be_listed_and_counted() {
         .find(|(state, _)| state == "queued")
         .map_or(0, |(_, count)| *count);
     assert_eq!(queued, other + 3);
+
+    // Cancelling by dedupe key removes queued jobs only, and says how many.
+    let running_key = uniq("running");
+    let running = t
+        .store
+        .jobs()
+        .enqueue(
+            &NewJob {
+                kind: "fetch_content".to_owned(),
+                dedupe_key: Some(running_key.clone()),
+                payload: serde_json::json!({}),
+                run_at: ts(0),
+                // First in line, whatever other tests left in the queue.
+                priority: -1,
+                max_attempts: 3,
+            },
+            ts(0),
+        )
+        .await
+        .unwrap();
+    let claimed = t.store.jobs().claim("w", ts(1)).await.unwrap().unwrap();
+    assert_eq!(claimed.id, running);
+    let all = [keys[0].clone(), keys[1].clone(), running_key];
+    assert_eq!(
+        t.store.jobs().cancel_queued(&all).await.unwrap(),
+        2,
+        "the running job is the worker's to finish"
+    );
+    assert_eq!(t.store.jobs().cancel_queued(&all).await.unwrap(), 0);
+    assert_eq!(t.store.jobs().cancel_queued(&[]).await.unwrap(), 0);
+    let mine_queued = t
+        .store
+        .jobs()
+        .recent(500)
+        .await
+        .unwrap()
+        .iter()
+        .filter(|job| keys.contains(&job.dedupe_key.clone().unwrap_or_default()))
+        .filter(|job| job.state == crate::JobState::Queued)
+        .count();
+    assert_eq!(mine_queued, 1, "only the last of the three is still queued");
 }

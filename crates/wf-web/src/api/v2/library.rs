@@ -307,15 +307,21 @@ pub async fn set_pinned(
 }
 
 /// Body of the archive-policy endpoint.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct ArchivePolicyBody {
     /// `none`, `new` or `all`.
     pub policy: String,
+    /// `true` to also download, now, what the work already lacks under the
+    /// new policy (the same job as `POST /api/v2/works/{id}/archive`).
+    #[serde(default)]
+    pub apply_now: bool,
 }
 
 /// `POST /api/v2/works/{id}/archive-policy` — which chapters are kept
-/// offline (`none`, `new`, `all`). The sync worker enqueues the matching
-/// `fetch_content`/`fetch_pages` jobs.
+/// offline (`none`, `new`, `all`), from now on: chapters that arrive are
+/// fetched as the policy says. What the work already lacks is only
+/// downloaded when asked for — `apply_now`, or
+/// `POST /api/v2/works/{id}/archive` — never because a policy changed.
 pub async fn set_archive_policy(
     State(state): State<Arc<WebState>>,
     axum::extract::Path(id): axum::extract::Path<i64>,
@@ -336,5 +342,25 @@ pub async fn set_archive_policy(
         .set_archive_policy(wf_core::ids::WorkId(id), policy, now)
         .await
         .map_err(ApiError::from)?;
-    Ok((StatusCode::OK, Json(common::ok_json())).into_response())
+    let mut detail = serde_json::Map::new();
+    if body.apply_now && policy != wf_store::ArchivePolicy::None {
+        let job = state
+            .ports
+            .jobs
+            .clone()
+            .ok_or_else(|| ApiError::port_unavailable("JobControl"))?
+            .run_now(
+                crate::ports::JobRequest::new(crate::ports::job_kinds::APPLY_ARCHIVE_POLICY)
+                    .dedupe(crate::ports::job_keys::policy(id))
+                    .with_payload(json!({ "work_id": id })),
+            )
+            .await
+            .map_err(ApiError::from)?;
+        detail.insert("job_id".to_owned(), json!(job.0));
+    }
+    Ok((
+        StatusCode::OK,
+        Json(json!({ "ok": true, "policy": body.policy, "detail": detail })),
+    )
+        .into_response())
 }

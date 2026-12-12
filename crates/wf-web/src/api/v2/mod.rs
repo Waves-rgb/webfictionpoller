@@ -21,6 +21,7 @@ pub mod interchange;
 pub mod library;
 pub mod sources;
 pub mod sse;
+pub mod track;
 pub mod works;
 
 use std::sync::Arc;
@@ -73,9 +74,18 @@ fn json_routes(state: &Arc<WebState>) -> Router<Arc<WebState>> {
     Router::new()
         .route("/auth/me", axum::routing::get(auth_routes::me))
         .route("/auth/logout", axum::routing::post(auth_routes::logout))
-        .route("/library", axum::routing::get(library::list))
+        .route(
+            "/library",
+            axum::routing::get(library::list).post(track::track),
+        )
         .route("/library/totals", axum::routing::get(library::totals))
-        .route("/works/{id}", axum::routing::get(works::aggregate))
+        .route("/poll", axum::routing::post(track::poll_all))
+        .route("/jobs/{id}", axum::routing::get(track::job))
+        .route(
+            "/works/{id}",
+            axum::routing::get(works::aggregate).delete(track::remove),
+        )
+        .route("/works/{id}/archive", axum::routing::post(track::archive))
         .route("/works/{id}/chapters", axum::routing::get(works::chapters))
         .route(
             "/works/{id}/sources",
@@ -136,6 +146,10 @@ fn json_routes(state: &Arc<WebState>) -> Router<Arc<WebState>> {
             "/chapters/{id}/pages/{index}",
             axum::routing::get(chapters::page_image),
         )
+        .route(
+            "/sources/{id}",
+            axum::routing::patch(sources::update).delete(sources::remove),
+        )
         .route("/sources/{id}/enable", axum::routing::post(sources::enable))
         .route(
             "/sources/{id}/disable",
@@ -162,7 +176,10 @@ fn json_routes(state: &Arc<WebState>) -> Router<Arc<WebState>> {
             "/admin/settings/{key}",
             axum::routing::delete(admin::delete_setting),
         )
-        .route("/admin/users", axum::routing::get(admin::users))
+        .route(
+            "/admin/users",
+            axum::routing::get(admin::users).post(admin::create_user),
+        )
         .route("/tokens", axum::routing::get(admin::list_tokens))
         .route("/tokens", axum::routing::post(admin::issue_token))
         .route("/tokens/{id}", axum::routing::delete(admin::revoke_token))

@@ -415,10 +415,11 @@ async fn v1_library_sources_list_and_add() {
 }
 
 #[tokio::test]
-async fn v1_source_update_applies_disabled_but_reports_priority_gap() {
+async fn v1_source_update_applies_disabled_and_priority() {
     let (app, token) = ready().await;
     let (id, source_id) = seed(&app, "Patched", Kind::Text).await;
 
+    // `-1` leaves the priority alone; `disabled` is applied.
     let response = app
         .request_json(
             "PATCH",
@@ -431,8 +432,8 @@ async fn v1_source_update_applies_disabled_but_reports_priority_gap() {
     let body = read_json(response).await;
     assert_eq!(body["source"]["disabled"], json!(true));
 
-    // A concrete priority is not representable in the store yet: 501.
-    let priority = app
+    // A concrete priority is the source's place in the failover order.
+    let response = app
         .request_json(
             "PATCH",
             &format!("/api/v1/library/{id}/sources/{source_id}"),
@@ -440,13 +441,21 @@ async fn v1_source_update_applies_disabled_but_reports_priority_gap() {
             &[auth_header(&token)],
         )
         .await;
-    assert_eq!(priority.status(), axum::http::StatusCode::NOT_IMPLEMENTED);
-    let body = read_json(priority).await;
-    assert_eq!(body["error"]["code"], json!("not_representable"));
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    let source = app
+        .state
+        .store
+        .sources()
+        .get(wf_core::ids::SourceId(source_id))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(source.priority, 10);
+    assert!(!source.enabled);
 }
 
 #[tokio::test]
-async fn v1_source_delete_refuses_last_and_reports_gap() {
+async fn v1_source_delete_refuses_the_last_and_promotes_the_rest() {
     let (app, token) = ready().await;
     let (id, source_id) = seed(&app, "Doomed Source", Kind::Text).await;
 
@@ -468,14 +477,16 @@ async fn v1_source_delete_refuses_last_and_reports_gap() {
             .contains("last")
     );
 
-    // With an alternate present, deletion itself is a store gap: 501.
-    app.request_json(
-        "POST",
-        &format!("/api/v1/library/{id}/sources"),
-        json!({ "url": "https://www.royalroad.com/fiction/77" }),
-        &[auth_header(&token)],
-    )
-    .await;
+    // With an alternate present the primary goes, and the alternate takes over.
+    let added = app
+        .request_json(
+            "POST",
+            &format!("/api/v1/library/{id}/sources"),
+            json!({ "url": "https://www.royalroad.com/fiction/77" }),
+            &[auth_header(&token)],
+        )
+        .await;
+    assert_eq!(added.status(), axum::http::StatusCode::CREATED);
     let response = app
         .request_headers(
             "DELETE",
@@ -483,7 +494,28 @@ async fn v1_source_delete_refuses_last_and_reports_gap() {
             &[auth_header(&token)],
         )
         .await;
-    assert_eq!(response.status(), axum::http::StatusCode::NOT_IMPLEMENTED);
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    let left = app
+        .state
+        .store
+        .sources()
+        .list_for_work(wf_core::ids::WorkId(id))
+        .await
+        .unwrap();
+    assert_eq!(left.len(), 1);
+    assert!(left[0].is_primary, "the remaining source took over");
+
+    // A source of another work is not this work's to remove.
+    let (other, other_source) = seed(&app, "Other Work", Kind::Text).await;
+    let response = app
+        .request_headers(
+            "DELETE",
+            &format!("/api/v1/library/{other}/sources/{}", left[0].id.0),
+            &[auth_header(&token)],
+        )
+        .await;
+    assert_eq!(response.status(), axum::http::StatusCode::NOT_FOUND);
+    let _ = other_source;
 }
 
 #[tokio::test]
@@ -1057,7 +1089,7 @@ async fn v1_text_download_serves_cached_or_402_or_timeout() {
 // --- archive ----------------------------------------------------------------
 
 #[tokio::test]
-async fn v1_archive_start_sets_policy_and_enqueues_jobs() {
+async fn v1_archive_start_sets_policy_and_queues_one_job() {
     let (app, token) = ready().await;
     let (id, source_id) = seed(&app, "Bulk Archive", Kind::Text).await;
     seed_chapters(&app, source_id, 4).await;
@@ -1074,18 +1106,25 @@ async fn v1_archive_start_sets_policy_and_enqueues_jobs() {
     assert_eq!(response.status(), axum::http::StatusCode::ACCEPTED);
     let body = read_json(response).await;
     assert_eq!(body["policy"], json!("all"));
-    assert_eq!(
-        body["queued"],
-        json!(4),
-        "one fetch_content per uncached chapter"
-    );
+    assert_eq!(body["queued"], json!(true));
 
+    // The request did not walk the chapters: one job does, with the work's
+    // own dedupe key, so asking twice is still one job.
     let recorded = app.jobs.recorded();
-    let fetch_jobs = recorded
+    let applies: Vec<_> = recorded
         .iter()
-        .filter(|(kind, _)| kind == "fetch_content")
-        .count();
-    assert_eq!(fetch_jobs, 4);
+        .filter(|(kind, _)| kind == "apply_archive_policy")
+        .collect();
+    assert_eq!(applies.len(), 1);
+    assert_eq!(applies[0].1["work_id"], json!(id));
+    assert_eq!(
+        recorded
+            .iter()
+            .filter(|(kind, _)| kind == "fetch_content")
+            .count(),
+        0,
+        "the job queues the content jobs, not the request"
+    );
 
     let status = app
         .request_headers(
@@ -1096,8 +1135,7 @@ async fn v1_archive_start_sets_policy_and_enqueues_jobs() {
         .await;
     assert_eq!(status.status(), axum::http::StatusCode::OK);
     let body = read_json(status).await;
-    assert_eq!(body["queued"], json!(4));
-    assert_eq!(body["running"], json!(true));
+    assert_eq!(body["running"], json!(true), "the work's job is queued");
     // archive_policy actually changed
     let lib = app
         .state
