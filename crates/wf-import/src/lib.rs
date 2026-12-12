@@ -78,7 +78,7 @@ use std::time::Instant;
 
 use wf_content::blob::BlobStore;
 use wf_core::Result;
-use wf_engines::Registry;
+use wf_engine::Registry;
 use wf_store::Store;
 
 pub use exec::mapped_setting_key;

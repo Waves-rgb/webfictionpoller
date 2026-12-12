@@ -20,8 +20,8 @@ pub mod time;
 
 use std::collections::HashMap;
 
-use wf_core::time::Timestamp;
 use wf_core::Result;
+use wf_core::time::Timestamp;
 
 /// The `legacy_kind` value recorded on works imported from `series`.
 pub const LEGACY_KIND_SERIES: &str = "series";
@@ -244,7 +244,7 @@ pub struct LegacyComicChapter {
     pub pages: i64,
     pub is_read: bool,
     pub downloaded: bool,
-    /// A bare string on both dialects (POSTGRES_AUDIT "P2e"): parsed
+    /// A bare string on both dialects (`POSTGRES_AUDIT` "P2e"): parsed
     /// leniently by [`time::parse_comic_timestamp`], `None` when empty.
     pub published_at: Option<Timestamp>,
     pub created_at: Option<Timestamp>,
@@ -340,8 +340,7 @@ impl LegacySnapshot {
         rows.sort_by(|a, b| {
             a.published_at
                 .cmp(&b.published_at)
-                .then_with(|| comic_num_key(&a.chapter_num).cmp(&comic_num_key(&b.chapter_num)))
-                .then_with(|| a.chapter_num.cmp(&b.chapter_num))
+                .then_with(|| cmp_comic_num(&a.chapter_num, &b.chapter_num))
                 .then_with(|| a.id.cmp(&b.id))
         });
         rows
@@ -356,10 +355,12 @@ impl LegacySnapshot {
     /// The unread chapter count of one text series (verification input).
     #[must_use]
     pub fn unread_count_of(&self, series_id: i64) -> i64 {
-        self.chapters
+        let n = self
+            .chapters
             .iter()
             .filter(|c| c.series_id == series_id && !c.is_read)
-            .count() as i64
+            .count();
+        i64::try_from(n).unwrap_or(i64::MAX)
     }
 
     /// The read/unread comic chapter counts of one comic series.
@@ -380,12 +381,15 @@ impl LegacySnapshot {
     }
 }
 
-/// Numeric-aware sort key for the legacy `chapter_num` string: numbers order
-/// numerically, non-numeric strings after them, both stable.
-fn comic_num_key(chapter_num: &str) -> (u8, f64, String) {
-    match chapter_num.trim().parse::<f64>() {
-        Ok(n) => (0, n, String::new()),
-        Err(_) => (1, 0.0, chapter_num.to_owned()),
+/// Numeric-aware comparison of legacy `chapter_num` strings: numbers order
+/// numerically, non-numeric strings after them, ties by string.
+fn cmp_comic_num(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    match (a.trim().parse::<f64>(), b.trim().parse::<f64>()) {
+        (Ok(x), Ok(y)) => x.partial_cmp(&y).unwrap_or(Ordering::Equal),
+        (Ok(_), Err(_)) => Ordering::Less,
+        (Err(_), Ok(_)) => Ordering::Greater,
+        (Err(_), Err(_)) => a.cmp(b),
     }
 }
 

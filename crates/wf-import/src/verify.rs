@@ -17,18 +17,18 @@
 //! Never prints secret material: hash and cookie mismatches are reported as
 //! "differs", without the value.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 use wf_content::blob::BlobStore;
-use wf_core::ids::WorkId;
 use wf_core::Result;
-use wf_store::row::Chapter;
+use wf_core::ids::WorkId;
+use wf_store::Chapter;
 use wf_store::{KeyVal, LibraryQuery, LibrarySort, ProgressOrigin, Store};
 
 use crate::exec::entity;
 use crate::legacy::{
-    LegacyChapterImage, LegacyComicChapter, LegacyDb, LegacySnapshot, LEGACY_KIND_COMIC_SERIES,
-    LEGACY_KIND_SERIES,
+    LEGACY_KIND_COMIC_SERIES, LEGACY_KIND_SERIES, LegacyChapterImage, LegacyComicChapter, LegacyDb,
+    LegacySnapshot,
 };
 use crate::options::Options;
 
@@ -38,6 +38,16 @@ type LegacyKey = (&'static str, i64);
 
 /// How close two imported progress fractions must be to count as equal.
 const PROGRESS_EPSILON: f64 = 1e-9;
+
+/// `f64::From<i64>` does not exist; casts keep the fractions exact for the
+/// magnitudes involved (page counts are small).
+fn page_index_f64(v: i64) -> f64 {
+    f64::from(i32::try_from(v).unwrap_or(i32::MAX))
+}
+
+fn page_count_f64(v: i64) -> f64 {
+    f64::from(i32::try_from(v).unwrap_or(i32::MAX).max(1))
+}
 
 /// The library-list page size used to enumerate works.
 const PAGE: i64 = 500;
@@ -102,7 +112,7 @@ pub async fn verify(
     verify_provider_configs(store, &snapshot, &mut verification).await?;
     verify_settings(store, &snapshot, &mut verification).await?;
     let works = load_works(store).await?;
-    verify_text(store, blobs, options, &snapshot, &works, &mut verification).await?;
+    verify_text(store, blobs, &snapshot, &works, &mut verification).await?;
     verify_comics(store, blobs, options, &snapshot, &works, &mut verification).await?;
     Ok(verification)
 }
@@ -162,18 +172,13 @@ async fn load_works(store: &Store) -> Result<HashMap<LegacyKey, WorkView>> {
             .as_deref()
             .zip(work.legacy_id)
             .and_then(|(kind, id)| match kind {
-                crate::legacy::LEGACY_KIND_SERIES => {
-                    Some((LEGACY_KIND_SERIES, id))
-                }
-                crate::legacy::LEGACY_KIND_COMIC_SERIES => {
-                    Some((LEGACY_KIND_COMIC_SERIES, id))
-                }
+                crate::legacy::LEGACY_KIND_SERIES => Some((LEGACY_KIND_SERIES, id)),
+                crate::legacy::LEGACY_KIND_COMIC_SERIES => Some((LEGACY_KIND_COMIC_SERIES, id)),
                 _ => None,
             });
         work_legacy.insert(work.id.0, legacy);
         if let Some((kind, legacy_id)) = legacy {
-            let (unread, read, chapters) =
-                counters.get(&work.id.0).copied().unwrap_or((0, 0, 0));
+            let (unread, read, chapters) = counters.get(&work.id.0).copied().unwrap_or((0, 0, 0));
             by_legacy.insert(
                 (kind, legacy_id),
                 WorkView {
@@ -220,11 +225,33 @@ fn url_is_unique(snapshot: &LegacySnapshot, url: &str) -> bool {
     count + comic_count == 1
 }
 
+/// The legacy chapter images of one chapter, sorted by URL — the same order
+/// the import used to assign page indexes.
+fn images_of(
+    snapshot: &LegacySnapshot,
+    cache: &mut HashMap<i64, Vec<LegacyChapterImage>>,
+    chapter_id: i64,
+) -> Vec<LegacyChapterImage> {
+    cache
+        .entry(chapter_id)
+        .or_insert_with(|| {
+            let mut rows: Vec<LegacyChapterImage> = snapshot
+                .chapter_images
+                .iter()
+                .filter(|img| img.chapter_id == chapter_id)
+                .cloned()
+                .collect();
+            rows.sort_by(|a, b| a.url.cmp(&b.url));
+            rows
+        })
+        .clone()
+}
+
 /// Verifies the text domain: one check per legacy `series`.
+#[allow(clippy::too_many_lines)]
 async fn verify_text(
     store: &Store,
     blobs: Option<&BlobStore>,
-    options: &Options,
     snapshot: &LegacySnapshot,
     works: &HashMap<LegacyKey, WorkView>,
     verification: &mut Verification,
@@ -245,8 +272,7 @@ async fn verify_text(
                 series.id,
                 format!(
                     "target work has legacy kind {}, expected {}",
-                    view.legacy_kind,
-                    LEGACY_KIND_SERIES
+                    view.legacy_kind, LEGACY_KIND_SERIES
                 ),
             );
             continue;
@@ -352,9 +378,11 @@ async fn verify_text(
                 .find(|p| p.series_id == series.id)
         {
             verification.bump("progress_records");
-            let legacy_chapter = snapshot.chapters.iter().find(|c| c.id == progress.chapter_id);
-            let target = legacy_chapter
-                .and_then(|c| by_url.get(c.url.as_str()));
+            let legacy_chapter = snapshot
+                .chapters
+                .iter()
+                .find(|c| c.id == progress.chapter_id);
+            let target = legacy_chapter.and_then(|c| by_url.get(c.url.as_str()));
             match target {
                 None => {
                     verification.fail(
@@ -440,6 +468,22 @@ async fn verify_text(
 }
 
 /// Verifies the comic domain: one check per legacy `comic_series`.
+/// Chapter match: by URL when the legacy row has one, else by the site's own
+/// chapter id (the engine key equals it in practice).
+fn match_chapter<'c>(chapters: &'c [Chapter], chapter: &LegacyComicChapter) -> Option<&'c Chapter> {
+    if !chapter.source_url.is_empty()
+        && let Some(found) = chapters
+            .iter()
+            .find(|c| c.url.as_deref() == Some(chapter.source_url.as_str()))
+    {
+        return Some(found);
+    }
+    chapters.iter().find(|c| c.ch_key == chapter.source_id)
+}
+
+// One cohesive per-domain reconciliation; splitting it would scatter the
+// mismatch bookkeeping across artificial helpers.
+#[allow(clippy::too_many_lines)]
 async fn verify_comics(
     store: &Store,
     blobs: Option<&BlobStore>,
@@ -466,30 +510,13 @@ async fn verify_comics(
                 series.id,
                 format!(
                     "target work has legacy kind {}, expected {}",
-                    view.legacy_kind,
-                    LEGACY_KIND_COMIC_SERIES
+                    view.legacy_kind, LEGACY_KIND_COMIC_SERIES
                 ),
             );
             continue;
         }
         verification.bump("works");
 
-        // Chapter match: by URL when the legacy row has one, else by the
-        // site's own chapter id (the engine key equals it in practice).
-        let match_chapter = |chapters: &[Chapter], chapter: &LegacyComicChapter| -> Option<&Chapter> {
-            if !chapter.source_url.is_empty() {
-                if let Some(found) = chapters
-                    .iter()
-                    .find(|c| c.url.as_deref() == Some(chapter.source_url.as_str()))
-                {
-                    return Some(found);
-                }
-            }
-            chapters.iter().find(|c| c.ch_key == chapter.source_id)
-        };
-
-        let mut read = 0_i64;
-        let mut unread = 0_i64;
         for chapter in snapshot.comic_chapters_of(series.id) {
             verification.bump("comic_chapter_pairs");
             let Some(target) = match_chapter(&view.chapters, chapter) else {
@@ -512,11 +539,6 @@ async fn verify_comics(
                     ),
                 );
             }
-            if chapter.is_read {
-                read += 1;
-            } else {
-                unread += 1;
-            }
         }
 
         if url_is_unique(snapshot, &series.source_url) {
@@ -526,7 +548,10 @@ async fn verify_comics(
                 verification.fail(
                     entity::COMIC_SERIES,
                     series.id,
-                    format!("library read_count is {}, expected {}", view.read_count, legacy_read),
+                    format!(
+                        "library read_count is {}, expected {}",
+                        view.read_count, legacy_read
+                    ),
                 );
             }
             if view.unread_count != legacy_unread {
@@ -559,7 +584,9 @@ async fn verify_comics(
             let target_pages = store.pages().list(target.id).await?;
             for page in &pages {
                 verification.bump("comic_pages");
-                let target_page = target_pages.iter().find(|p| p.page_index == page.page_index);
+                let target_page = target_pages
+                    .iter()
+                    .find(|p| p.page_index == page.page_index);
                 let Some(target_page) = target_page else {
                     verification.fail(
                         entity::COMIC_PAGES,
@@ -569,16 +596,13 @@ async fn verify_comics(
                     continue;
                 };
                 let bytes_available = page.data.is_some()
-                    || options
-                        .legacy_blob_root
-                        .as_ref()
-                        .is_some_and(|root| {
-                            let path = root
-                                .join("comic-page")
-                                .join(page.chapter_id.to_string())
-                                .join(format!("page-{:06}", page.page_index));
-                            path.is_file()
-                        });
+                    || options.legacy_blob_root.as_ref().is_some_and(|root| {
+                        let path = root
+                            .join("comic-page")
+                            .join(page.chapter_id.to_string())
+                            .join(format!("page-{:06}", page.page_index));
+                        path.is_file()
+                    });
                 if bytes_available {
                     match target_page.blob_key.as_deref() {
                         None => {
@@ -625,9 +649,10 @@ async fn verify_comics(
                     );
                 }
                 Some(chapter) => {
-                    let page_count = i64::max(legacy_chapter.map(|c| c.pages).unwrap_or(0), 1);
-                    let expected = (f64::from(progress.page_index) / f64::from(page_count))
-                        .clamp(0.0, 1.0);
+                    let page_count = i64::max(legacy_chapter.map_or(0, |c| c.pages), 1);
+                    let expected = (page_index_f64(progress.page_index)
+                        / page_count_f64(page_count))
+                    .clamp(0.0, 1.0);
                     if chapter.progress_origin != Some(ProgressOrigin::Legacy)
                         || (chapter.progress - expected).abs() > PROGRESS_EPSILON
                     {
@@ -693,11 +718,7 @@ async fn verify_tokens(
                     );
                 }
                 if existing.expires_at != token.expires_at {
-                    verification.fail(
-                        entity::API_TOKENS,
-                        token.id,
-                        "token expiry differs",
-                    );
+                    verification.fail(entity::API_TOKENS, token.id, "token expiry differs");
                 }
             }
             None => {

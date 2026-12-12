@@ -139,7 +139,8 @@ impl ImportReport {
 
     /// Records one phase's elapsed time.
     pub fn time(&mut self, phase: &str, elapsed: Duration) {
-        self.timings.insert(phase.to_owned(), elapsed.as_micros() as u64);
+        let micros = u64::try_from(elapsed.as_micros()).unwrap_or(u64::MAX);
+        self.timings.insert(phase.to_owned(), micros);
     }
 
     /// Total rows read across every entity.
@@ -165,23 +166,4 @@ impl ImportReport {
     pub fn total_unmapped(&self) -> u64 {
         self.entities.values().map(EntityReport::unmapped).sum()
     }
-}
-
-/// Emits warnings for legacy-prefixed carry-overs in one place so the report
-/// stays consistent.
-pub(crate) fn legacy_setting_warning(
-    report: &mut ImportReport,
-    entity: &str,
-    legacy_id: i64,
-    keys: &[&str],
-) {
-    report.warn(Warning {
-        kind: WarningKind::CarriedInLegacySettings,
-        entity: entity.to_owned(),
-        legacy_id,
-        detail: format!(
-            "columns with no new-model slot carried under settings key(s): {}",
-            keys.join(", ")
-        ),
-    });
 }

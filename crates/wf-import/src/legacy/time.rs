@@ -129,11 +129,7 @@ mod tests {
 
     #[test]
     fn parses_comic_shapes() {
-        assert!(
-            parse_comic_timestamp(Some(""))
-                .unwrap()
-                .is_none()
-        );
+        assert!(parse_comic_timestamp(Some("")).unwrap().is_none());
         let ts = parse_comic_timestamp(Some("2023-04-16T04:56:58+00:00"))
             .unwrap()
             .unwrap();

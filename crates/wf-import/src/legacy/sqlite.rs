@@ -10,8 +10,8 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::time::Duration;
 
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions, SqliteRow};
 use sqlx::Row;
+use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions, SqliteRow};
 use wf_core::time::Timestamp;
 use wf_core::{Error, Result};
 
@@ -63,7 +63,7 @@ async fn keyset_batches(
     let sql = format!("SELECT {columns} FROM {table} WHERE id > ? ORDER BY id LIMIT {BATCH}");
     let mut cursor = 0_i64;
     loop {
-        let rows = sqlx::query(&sql)
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql.clone()))
             .bind(cursor)
             .fetch_all(pool)
             .await
@@ -87,7 +87,7 @@ async fn keyset_batches(
 
 fn text(row: &SqliteRow, col: &str) -> Result<String> {
     row.try_get::<Option<String>, _>(col)
-        .map(|v| v.unwrap_or_default())
+        .map(std::option::Option::unwrap_or_default)
         .map_err(|e| Error::Storage(format!("read {col}: {e}")))
 }
 
@@ -131,24 +131,28 @@ async fn read_with_pool(pool: &SqlitePool) -> Result<LegacySnapshot> {
     let series_cols = columns(pool, "series").await?;
     let chapters_cols = columns(pool, "chapters").await?;
     let provider_cols = columns(pool, "provider_configs").await?;
-    let layout = &mut snapshot.layout;
-    layout.has_series_sources = !columns(pool, "series_sources").await?.is_empty();
-    layout.has_chapter_images = !columns(pool, "chapter_images").await?.is_empty();
-    layout.has_settings = !columns(pool, "settings").await?.is_empty();
-    layout.has_reading_progress = !columns(pool, "reading_progress").await?.is_empty();
-    layout.has_api_tokens = !columns(pool, "api_tokens").await?.is_empty();
-    layout.has_comics = !columns(pool, "comic_series").await?.is_empty();
-    layout.has_provider_username = provider_cols.contains("username");
-    layout.has_provider_secret = provider_cols.contains("encrypted_password");
-    layout.has_provider_login_tested = provider_cols.contains("login_tested");
-    layout.has_series_summary = series_cols.contains("summary");
-    layout.has_series_image_url = series_cols.contains("image_url");
-    layout.has_series_archive = series_cols.contains("archive");
-    layout.has_chapter_preview = chapters_cols.contains("preview_html");
-    layout.has_chapter_content = chapters_cols.contains("content_html");
-    layout.has_content_compressed = chapters_cols.contains("content_compressed");
-    layout.has_word_count = chapters_cols.contains("word_count");
-    layout.has_premium = chapters_cols.contains("premium");
+    // Build the layout as an owned value first: the readers take `&mut
+    // snapshot`, so no borrow of it may live across those calls.
+    let layout = LegacyLayout {
+        has_series_sources: !columns(pool, "series_sources").await?.is_empty(),
+        has_chapter_images: !columns(pool, "chapter_images").await?.is_empty(),
+        has_settings: !columns(pool, "settings").await?.is_empty(),
+        has_reading_progress: !columns(pool, "reading_progress").await?.is_empty(),
+        has_api_tokens: !columns(pool, "api_tokens").await?.is_empty(),
+        has_comics: !columns(pool, "comic_series").await?.is_empty(),
+        has_provider_username: provider_cols.contains("username"),
+        has_provider_secret: provider_cols.contains("encrypted_password"),
+        has_provider_login_tested: provider_cols.contains("login_tested"),
+        has_series_summary: series_cols.contains("summary"),
+        has_series_image_url: series_cols.contains("image_url"),
+        has_series_archive: series_cols.contains("archive"),
+        has_chapter_preview: chapters_cols.contains("preview_html"),
+        has_chapter_content: chapters_cols.contains("content_html"),
+        has_content_compressed: chapters_cols.contains("content_compressed"),
+        has_word_count: chapters_cols.contains("word_count"),
+        has_premium: chapters_cols.contains("premium"),
+    };
+    snapshot.layout = layout.clone();
 
     read_users(pool, &mut snapshot).await?;
     read_series(pool, &mut snapshot, &series_cols).await?;
@@ -195,9 +199,8 @@ async fn read_series(
     snapshot: &mut LegacySnapshot,
     cols: &HashSet<String>,
 ) -> Result<()> {
-    let mut selected = String::from(
-        "id, title, author, source_url, provider_name, rating, status, created_at",
-    );
+    let mut selected =
+        String::from("id, title, author, source_url, provider_name, rating, status, created_at");
     if cols.contains("summary") {
         selected.push_str(", summary");
     }
@@ -321,7 +324,7 @@ async fn read_chapter_bodies(
     );
     let mut cursor = 0_i64;
     loop {
-        let rows = sqlx::query(&sql)
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql.clone()))
             .bind(cursor)
             .fetch_all(pool)
             .await
@@ -402,7 +405,7 @@ async fn read_provider_configs(
         selected.push_str(", login_tested");
     }
     let sql = format!("SELECT {selected} FROM provider_configs ORDER BY provider_name");
-    let rows = sqlx::query(&sql)
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
         .fetch_all(pool)
         .await
         .map_err(|e| Error::Storage(format!("read provider_configs: {e}")))?;
@@ -428,10 +431,11 @@ async fn read_provider_configs(
 }
 
 async fn read_settings(pool: &SqlitePool, snapshot: &mut LegacySnapshot) -> Result<()> {
-    let rows: Vec<(String, String)> = sqlx::query_as("SELECT key, value FROM settings ORDER BY key")
-        .fetch_all(pool)
-        .await
-        .map_err(|e| Error::Storage(format!("read settings: {e}")))?;
+    let rows: Vec<(String, String)> =
+        sqlx::query_as("SELECT key, value FROM settings ORDER BY key")
+            .fetch_all(pool)
+            .await
+            .map_err(|e| Error::Storage(format!("read settings: {e}")))?;
     snapshot.settings = rows;
     Ok(())
 }
@@ -561,7 +565,7 @@ async fn batched_by_first_col(
 ) -> Result<()> {
     let mut cursor = 0_i64;
     loop {
-        let rows = sqlx::query(sql)
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql.to_owned()))
             .bind(cursor)
             .fetch_all(pool)
             .await

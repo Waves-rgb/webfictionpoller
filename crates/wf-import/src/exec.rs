@@ -32,16 +32,17 @@ use std::time::Instant;
 use serde_json::{Value, json};
 use url::Url;
 use wf_content::blob::{BlobKind, BlobMeta, BlobStore};
-use wf_content::{clean_chapter_html, image_dimensions, image_key, sniff_content_type};
+use wf_content::sanitize::clean_chapter_html;
+use wf_content::{image_dimensions, image_key, sniff_content_type};
 use wf_core::ids::{ChapterId, SourceId, UserId, WorkId};
 use wf_core::kinds::{ArchivePolicy, Kind, LibraryStatus, SourceHealth};
 use wf_core::time::Timestamp;
 use wf_core::{Error, Result};
-use wf_engines::Registry;
-use wf_store::row::{
-    NewApiToken, NewChapter, NewPage, NewProviderConfig, NewSource, NewUser, NewWork,
+use wf_engine::Registry;
+use wf_store::{
+    Chapter, NewApiToken, NewChapter, NewPage, NewProviderConfig, NewSource, NewUser, NewWork,
+    PageState, ProgressOrigin, PublishStatus, Store,
 };
-use wf_store::{PageState, ProgressOrigin, PublishStatus, Store};
 
 use crate::legacy::{
     LegacyChapterBody, LegacyChapterImage, LegacyComicChapter, LegacyComicPage, LegacySeries,
@@ -121,7 +122,7 @@ struct KnownChapter {
 }
 
 impl KnownChapter {
-    fn from_row(row: &wf_store::Chapter) -> Self {
+    fn from_row(row: &Chapter) -> Self {
         Self {
             id: row.id,
             ord: row.ord,
@@ -160,8 +161,8 @@ pub(crate) struct Executor<'a> {
 }
 
 /// Runs the whole write phase, returning the report and the id maps.
-pub(crate) async fn run(
-    ctx: Ctx<'_>,
+pub(crate) async fn run<'a>(
+    ctx: Ctx<'a>,
     snapshot: &'a LegacySnapshot,
     report: ImportReport,
 ) -> Result<(ImportReport, IdMaps)> {
@@ -204,13 +205,18 @@ impl<'a> Executor<'a> {
     }
 
     /// Context wrapper for a per-entity failure.
-    fn failed(&self, what: &str, e: Error) -> Error {
+    fn failed(what: &str, e: &Error) -> Error {
         Error::Other(format!("{what}: {e}"))
     }
 
     /// Resolves a source URL to the engine's identity, or the legacy
     /// `(provider, ext_id)` fallback when no engine recognises it.
-    fn resolve_source(&self, legacy_provider: &str, url: &str, fallback_ext_id: &str) -> SourceIdentity {
+    fn resolve_source(
+        &self,
+        legacy_provider: &str,
+        url: &str,
+        fallback_ext_id: &str,
+    ) -> SourceIdentity {
         if let Ok(parsed) = Url::parse(url)
             && let Some((engine, src)) = self.ctx.registry.by_url(&parsed)
         {
@@ -255,10 +261,10 @@ impl<'a> Executor<'a> {
         if url.trim().is_empty() {
             return None;
         }
-        if let Ok(parsed) = Url::parse(url) {
-            if let Some((_, key)) = self.ctx.registry.chapter_key(&parsed) {
-                return Some(key);
-            }
+        if let Ok(parsed) = Url::parse(url)
+            && let Some((_, key)) = self.ctx.registry.chapter_key(&parsed)
+        {
+            return Some(key);
         }
         Some(url.to_owned())
     }
@@ -277,12 +283,11 @@ impl<'a> Executor<'a> {
     /// `true` when another legacy series already claimed this URL in this run
     /// (duplicate rows across series merge into one target work).
     fn claim_series_url(&mut self, url: &str, series_id: i64) -> bool {
-        match self.seen_series_urls.get(url) {
-            Some(first) => *first != series_id,
-            None => {
-                self.seen_series_urls.insert(url.to_owned(), series_id);
-                false
-            }
+        if let Some(first) = self.seen_series_urls.get(url) {
+            *first != series_id
+        } else {
+            self.seen_series_urls.insert(url.to_owned(), series_id);
+            false
         }
     }
 
@@ -317,30 +322,27 @@ impl Executor<'_> {
                 self.report.entity(entity::USERS).written += 1;
                 continue;
             };
-            match store.users().by_name(&user.username).await? {
-                Some(existing) => {
-                    // Presence is the idempotent outcome; hashes are never
-                    // compared, logged or clobbered here.
-                    self.ids.users.insert(user.id, existing.id);
-                    self.report.entity(entity::USERS).already_present += 1;
+            if let Some(existing) = store.users().by_name(&user.username).await? {
+                // Presence is the idempotent outcome; hashes are never
+                // compared, logged or clobbered here.
+                self.ids.users.insert(user.id, existing.id);
+                self.report.entity(entity::USERS).already_present += 1;
+            } else {
+                if !self.dry_run() {
+                    let new_id = store
+                        .users()
+                        .create(
+                            &NewUser {
+                                username: user.username.clone(),
+                                password_hash: user.password_hash.clone(),
+                            },
+                            self.now,
+                        )
+                        .await
+                        .map_err(|e| Executor::failed("creating user", &e))?;
+                    self.ids.users.insert(user.id, new_id);
                 }
-                None => {
-                    if !self.dry_run() {
-                        let new_id = store
-                            .users()
-                            .create(
-                                &NewUser {
-                                    username: user.username.clone(),
-                                    password_hash: user.password_hash.clone(),
-                                },
-                                self.now,
-                            )
-                            .await
-                            .map_err(|e| self.failed("creating user", e))?;
-                        self.ids.users.insert(user.id, new_id);
-                    }
-                    self.report.entity(entity::USERS).written += 1;
-                }
+                self.report.entity(entity::USERS).written += 1;
             }
         }
         self.report.time("import_users", started.elapsed());
@@ -388,7 +390,7 @@ impl Executor<'_> {
                 .tokens()
                 .issue(&new, token.created_at.unwrap_or(self.now))
                 .await
-                .map_err(|e| self.failed("issuing token", e))?;
+                .map_err(|e| Executor::failed("issuing token", &e))?;
             if token.last_used_at.is_some() || token.revoked_at.is_some() {
                 store_sql::patch_token_stamps(store, id, token.last_used_at, token.revoked_at)
                     .await?;
@@ -449,11 +451,12 @@ impl Executor<'_> {
                     .providers()
                     .upsert(&new)
                     .await
-                    .map_err(|e| self.failed("upserting provider config", e))?;
+                    .map_err(|e| Executor::failed("upserting provider config", &e))?;
             }
             self.report.entity(entity::PROVIDER_CONFIGS).written += 1;
         }
-        self.report.time("import_provider_configs", started.elapsed());
+        self.report
+            .time("import_provider_configs", started.elapsed());
         Ok(())
     }
 
@@ -479,7 +482,7 @@ impl Executor<'_> {
                     .settings()
                     .set(&mapped, value)
                     .await
-                    .map_err(|e| self.failed("writing setting", e))?;
+                    .map_err(|e| Executor::failed("writing setting", &e))?;
             }
             self.report.entity(entity::SETTINGS).written += 1;
         }
@@ -508,14 +511,12 @@ impl Executor<'_> {
         let started = Instant::now();
         for index in 0..self.snapshot.series.len() {
             let series = self.snapshot.series[index].clone();
-            self.import_one_series(&series)
-                .await
-                .map_err(|e| {
-                    self.failed(
-                        &format!("importing legacy series {} ({})", series.id, series.title),
-                        e,
-                    )
-                })?;
+            self.import_one_series(&series).await.map_err(|e| {
+                Executor::failed(
+                    &format!("importing legacy series {} ({})", series.id, series.title),
+                    &e,
+                )
+            })?;
         }
         self.report.time("import_text", started.elapsed());
         Ok(())
@@ -570,28 +571,25 @@ impl Executor<'_> {
         let existing = self
             .existing_source(&identity.provider, &identity.ext_id)
             .await?;
-        let (work_id, source_id) = match existing {
-            Some(source) => {
-                {
-                    let entity = self.report.entity(entity::SERIES);
-                    entity.already_present += 1;
-                }
-                let work_id = WorkId(
-                    self.store()?
-                        .sources()
-                        .work_of(source.id)
-                        .await
-                        .map_err(|e| self.failed("resolving source work", e))?,
-                );
-                (work_id, source.id)
+        let (work_id, source_id) = if let Some(source) = existing {
+            {
+                let entity = self.report.entity(entity::SERIES);
+                entity.already_present += 1;
             }
-            None => {
-                let work_id = self.create_text_work(series).await?;
-                let source_id = self
-                    .create_series_source(work_id, &identity, primary_row.as_ref(), series)
-                    .await?;
-                (work_id, source_id)
-            }
+            let work_id = WorkId(
+                self.store()?
+                    .sources()
+                    .work_of(source.id)
+                    .await
+                    .map_err(|e| Executor::failed("resolving source work", &e))?,
+            );
+            (work_id, source.id)
+        } else {
+            let work_id = self.create_text_work(series).await?;
+            let source_id = self
+                .create_series_source(work_id, &identity, primary_row.as_ref(), series)
+                .await?;
+            (work_id, source_id)
         };
         self.ids.works.insert(series.id, work_id);
         self.ids
@@ -599,7 +597,7 @@ impl Executor<'_> {
             .insert((series.id, identity.url.clone()), source_id);
         self.apply_library(series, work_id).await?;
         self.carry_series_status(series).await?;
-        self.import_series_sources(series, work_id, &identity, &source_rows)
+        self.import_series_sources(work_id, &identity, &source_rows)
             .await?;
         self.import_series_chapters(series, source_id).await
     }
@@ -618,7 +616,7 @@ impl Executor<'_> {
             .works()
             .insert(&new, created_at)
             .await
-            .map_err(|e| self.failed("inserting work", e))?;
+            .map_err(|e| Executor::failed("inserting work", &e))?;
         self.report.entity(entity::SERIES).written += 1;
         Ok(work_id)
     }
@@ -638,26 +636,29 @@ impl Executor<'_> {
             .library()
             .track(work_id, status, created_at)
             .await
-            .map_err(|e| self.failed("tracking work", e))?;
+            .map_err(|e| Executor::failed("tracking work", &e))?;
         // `has_series_summary == false` marks the pre-`unrated_rating` era,
         // where `rating = 0` means unrated (the legacy migration's rule).
         let mut rating = series.rating;
         if !self.snapshot.layout.has_series_summary && rating == 0.0 {
             rating = -1.0;
         }
+        // Exact comparison is intentional: -1 is the legacy "unrated"
+        // sentinel, not a computed value.
+        #[allow(clippy::float_cmp)]
         if rating != -1.0 {
             store
                 .library()
                 .set_rating(work_id, rating, created_at)
                 .await
-                .map_err(|e| self.failed("setting rating", e))?;
+                .map_err(|e| Executor::failed("setting rating", &e))?;
         }
         if series.archive {
             store
                 .library()
                 .set_archive_policy(work_id, ArchivePolicy::All, created_at)
                 .await
-                .map_err(|e| self.failed("setting archive policy", e))?;
+                .map_err(|e| Executor::failed("setting archive policy", &e))?;
         }
         Ok(())
     }
@@ -676,7 +677,7 @@ impl Executor<'_> {
                 .settings()
                 .set(&key, &series.status)
                 .await
-                .map_err(|e| self.failed("carrying legacy status", e))?;
+                .map_err(|e| Executor::failed("carrying legacy status", &e))?;
         }
         self.report.entity(entity::SERIES).carried_partially += 1;
         Ok(())
@@ -702,16 +703,16 @@ impl Executor<'_> {
             cover_url: series.image_url.clone(),
             kind: Kind::Text,
             publish_status: PublishStatus::Unknown,
-            is_primary: row.map_or(true, |r| r.is_primary),
+            is_primary: row.is_none_or(|r| r.is_primary),
             priority: row.map_or(0, |r| r.priority),
-            enabled: row.map_or(true, |r| !r.disabled),
+            enabled: row.is_none_or(|r| !r.disabled),
         };
         let id = self
             .store()?
             .sources()
             .insert(&new, created_at)
             .await
-            .map_err(|e| self.failed("inserting source", e))?;
+            .map_err(|e| Executor::failed("inserting source", &e))?;
         self.report.entity(entity::SERIES_SOURCES).written += 1;
         if let Some(row) = row {
             self.apply_source_health(id, row, None).await?;
@@ -723,7 +724,6 @@ impl Executor<'_> {
     /// already handled as the primary.
     async fn import_series_sources(
         &mut self,
-        series: &LegacySeries,
         work_id: WorkId,
         primary_identity: &SourceIdentity,
         source_rows: &[LegacySeriesSource],
@@ -747,7 +747,8 @@ impl Executor<'_> {
                 }
                 continue;
             }
-            let identity = self.resolve_source(&row.provider_name, &row.source_url, &row.source_url);
+            let identity =
+                self.resolve_source(&row.provider_name, &row.source_url, &row.source_url);
             if identity.unrecognised {
                 self.warn(
                     WarningKind::UnrecognisedUrl,
@@ -777,9 +778,7 @@ impl Executor<'_> {
                 .await?;
             match existing {
                 Some(source) => {
-                    self.report
-                        .entity(entity::SERIES_SOURCES)
-                        .already_present += 1;
+                    self.report.entity(entity::SERIES_SOURCES).already_present += 1;
                     self.apply_source_health(source.id, row, Some(&source))
                         .await?;
                 }
@@ -808,7 +807,7 @@ impl Executor<'_> {
                         .sources()
                         .insert(&new, created_at)
                         .await
-                        .map_err(|e| self.failed("inserting alternate source", e))?;
+                        .map_err(|e| Executor::failed("inserting alternate source", &e))?;
                     self.report.entity(entity::SERIES_SOURCES).written += 1;
                     self.apply_source_health(id, row, None).await?;
                 }
@@ -858,7 +857,14 @@ impl Executor<'_> {
 
     /// Imports the series' chapters (batched upsert), their archived content
     /// and inline images, the read flags, and the reading-progress row.
-    async fn import_series_chapters(&mut self, series: &LegacySeries, source_id: SourceId) -> Result<()> {
+    // One cohesive per-series pipeline; splitting it would scatter the
+    // entity bookkeeping across artificial helpers.
+    #[allow(clippy::too_many_lines)]
+    async fn import_series_chapters(
+        &mut self,
+        series: &LegacySeries,
+        source_id: SourceId,
+    ) -> Result<()> {
         let ordered: Vec<crate::legacy::LegacyChapter> = self
             .snapshot
             .chapters_of(series.id)
@@ -891,17 +897,18 @@ impl Executor<'_> {
         let mut batch: Vec<NewChapter> = Vec::with_capacity(ordered.len());
         let mut present = 0_u64;
         for chapter in &ordered {
-            let key = match self.resolve_chapter_key(entity::CHAPTERS, chapter.id, &chapter.url) {
-                Some(key) => key,
-                None => {
-                    self.warn(
-                        WarningKind::UnrecognisedUrl,
-                        entity::CHAPTERS,
-                        chapter.id,
-                        "chapter has no URL; keyed by its legacy id",
-                    );
-                    format!("legacy:{}", chapter.id)
-                }
+            let key = if let Some(key) =
+                self.resolve_chapter_key(entity::CHAPTERS, chapter.id, &chapter.url)
+            {
+                key
+            } else {
+                self.warn(
+                    WarningKind::UnrecognisedUrl,
+                    entity::CHAPTERS,
+                    chapter.id,
+                    "chapter has no URL; keyed by its legacy id",
+                );
+                format!("legacy:{}", chapter.id)
             };
             let ord = ords.get(&key).copied().unwrap_or(i64::MAX);
             let mut extras = serde_json::Map::new();
@@ -933,21 +940,22 @@ impl Executor<'_> {
                 is_backlog: true,
             });
         }
+        let dry = self.dry_run();
         {
             let entity = self.report.entity(entity::CHAPTERS);
             entity.rows_read += ordered.len() as u64;
             entity.already_present += present;
-            if self.dry_run() {
+            if dry {
                 entity.written += batch.len() as u64;
             }
         }
-        if !batch.is_empty() && !self.dry_run() {
+        if !batch.is_empty() && !dry {
             let inserted = self
                 .store()?
                 .chapters()
                 .upsert_batch(source_id, &batch, self.now)
                 .await
-                .map_err(|e| self.failed("upserting chapter batch", e))?;
+                .map_err(|e| Executor::failed("upserting chapter batch", &e))?;
             self.report.entity(entity::CHAPTERS).written += inserted.len() as u64;
         }
 
@@ -973,6 +981,7 @@ impl Executor<'_> {
     }
 
     /// Decodes, sanitises and stores archived chapter bodies.
+    #[allow(clippy::too_many_lines)]
     async fn import_series_content(
         &mut self,
         series: &LegacySeries,
@@ -1037,7 +1046,7 @@ impl Executor<'_> {
                     ]),
                 )
                 .await
-                .map_err(|e| self.failed("storing chapter content", e))?;
+                .map_err(|e| Executor::failed("storing chapter content", &e))?;
             if row.content_key.as_deref() == Some(reference.key.as_str()) {
                 self.report.entity(entity::CHAPTER_CONTENT).already_present += 1;
                 continue;
@@ -1052,7 +1061,7 @@ impl Executor<'_> {
                     self.now,
                 )
                 .await
-                .map_err(|e| self.failed("attaching chapter content", e))?;
+                .map_err(|e| Executor::failed("attaching chapter content", &e))?;
             self.report.entity(entity::CHAPTER_CONTENT).written += 1;
         }
         Ok(())
@@ -1084,6 +1093,7 @@ impl Executor<'_> {
     /// Stores legacy `chapter_images` into the blob store and the pages
     /// catalogue. Images of one target chapter are indexed by URL sort order,
     /// so merged series and re-runs assign the same indexes.
+    #[allow(clippy::too_many_lines)]
     async fn import_series_images(
         &mut self,
         ordered: &[crate::legacy::LegacyChapter],
@@ -1128,27 +1138,24 @@ impl Executor<'_> {
                     entity.rows_read += 1;
                 }
                 let page_index = i64::try_from(index).unwrap_or(i64::MAX);
-                let blob_key = match Url::parse(&image.url) {
-                    Ok(url) => image_key(&url),
+                let blob_key = if let Ok(url) = Url::parse(&image.url) {
+                    image_key(&url)
+                } else {
                     // Deterministic fallback for a URL that will not parse
                     // (the sanitiser could never have referenced it anyway).
-                    Err(_) => {
-                        let hash = BlobStore::hash_bytes(image.url.as_bytes());
-                        hash[..32].to_owned()
-                    }
+                    let hash = BlobStore::hash_bytes(image.url.as_bytes());
+                    hash[..32].to_owned()
                 };
                 let content_type = if image.content_type.is_empty() {
-                    sniff_content_type(&image.data).unwrap_or("application/octet-stream")
+                    sniff_content_type(&image.data)
+                        .unwrap_or("application/octet-stream")
+                        .to_owned()
                 } else {
                     image.content_type.clone()
                 };
-                if existing
-                    .iter()
-                    .any(|p| {
-                        p.page_index == page_index
-                            && p.blob_key.as_deref() == Some(blob_key.as_str())
-                    })
-                {
+                if existing.iter().any(|p| {
+                    p.page_index == page_index && p.blob_key.as_deref() == Some(blob_key.as_str())
+                }) {
                     self.report.entity(entity::CHAPTER_IMAGES).already_present += 1;
                     continue;
                 }
@@ -1168,7 +1175,7 @@ impl Executor<'_> {
                         BlobMeta::from([("url", image.url.clone())]),
                     )
                     .await
-                    .map_err(|e| self.failed("storing chapter image", e))?;
+                    .map_err(|e| Executor::failed("storing chapter image", &e))?;
                 self.store()?
                     .pages()
                     .upsert(&NewPage {
@@ -1184,7 +1191,7 @@ impl Executor<'_> {
                         fetched_at: None,
                     })
                     .await
-                    .map_err(|e| self.failed("upserting chapter image row", e))?;
+                    .map_err(|e| Executor::failed("upserting chapter image row", &e))?;
                 self.report.entity(entity::CHAPTER_IMAGES).written += 1;
             }
         }
@@ -1218,9 +1225,15 @@ impl Executor<'_> {
         }
         self.store()?
             .progress()
-            .set_progress(&to_mark, 1.0, Some(self.now), ProgressOrigin::Legacy, self.now)
+            .set_progress(
+                &to_mark,
+                1.0,
+                Some(self.now),
+                ProgressOrigin::Legacy,
+                self.now,
+            )
             .await
-            .map_err(|e| self.failed("marking read state", e))
+            .map_err(|e| Executor::failed("marking read state", &e))
     }
 
     /// Applies the legacy reading-progress row (one per series): the furthest
@@ -1286,7 +1299,7 @@ impl Executor<'_> {
             .progress()
             .set_progress(&[chapter_id], scroll, None, ProgressOrigin::Legacy, at)
             .await
-            .map_err(|e| self.failed("applying reading progress", e))?;
+            .map_err(|e| Executor::failed("applying reading progress", &e))?;
         self.report.entity(entity::READING_PROGRESS).written += 1;
         Ok(())
     }
@@ -1301,24 +1314,19 @@ impl Executor<'_> {
         let started = Instant::now();
         for index in 0..self.snapshot.comic_series.len() {
             let series = self.snapshot.comic_series[index].clone();
-            self.import_one_comic(&series)
-                .await
-                .map_err(|e| {
-                    self.failed(
-                        &format!("importing legacy comic {} ({})", series.id, series.title),
-                        e,
-                    )
-                })?;
+            self.import_one_comic(&series).await.map_err(|e| {
+                Executor::failed(
+                    &format!("importing legacy comic {} ({})", series.id, series.title),
+                    &e,
+                )
+            })?;
         }
         self.report.time("import_comics", started.elapsed());
         Ok(())
     }
 
     /// Imports one legacy `comic_series` with chapters, pages and progress.
-    async fn import_one_comic(
-        &mut self,
-        series: &crate::legacy::LegacyComicSeries,
-    ) -> Result<()> {
+    async fn import_one_comic(&mut self, series: &crate::legacy::LegacyComicSeries) -> Result<()> {
         {
             let entity = self.report.entity(entity::COMIC_SERIES);
             entity.rows_read += 1;
@@ -1369,52 +1377,49 @@ impl Executor<'_> {
         let existing = self
             .existing_source(&identity.provider, &identity.ext_id)
             .await?;
-        let (work_id, source_id) = match existing {
-            Some(source) => {
-                {
-                    let entity = self.report.entity(entity::COMIC_SERIES);
-                    entity.already_present += 1;
-                }
-                let work_id = WorkId(
-                    self.store()?
-                        .sources()
-                        .work_of(source.id)
-                        .await
-                        .map_err(|e| self.failed("resolving comic source work", e))?,
-                );
-                (work_id, source.id)
+        let (work_id, source_id) = if let Some(source) = existing {
+            {
+                let entity = self.report.entity(entity::COMIC_SERIES);
+                entity.already_present += 1;
             }
-            None => {
-                let work_id = self.create_comic_work(series).await?;
-                let created_at = series.created_at.unwrap_or(self.now);
-                let new = NewSource {
-                    work_id,
-                    provider: identity.provider.clone(),
-                    ext_id: identity.ext_id.clone(),
-                    url: if series.source_url.is_empty() {
-                        format!("legacy-comic:{}", series.id)
-                    } else {
-                        series.source_url.clone()
-                    },
-                    title: Some(series.title.clone()),
-                    author: Some(series.author.clone()),
-                    description: Some(series.description.clone()),
-                    cover_url: series.cover_url.clone(),
-                    kind: Kind::Comic,
-                    publish_status: PublishStatus::Unknown,
-                    is_primary: true,
-                    priority: 0,
-                    enabled: true,
-                };
-                let source_id = self
-                    .store()?
+            let work_id = WorkId(
+                self.store()?
                     .sources()
-                    .insert(&new, created_at)
+                    .work_of(source.id)
                     .await
-                    .map_err(|e| self.failed("inserting comic source", e))?;
-                self.report.entity(entity::COMIC_SERIES).written += 1;
-                (work_id, source_id)
-            }
+                    .map_err(|e| Executor::failed("resolving comic source work", &e))?,
+            );
+            (work_id, source.id)
+        } else {
+            let work_id = self.create_comic_work(series).await?;
+            let created_at = series.created_at.unwrap_or(self.now);
+            let new = NewSource {
+                work_id,
+                provider: identity.provider.clone(),
+                ext_id: identity.ext_id.clone(),
+                url: if series.source_url.is_empty() {
+                    format!("legacy-comic:{}", series.id)
+                } else {
+                    series.source_url.clone()
+                },
+                title: Some(series.title.clone()),
+                author: Some(series.author.clone()),
+                description: Some(series.description.clone()),
+                cover_url: series.cover_url.clone(),
+                kind: Kind::Comic,
+                publish_status: PublishStatus::Unknown,
+                is_primary: true,
+                priority: 0,
+                enabled: true,
+            };
+            let source_id = self
+                .store()?
+                .sources()
+                .insert(&new, created_at)
+                .await
+                .map_err(|e| Executor::failed("inserting comic source", &e))?;
+            self.report.entity(entity::COMIC_SERIES).written += 1;
+            (work_id, source_id)
         };
         self.ids.comic_works.insert(series.id, work_id);
         self.ids.comic_sources.insert(series.id, source_id);
@@ -1439,7 +1444,7 @@ impl Executor<'_> {
             .works()
             .insert(&new, created_at)
             .await
-            .map_err(|e| self.failed("inserting comic work", e))
+            .map_err(|e| Executor::failed("inserting comic work", &e))
     }
 
     /// Comic library state (no archive flag existed on comics).
@@ -1458,23 +1463,22 @@ impl Executor<'_> {
             .library()
             .track(work_id, status, created_at)
             .await
-            .map_err(|e| self.failed("tracking comic work", e))?;
+            .map_err(|e| Executor::failed("tracking comic work", &e))?;
+        // Exact comparison is intentional: -1 is the legacy "unrated" sentinel.
+        #[allow(clippy::float_cmp)]
         if series.rating != -1.0 {
             store
                 .library()
                 .set_rating(work_id, series.rating, created_at)
                 .await
-                .map_err(|e| self.failed("setting comic rating", e))?;
+                .map_err(|e| Executor::failed("setting comic rating", &e))?;
         }
         Ok(())
     }
 
     /// Carries the comic columns with no new-model slot (artist, genres,
     /// verbatim status) under a `legacy:` settings key as JSON.
-    async fn carry_comic_meta(
-        &mut self,
-        series: &crate::legacy::LegacyComicSeries,
-    ) -> Result<()> {
+    async fn carry_comic_meta(&mut self, series: &crate::legacy::LegacyComicSeries) -> Result<()> {
         let store = self.store()?;
         let key = format!("legacy:comic_series:{}", series.id);
         let value = json!({
@@ -1491,7 +1495,7 @@ impl Executor<'_> {
                 .settings()
                 .set(&key, &value)
                 .await
-                .map_err(|e| self.failed("carrying legacy comic meta", e))?;
+                .map_err(|e| Executor::failed("carrying legacy comic meta", &e))?;
         }
         self.report.entity(entity::COMIC_SERIES).carried_partially += 1;
         Ok(())
@@ -1505,6 +1509,7 @@ impl Executor<'_> {
     }
 
     /// Imports one comic's chapters, their pages, read flags and progress.
+    #[allow(clippy::too_many_lines)]
     async fn import_comic_chapters(
         &mut self,
         series: &crate::legacy::LegacyComicSeries,
@@ -1581,24 +1586,23 @@ impl Executor<'_> {
                 is_backlog: true,
             });
         }
+        let dry = self.dry_run();
         {
             let entity = self.report.entity(entity::COMIC_CHAPTERS);
             entity.rows_read += ordered.len() as u64;
             entity.already_present += present;
-            if self.dry_run() {
+            if dry {
                 entity.written += batch.len() as u64;
             }
         }
-        if !batch.is_empty() && !self.dry_run() {
+        if !batch.is_empty() && !dry {
             let inserted = self
                 .store()?
                 .chapters()
                 .upsert_batch(source_id, &batch, self.now)
                 .await
-                .map_err(|e| self.failed("upserting comic chapter batch", e))?;
-            self.report
-                .entity(entity::COMIC_CHAPTERS)
-                .written += inserted.len() as u64;
+                .map_err(|e| Executor::failed("upserting comic chapter batch", &e))?;
+            self.report.entity(entity::COMIC_CHAPTERS).written += inserted.len() as u64;
         }
         let known = if batch.is_empty() || self.dry_run() {
             known
@@ -1619,6 +1623,7 @@ impl Executor<'_> {
 
     /// Stores comic pages: inline bytes, else a file from the legacy blob
     /// store root, else a metadata-only row (reported as a warning).
+    #[allow(clippy::too_many_lines)]
     async fn import_comic_pages(
         &mut self,
         ordered: &[LegacyComicChapter],
@@ -1723,7 +1728,7 @@ impl Executor<'_> {
                                 BlobMeta::from([("url", page.image_url.clone())]),
                             )
                             .await
-                            .map_err(|e| self.failed("storing comic page", e))?;
+                            .map_err(|e| Executor::failed("storing comic page", &e))?;
                         (
                             Some(reference.key),
                             content_type,
@@ -1748,7 +1753,7 @@ impl Executor<'_> {
                         fetched_at: None,
                     })
                     .await
-                    .map_err(|e| self.failed("upserting comic page row", e))?;
+                    .map_err(|e| Executor::failed("upserting comic page row", &e))?;
                 self.report.entity(entity::COMIC_PAGES).written += 1;
             }
         }
@@ -1760,12 +1765,11 @@ impl Executor<'_> {
     /// when the URL parses (one URL is one key forever), otherwise a stable
     /// hash of the raw string.
     fn resolve_page_bytes(&self, page: &LegacyComicPage) -> ResolvedPage {
-        let blob_key = match Url::parse(&page.image_url) {
-            Ok(url) => image_key(&url),
-            Err(_) => {
-                let hash = BlobStore::hash_bytes(page.image_url.as_bytes());
-                hash[..32].to_owned()
-            }
+        let blob_key = if let Ok(url) = Url::parse(&page.image_url) {
+            image_key(&url)
+        } else {
+            let hash = BlobStore::hash_bytes(page.image_url.as_bytes());
+            hash[..32].to_owned()
         };
         if let Some(bytes) = &page.data {
             return ResolvedPage {
@@ -1814,9 +1818,15 @@ impl Executor<'_> {
         }
         self.store()?
             .progress()
-            .set_progress(&to_mark, 1.0, Some(self.now), ProgressOrigin::Legacy, self.now)
+            .set_progress(
+                &to_mark,
+                1.0,
+                Some(self.now),
+                ProgressOrigin::Legacy,
+                self.now,
+            )
             .await
-            .map_err(|e| self.failed("marking comic read state", e))
+            .map_err(|e| Executor::failed("marking comic read state", &e))
     }
 
     /// Applies the legacy comic reading progress: page index over page count
@@ -1848,24 +1858,28 @@ impl Executor<'_> {
             .iter()
             .find(|c| c.id == progress.chapter_id)
             .cloned();
-        let chapter_id = match chapter.as_ref().and_then(|c| known.get(&self.comic_key_of(c))) {
-            Some(row) => row.id,
-            None => {
-                let entity = self.report.entity(entity::COMIC_READING_PROGRESS);
-                entity.unmapped_row(
-                    progress.chapter_id,
-                    "comic progress references a chapter that did not import",
-                );
-                return Ok(());
-            }
+        let chapter_id = if let Some(row) = chapter
+            .as_ref()
+            .and_then(|c| known.get(&self.comic_key_of(c)))
+        {
+            row.id
+        } else {
+            let entity = self.report.entity(entity::COMIC_READING_PROGRESS);
+            entity.unmapped_row(
+                progress.chapter_id,
+                "comic progress references a chapter that did not import",
+            );
+            return Ok(());
         };
         let page_count = chapter
             .as_ref()
             .map(|c| c.pages)
             .filter(|n| *n > 0)
             .unwrap_or(1);
-        let fraction =
-            (f64::from(progress.page_index) / f64::from(page_count)).clamp(0.0, MAX_IMPORTED_PROGRESS);
+        // Page counts are small; the i32 narrowing is exact.
+        let page_index = f64::from(i32::try_from(progress.page_index).unwrap_or(i32::MAX));
+        let count = f64::from(i32::try_from(page_count).unwrap_or(i32::MAX).max(1));
+        let fraction = (page_index / count).clamp(0.0, MAX_IMPORTED_PROGRESS);
         let at = progress.updated_at.unwrap_or(self.now);
         if let Some(row) = known.values().find(|row| row.id == chapter_id)
             && row.progress_origin == Some(ProgressOrigin::Legacy)
@@ -1885,13 +1899,11 @@ impl Executor<'_> {
             .progress()
             .set_progress(&[chapter_id], fraction, None, ProgressOrigin::Legacy, at)
             .await
-            .map_err(|e| self.failed("applying comic reading progress", e))?;
+            .map_err(|e| Executor::failed("applying comic reading progress", &e))?;
         self.report.entity(entity::COMIC_READING_PROGRESS).written += 1;
         Ok(())
     }
 }
-
-
 
 /// A page's byte source.
 enum PageBytes {
@@ -1940,6 +1952,7 @@ pub(crate) mod store_sql {
         last_polled_at: Option<Timestamp>,
         consecutive_failures: i64,
     ) -> Result<()> {
+        let err = |e: sqlx::Error| Error::Storage(format!("patching source health: {e}"));
         match store {
             Store::Sqlite(pool) => {
                 sqlx::query(
@@ -1956,6 +1969,7 @@ pub(crate) mod store_sql {
                 .bind(id.0)
                 .execute(pool)
                 .await
+                .map_err(err)?;
             }
             Store::Postgres(pool) => {
                 sqlx::query(
@@ -1972,9 +1986,9 @@ pub(crate) mod store_sql {
                 .bind(id.0)
                 .execute(pool)
                 .await
+                .map_err(err)?;
             }
         }
-        .map_err(|e| Error::Storage(format!("patching source health: {e}")))?;
         Ok(())
     }
 
@@ -1985,6 +1999,7 @@ pub(crate) mod store_sql {
         last_used_at: Option<Timestamp>,
         revoked_at: Option<Timestamp>,
     ) -> Result<()> {
+        let err = |e: sqlx::Error| Error::Storage(format!("patching token stamps: {e}"));
         match store {
             Store::Sqlite(pool) => {
                 sqlx::query("UPDATE api_tokens SET last_used_at = ?, revoked_at = ? WHERE id = ?")
@@ -1993,6 +2008,7 @@ pub(crate) mod store_sql {
                     .bind(id)
                     .execute(pool)
                     .await
+                    .map_err(err)?;
             }
             Store::Postgres(pool) => {
                 sqlx::query(
@@ -2003,9 +2019,9 @@ pub(crate) mod store_sql {
                 .bind(id)
                 .execute(pool)
                 .await
+                .map_err(err)?;
             }
         }
-        .map_err(|e| Error::Storage(format!("patching token stamps: {e}")))?;
         Ok(())
     }
 }
