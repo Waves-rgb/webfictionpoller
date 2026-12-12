@@ -60,6 +60,13 @@ const SOURCE_DUE: &str = "SELECT id, work_id, provider, ext_id, url, title, auth
     FROM sources WHERE enabled = ? AND next_poll_at <= ? \
     ORDER BY next_poll_at ASC, id ASC LIMIT ?";
 
+/// Every enabled source, due or not (a "check everything" sweep).
+const SOURCE_ENABLED: &str = "SELECT id, work_id, provider, ext_id, url, title, author, \
+    description, cover_url, kind, publish_status, is_primary, priority, enabled, list_state, \
+    health, last_error, last_polled_at, last_ok_at, last_change_at, consecutive_failures, \
+    consecutive_empty, poll_interval_ms, next_poll_at, created_at, updated_at \
+    FROM sources WHERE enabled = ? ORDER BY id ASC LIMIT ?";
+
 pub(crate) const SOURCE_WORK_OF: &str = "SELECT work_id FROM sources WHERE id = ?";
 
 // --- one body, instantiated for both backends ------------------------------
@@ -196,6 +203,16 @@ crate::repo! {
         qa::<Source>(SOURCE_DUE)
             .bind(true)
             .bind(now.as_micros())
+            .bind(limit)
+            .fetch_all(pool)
+            .await
+            .map_err(sql_err)
+    }
+
+    /// Every enabled source, whether due or not, in id order.
+    async fn list_enabled(pool: &Pool, limit: i64) -> Result<Vec<Source>> {
+        qa::<Source>(SOURCE_ENABLED)
+            .bind(true)
             .bind(limit)
             .fetch_all(pool)
             .await

@@ -116,7 +116,9 @@ async fn work_delete_cascades() {
     let t = test_store().await;
     let (work_id, source_id) = tracked(&t.store, "gone soon", Kind::Text).await;
     super::common::seed_chapters(&t.store, source_id, 3, ts(0), false).await;
+    assert_eq!(t.store.works().count().await.unwrap(), 1);
     assert!(t.store.works().delete(work_id).await.unwrap());
+    assert_eq!(t.store.works().count().await.unwrap(), 0);
     assert!(t.store.works().get(work_id).await.unwrap().is_none());
     assert!(
         t.store
@@ -306,6 +308,18 @@ async fn source_enable_disable_and_due_order() {
         "most overdue first, disabled and future excluded"
     );
     assert!(!due_ids.contains(&s3));
+
+    // A sweep asks for every enabled source, due or not.
+    let enabled: Vec<_> = t
+        .store
+        .sources()
+        .list_enabled(10)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|s| s.id)
+        .collect();
+    assert_eq!(enabled, vec![s1, s2, s3], "disabled sources stay out");
 }
 
 #[tokio::test]

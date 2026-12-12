@@ -28,6 +28,13 @@ const PROGRESS_THROUGH_MARK_READ: &str = "UPDATE chapters SET read_at = ?, progr
 const PROGRESS_THROUGH_MARK_UNREAD: &str = "UPDATE chapters SET read_at = NULL, progress = 0, \
     progress_origin = NULL WHERE source_id = ? AND ord <= ? AND read_at IS NOT NULL";
 
+const PROGRESS_REMOTE: &str = "UPDATE chapters SET progress = ?, progress_at = ?, \
+    progress_origin = ?, read_at = COALESCE(read_at, ?) WHERE id = ?";
+
+const LIBRARY_LAST_READ_REMOTE: &str = "UPDATE library SET last_read_at = CASE \
+    WHEN last_read_at IS NULL THEN ? WHEN last_read_at < ? THEN ? ELSE last_read_at END, \
+    updated_at = ? WHERE work_id = ?";
+
 crate::repo! {
     group Progress;
 
@@ -203,6 +210,63 @@ crate::repo! {
         };
         if let Some(work_id) = work {
             recount_work_tx(&mut tx, work_id.0, now.as_micros()).await?;
+        }
+        tx.commit().await.map_err(sql_err)?;
+        Ok(())
+    }
+
+    /// Records reading that happened elsewhere (a sync source), without
+    /// moving the work's continue-reading pointer: the owner reads on here,
+    /// and the sync only fills in what they read at the other place. Each row
+    /// is stamped with its own `at`; a chapter that is already read keeps its
+    /// earlier `read_at`. `last_read_at` and the counters are repaired in the
+    /// same transaction. An empty batch is a no-op.
+    async fn apply_remote(
+        pool: &Pool,
+        rows: &[RemoteProgress],
+        origin: ProgressOrigin,
+        now: Timestamp,
+    ) -> Result<()> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let mut tx = begin(pool).await?;
+        let mut latest_read = None::<Timestamp>;
+        for row in rows {
+            q(PROGRESS_REMOTE)
+                .bind(row.progress.clamp(0.0, 1.0))
+                .bind(row.at.as_micros())
+                .bind(origin.as_str())
+                .bind(row.read_at.map(Timestamp::as_micros))
+                .bind(row.id.0)
+                .execute(&mut *tx)
+                .await
+                .map_err(sql_err)?;
+            if let Some(read_at) = row.read_at {
+                latest_read = Some(latest_read.map_or(read_at, |old: Timestamp| old.max(read_at)));
+            }
+        }
+
+        let work_id: Option<i64> = qs::<i64>(PROGRESS_RESOLVE_WORK)
+            .bind(rows[0].id.0)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(sql_err)?
+            .map(|id| id.0);
+        if let (Some(work_id), Some(latest_read)) = (work_id, latest_read) {
+            let micros = latest_read.as_micros();
+            q(LIBRARY_LAST_READ_REMOTE)
+                .bind(micros)
+                .bind(micros)
+                .bind(micros)
+                .bind(now.as_micros())
+                .bind(work_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(sql_err)?;
+        }
+        if let Some(work_id) = work_id {
+            recount_work_tx(&mut tx, work_id, now.as_micros()).await?;
         }
         tx.commit().await.map_err(sql_err)?;
         Ok(())

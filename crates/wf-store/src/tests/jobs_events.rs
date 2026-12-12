@@ -61,6 +61,136 @@ async fn enqueue_dedupes_on_kind_and_key() {
 }
 
 #[tokio::test]
+async fn enqueue_new_reports_insertion_and_reschedule_keeps_attempts() {
+    let t = test_store().await;
+    let key = uniq("rate");
+    let first = t
+        .store
+        .jobs()
+        .enqueue_new(&job("poll_source", Some(key.clone()), 0, 100), BASE)
+        .await
+        .unwrap()
+        .expect("the first job is inserted");
+
+    // An equivalent job is pending: nothing is inserted, so there is nothing
+    // to announce.
+    let again = t
+        .store
+        .jobs()
+        .enqueue_new(&job("poll_source", Some(key), 0, 100), ts(1))
+        .await
+        .unwrap();
+    assert!(again.is_none());
+
+    // Claimed, then put back for the server's Retry-After in one statement.
+    let claimed = t.store.jobs().claim("w1", ts(2)).await.unwrap().unwrap();
+    assert_eq!(claimed.id, first);
+    assert!(
+        t.store
+            .jobs()
+            .reschedule(first, ts(120), ts(2))
+            .await
+            .unwrap()
+    );
+    assert!(
+        t.store.jobs().claim("w1", ts(3)).await.unwrap().is_none(),
+        "not due before the pause ends"
+    );
+    let due = t.store.jobs().claim("w1", ts(120)).await.unwrap().unwrap();
+    assert_eq!(due.id, first, "the same job runs later");
+    assert_eq!(due.attempts, 0, "a rate limit is not a failed attempt");
+
+    // Once it is finished, it is no longer the runner's to reschedule.
+    t.store.jobs().complete(first, ts(121)).await.unwrap();
+    assert!(
+        !t.store
+            .jobs()
+            .reschedule(first, ts(300), ts(122))
+            .await
+            .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn give_up_dead_letters_a_running_job_at_once() {
+    let t = test_store().await;
+    let id = t
+        .store
+        .jobs()
+        .enqueue(&job("fetch_content", Some(uniq("dead")), 0, 100), ts(122))
+        .await
+        .unwrap();
+    let claimed = t.store.jobs().claim("w1", ts(123)).await.unwrap().unwrap();
+    assert_eq!(claimed.id, id);
+
+    // A failure no retry can fix skips the ladder entirely.
+    assert!(
+        t.store
+            .jobs()
+            .give_up(id, "chapter is gone", ts(123))
+            .await
+            .unwrap()
+    );
+    let dead = t.store.jobs().get(id).await.unwrap().unwrap();
+    assert_eq!(dead.state, crate::JobState::Dead);
+    assert_eq!(dead.attempts, dead.max_attempts);
+    assert_eq!(dead.last_error.as_deref(), Some("chapter is gone"));
+    assert!(
+        !t.store.jobs().give_up(id, "again", ts(124)).await.unwrap(),
+        "a dead job is no longer running"
+    );
+}
+
+#[tokio::test]
+async fn bring_forward_makes_a_waiting_job_due_now() {
+    let t = test_store().await;
+    // Waiting out a rate-limit pause, behind everything else.
+    let waiting = t
+        .store
+        .jobs()
+        .enqueue(
+            &job("poll_source", Some(uniq("wait")), 100, 1_000_000),
+            BASE,
+        )
+        .await
+        .unwrap();
+    assert!(
+        t.store
+            .jobs()
+            .bring_forward(waiting, BASE, BASE)
+            .await
+            .unwrap(),
+        "the waiting job is brought forward"
+    );
+    let job = t.store.jobs().get(waiting).await.unwrap().unwrap();
+    assert_eq!(job.run_at, BASE);
+    assert_eq!(job.priority, 0, "ahead of the queue");
+    assert_eq!(job.state, crate::JobState::Queued);
+    assert!(
+        !t.store
+            .jobs()
+            .bring_forward(waiting, BASE, BASE)
+            .await
+            .unwrap(),
+        "already due and already first: nothing changes"
+    );
+
+    // A running job is not touched: the worker owns it.
+    let claimed = t.store.jobs().claim("w1", BASE).await.unwrap().unwrap();
+    assert_eq!(claimed.id, waiting);
+    assert!(
+        !t.store
+            .jobs()
+            .bring_forward(waiting, BASE.plus(std::time::Duration::from_secs(60)), BASE)
+            .await
+            .unwrap()
+    );
+    let job = t.store.jobs().get(waiting).await.unwrap().unwrap();
+    assert_eq!(job.state, crate::JobState::Running);
+    assert_eq!(job.run_at, BASE, "and its due time was not moved");
+}
+
+#[tokio::test]
 async fn claim_respects_priority_due_time_and_completion() {
     let t = test_store().await;
     let _late = t
