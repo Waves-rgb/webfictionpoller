@@ -82,6 +82,18 @@ impl EventBus {
         Ok(event)
     }
 
+    /// Broadcasts `event` to live subscribers without recording it: for
+    /// routine news that is worth hearing live but not keeping (a poll that
+    /// found nothing, a job queued or finished). A signal costs no write and
+    /// never reaches the activity log or a replay; its `seq` stays 0, which
+    /// is how a subscriber tells a signal from a recorded event.
+    pub fn signal(&self, mut event: Event) {
+        event.seq = 0;
+        event.at = Timestamp::now();
+        // Sending with no subscribers is not an error for us.
+        let _ = self.inner.tx.send(event);
+    }
+
     /// The stream of events after `after_seq` (inclusive replay). Runs until
     /// the bus is dropped or the stream is dropped.
     #[must_use]
@@ -95,8 +107,12 @@ impl EventBus {
     pub fn subscribe_with(&self, after_seq: i64, token: CancellationToken) -> EventStream {
         let (out_tx, out_rx) = mpsc::channel::<Event>(SUBSCRIBER_BUFFER);
         let inner = Arc::downgrade(&self.inner);
+        // Subscribed here, before the call returns: everything broadcast
+        // after this point reaches the stream. A signal is never recorded,
+        // so a subscriber that came late could not recover it by replay.
+        let rx = self.inner.tx.subscribe();
         tokio::spawn(async move {
-            drive(inner, after_seq, token, out_tx).await;
+            drive(inner, after_seq, token, out_tx, rx).await;
         });
         EventStream { rx: out_rx }
     }
@@ -157,19 +173,19 @@ const LIVENESS_TICK: std::time::Duration = std::time::Duration::from_secs(1);
 /// Drives one subscriber: replay the gap, then follow the live broadcast,
 /// re-replaying from the table whenever the broadcast reports a lag. The
 /// driver holds the bus only weakly, so dropping the bus ends the stream.
+///
+/// `rx` was subscribed before the driver was spawned, so nothing published
+/// after the subscription can fall into the gap between replay and live.
 async fn drive(
     inner: std::sync::Weak<Inner>,
     mut after_seq: i64,
     token: CancellationToken,
     out: mpsc::Sender<Event>,
+    mut rx: broadcast::Receiver<Event>,
 ) {
-    // Subscribe before the first table read so no event can fall into the
-    // gap between replay and live: everything published after this point is
-    // in the channel buffer too.
     let Some(bus) = inner.upgrade() else {
         return;
     };
-    let mut rx = bus.tx.subscribe();
     if !replay(&bus, &mut after_seq, &out, &token).await {
         return;
     }
@@ -188,7 +204,13 @@ async fn drive(
         };
         match received {
             Ok(event) => {
-                if event.seq > after_seq {
+                // A signal was never recorded, so it has no sequence number
+                // and cannot be a duplicate of the replay.
+                if event.seq == 0 {
+                    if out.send(event).await.is_err() {
+                        return;
+                    }
+                } else if event.seq > after_seq {
                     after_seq = event.seq;
                     if out.send(event).await.is_err() {
                         return;

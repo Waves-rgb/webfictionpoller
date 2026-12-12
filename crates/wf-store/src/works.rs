@@ -93,6 +93,15 @@ crate::repo! {
             .map_err(sql_err)
     }
 
+    /// How many works the store holds, tracked or not.
+    async fn count(pool: &Pool) -> Result<i64> {
+        let n = qs::<i64>("SELECT COUNT(*) FROM works")
+            .fetch_one(pool)
+            .await
+            .map_err(sql_err)?;
+        Ok(n.0)
+    }
+
     /// Fetches works by ids (chunked `IN`, returned in the caller's order).
     async fn by_ids(pool: &Pool, ids: &[WorkId]) -> Result<Vec<Work>> {
         let mut out = Vec::with_capacity(ids.len());

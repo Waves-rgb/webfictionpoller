@@ -142,6 +142,55 @@ async fn give_up_dead_letters_a_running_job_at_once() {
 }
 
 #[tokio::test]
+async fn bring_forward_makes_a_waiting_job_due_now() {
+    let t = test_store().await;
+    // Waiting out a rate-limit pause, behind everything else.
+    let waiting = t
+        .store
+        .jobs()
+        .enqueue(
+            &job("poll_source", Some(uniq("wait")), 100, 1_000_000),
+            BASE,
+        )
+        .await
+        .unwrap();
+    assert!(
+        t.store
+            .jobs()
+            .bring_forward(waiting, BASE, BASE)
+            .await
+            .unwrap(),
+        "the waiting job is brought forward"
+    );
+    let job = t.store.jobs().get(waiting).await.unwrap().unwrap();
+    assert_eq!(job.run_at, BASE);
+    assert_eq!(job.priority, 0, "ahead of the queue");
+    assert_eq!(job.state, crate::JobState::Queued);
+    assert!(
+        !t.store
+            .jobs()
+            .bring_forward(waiting, BASE, BASE)
+            .await
+            .unwrap(),
+        "already due and already first: nothing changes"
+    );
+
+    // A running job is not touched: the worker owns it.
+    let claimed = t.store.jobs().claim("w1", BASE).await.unwrap().unwrap();
+    assert_eq!(claimed.id, waiting);
+    assert!(
+        !t.store
+            .jobs()
+            .bring_forward(waiting, BASE.plus(std::time::Duration::from_secs(60)), BASE)
+            .await
+            .unwrap()
+    );
+    let job = t.store.jobs().get(waiting).await.unwrap().unwrap();
+    assert_eq!(job.state, crate::JobState::Running);
+    assert_eq!(job.run_at, BASE, "and its due time was not moved");
+}
+
+#[tokio::test]
 async fn claim_respects_priority_due_time_and_completion() {
     let t = test_store().await;
     let _late = t

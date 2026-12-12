@@ -362,3 +362,83 @@ async fn missing_handler_dead_letters_the_job() {
     }
     h.token.cancel();
 }
+
+/// Panics on its first run only.
+struct PanicOnce(Arc<AtomicUsize>);
+
+#[async_trait]
+#[allow(clippy::manual_assert)]
+impl JobHandler for PanicOnce {
+    async fn run(&self, _cx: &JobContext<'_>, _payload: &Value) -> Result<()> {
+        if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
+            panic!("a handler that panics once");
+        }
+        Ok(())
+    }
+}
+
+/// A worker that dies is replaced. With a single worker, the job queued
+/// after the panicking one still runs, the queue still reports idle, and
+/// the orphaned job waits for the stale sweeper.
+#[tokio::test]
+async fn a_panicking_handler_costs_one_attempt_not_the_worker() {
+    let h = common::harness(common::fast_config().workers(1)).await;
+    let runs = Arc::new(AtomicUsize::new(0));
+    h.sync
+        .register_handler("panic_once", Arc::new(PanicOnce(Arc::clone(&runs))));
+    let first = h
+        .sync
+        .enqueue_job(NewJob {
+            kind: "panic_once".to_owned(),
+            dedupe_key: None,
+            payload: serde_json::json!({ "n": 1 }),
+            run_at: Timestamp::now(),
+            priority: 100,
+            max_attempts: 1,
+        })
+        .await
+        .unwrap();
+    h.start();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while runs.load(Ordering::SeqCst) == 0 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the first job never ran"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // The lone worker is gone at this point; without a replacement nothing
+    // would ever claim what follows.
+    let second = h
+        .sync
+        .enqueue_job(NewJob {
+            kind: "panic_once".to_owned(),
+            dedupe_key: None,
+            payload: serde_json::json!({ "n": 2 }),
+            run_at: Timestamp::now(),
+            priority: 100,
+            max_attempts: 1,
+        })
+        .await
+        .unwrap();
+    loop {
+        let job = h.store.jobs().get(second).await.unwrap().unwrap();
+        if job.state == wf_store::JobState::Done {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "no worker left to run the next job ({:?})",
+            job.state
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(runs.load(Ordering::SeqCst), 2);
+    // The panicking job is orphaned, not lost: it waits for the stale
+    // sweeper like any job whose worker died.
+    let orphan = h.store.jobs().get(first).await.unwrap().unwrap();
+    assert_eq!(orphan.state, wf_store::JobState::Running);
+    // The dead worker's job is not still counted as in flight.
+    h.idle().await;
+    h.token.cancel();
+}

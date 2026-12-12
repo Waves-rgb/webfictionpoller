@@ -74,8 +74,10 @@ pub struct SourceState {
     /// `resolve_pages`.
     pub comic: bool,
     pub content_requests: usize,
-    /// When set, content fetches fail with `NotFound`.
+    /// When set, content fetches fail with `NotFound` (no retry can fix it).
     pub content_error: bool,
+    /// How many more content fetches fail with a transient `Timeout`.
+    pub content_transient_failures: usize,
     /// When set, content fetches return `Unavailable{reason}`.
     pub content_unavailable: Option<String>,
 }
@@ -87,7 +89,9 @@ pub struct EngineState {
 }
 
 impl EngineState {
-    fn state(&self, ext_id: &str) -> SourceState {
+    /// What is known about one source (defaults when never mentioned).
+    #[must_use]
+    pub fn state(&self, ext_id: &str) -> SourceState {
         self.sources.get(ext_id).cloned().unwrap_or_default()
     }
 }
@@ -261,17 +265,27 @@ impl Engine for TestEngine {
         _prev: Option<&ContentState>,
     ) -> Result<Fetched<ChapterBody>> {
         cx.check_deadline()?;
-        {
-            let s = self.state.lock().unwrap().state(&src.ext_id);
-            if let Some(reason) = s.content_unavailable.clone() {
-                return Ok(Fetched::Modified(ChapterBody::Unavailable { reason }));
-            }
-            if s.content_error {
-                return Err(Error::NotFound("content vanished".into()));
-            }
+        let s = {
+            // Every attempt counts, whatever the engine is about to answer.
             let mut state = self.state.lock().unwrap();
             if let Some(s) = state.sources.get_mut(&src.ext_id) {
                 s.content_requests += 1;
+            }
+            state.state(&src.ext_id)
+        };
+        if let Some(reason) = s.content_unavailable.clone() {
+            return Ok(Fetched::Modified(ChapterBody::Unavailable { reason }));
+        }
+        if s.content_error {
+            return Err(Error::NotFound("content vanished".into()));
+        }
+        {
+            let mut state = self.state.lock().unwrap();
+            if let Some(s) = state.sources.get_mut(&src.ext_id)
+                && s.content_transient_failures > 0
+            {
+                s.content_transient_failures -= 1;
+                return Err(Error::Timeout("the site took too long".into()));
             }
         }
         if self.state.lock().unwrap().state(&src.ext_id).comic {

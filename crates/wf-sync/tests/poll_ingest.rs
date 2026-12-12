@@ -9,8 +9,21 @@ use std::time::Duration;
 
 use common::*;
 use wf_core::events::EventKind;
+use wf_core::ids::SourceId;
 use wf_core::kinds::{ArchivePolicy, Kind, PublishStatus, SourceHealth};
 use wf_core::time::Timestamp;
+use wf_sync::job_kinds::{FETCH_CONTENT, REFRESH_COVER};
+
+/// How many rows the activity log holds.
+async fn recorded(h: &Harness) -> usize {
+    h.store.events().after(0, 1_000_000).await.unwrap().len()
+}
+
+/// Polls `source` and lets everything the poll queued finish.
+async fn poll(h: &Harness, source: SourceId) {
+    h.sync.check_now(source).await.unwrap();
+    h.idle().await;
+}
 
 #[tokio::test]
 async fn unchanged_poll_writes_zero_chapters_and_emits_no_event() {
@@ -21,37 +34,38 @@ async fn unchanged_poll_writes_zero_chapters_and_emits_no_event() {
     h.start();
 
     // First poll: full listing (Auto on a fresh source), 3 chapters.
-    h.sync.check_now(source).await.unwrap();
-    h.idle().await;
+    poll(&h, source).await;
     let chapters = h.chapters(source).await;
     assert_eq!(chapters.len(), 3, "first poll lists everything");
     assert!(
         chapters.iter().all(|c| c.is_backlog),
         "first poll is backlog"
     );
-    let _ = wait_kind(
+    let first = wait_kind(
         &mut events,
         EventKind::SourcePolled,
         1,
         Duration::from_secs(5),
     )
     .await;
-    let _ = wait_kind(
+    assert_eq!(first[0].data["changed"], true, "the listing was new");
+    assert!(first[0].seq > 0, "a changed poll is recorded");
+    // Backlog is not news: the work's first listing announces nothing.
+    assert_none_within(
         &mut events,
         EventKind::ChaptersAdded,
-        1,
-        Duration::from_secs(5),
+        Duration::from_millis(400),
     )
     .await;
     let chapter_count_after_first = chapters.len();
+    let recorded_after_first = recorded(&h).await;
 
     // Second poll with the same etag: the origin answers 304.
     let feed_requests_before = h
         .fetcher
         .requests_to("https://test.example/story/a/feed")
         .len();
-    h.sync.check_now(source).await.unwrap();
-    h.idle().await;
+    poll(&h, source).await;
 
     let after = h.chapters(source).await;
     assert_eq!(
@@ -75,21 +89,28 @@ async fn unchanged_poll_writes_zero_chapters_and_emits_no_event() {
         "validators were sent"
     );
 
-    // Events: the second poll emits SourcePolled and nothing else; no
-    // further ChaptersAdded.
-    let _ = wait_kind(
+    // Events: the second poll is heard live as a signal (not recorded: an
+    // unchanged poll leaves no row anywhere) and nothing else arrives.
+    let second = wait_kind(
         &mut events,
         EventKind::SourcePolled,
         1,
         Duration::from_secs(5),
     )
     .await;
+    assert_eq!(second[0].data["changed"], false);
+    assert_eq!(second[0].seq, 0, "an unchanged poll is a live signal");
     assert_none_within(
         &mut events,
         EventKind::ChaptersAdded,
         Duration::from_millis(400),
     )
     .await;
+    assert_eq!(
+        recorded(&h).await,
+        recorded_after_first,
+        "an unchanged poll writes nothing to the activity log"
+    );
 }
 
 #[tokio::test]
@@ -100,16 +121,17 @@ async fn changed_feed_inserts_only_new_keys_and_one_event() {
     let mut events = h.sync.bus().subscribe(0);
     h.start();
 
-    h.sync.check_now(source).await.unwrap();
-    h.idle().await;
+    poll(&h, source).await;
     assert_eq!(h.chapters(source).await.len(), 3);
-    let _ = wait_kind(
+    assert_none_within(
         &mut events,
         EventKind::ChaptersAdded,
-        1,
-        Duration::from_secs(5),
+        Duration::from_millis(400),
     )
     .await;
+    let library = h.library(work).await;
+    assert_eq!(library.unread_count, 3, "the backlog is unread…");
+    assert_eq!(library.new_unread_count, 0, "…but none of it is news");
 
     // The feed gains two chapters and bumps its etag.
     h.set_feed(
@@ -123,8 +145,7 @@ async fn changed_feed_inserts_only_new_keys_and_one_event() {
         ],
         "\"v2\"",
     );
-    h.sync.check_now(source).await.unwrap();
-    h.idle().await;
+    poll(&h, source).await;
 
     let chapters = h.chapters(source).await;
     assert_eq!(chapters.len(), 5, "only the new keys were inserted");
@@ -196,12 +217,11 @@ async fn tail_gap_triggers_the_full_backfill() {
     let mut events = h.sync.bus().subscribe(0);
     h.start();
 
-    h.sync.check_now(source).await.unwrap();
-    h.idle().await;
+    poll(&h, source).await;
     assert_eq!(h.chapters(source).await.len(), 3);
     let _ = wait_kind(
         &mut events,
-        EventKind::ChaptersAdded,
+        EventKind::SourcePolled,
         1,
         Duration::from_secs(5),
     )
@@ -218,8 +238,7 @@ async fn tail_gap_triggers_the_full_backfill() {
         .map(|i| (i.to_string(), "New".to_owned()))
         .collect();
     h.set_feed("g", &fresh, "\"v9\"");
-    h.sync.check_now(source).await.unwrap();
-    h.idle().await;
+    poll(&h, source).await;
 
     // The gap poll still upserted the tail chapters…
     let mid = h.chapters(source).await.len();
@@ -234,15 +253,27 @@ async fn tail_gap_triggers_the_full_backfill() {
     let src = h.source(source).await;
     let state: wf_engine::types::ListState = serde_json::from_str(&src.list_state).unwrap();
     assert!(state.complete, "backfill stored a complete state");
-    // A poll job with the :full dedupe key was enqueued.
+    // A poll job with the :full dedupe key was enqueued (heard live only:
+    // queue traffic is a signal).
     let dedupe = format!("poll:{}:full", source.0);
-    wait_matching(
+    let queued = wait_matching(
         &mut events,
         |e| e.kind == EventKind::JobChanged && e.data["dedupe"] == dedupe,
         1,
         Duration::from_secs(5),
     )
     .await;
+    assert_eq!(queued[0].seq, 0, "queue traffic is not recorded");
+    // The ten tail chapters arrived after tracking: they are news.
+    let news = wait_kind(
+        &mut events,
+        EventKind::ChaptersAdded,
+        1,
+        Duration::from_secs(5),
+    )
+    .await;
+    assert_eq!(news[0].data["count"], 10);
+    assert!(news[0].seq > 0);
     // The backfill's poll completed with a change (10 new chapters).
     wait_matching(
         &mut events,
@@ -257,12 +288,11 @@ async fn tail_gap_triggers_the_full_backfill() {
 async fn first_run_enqueues_cover_and_policy_jobs() {
     let h = harness(fast_config()).await;
     h.set_feed("p", &[("1", "One"), ("2", "Two")], "\"v1\"");
-    let (_work, source) = h.track("p", Kind::Text, ArchivePolicy::New).await;
+    let (_work, source) = h.track("p", Kind::Text, ArchivePolicy::All).await;
     let mut events = h.sync.bus().subscribe(0);
     h.start();
 
-    h.sync.check_now(source).await.unwrap();
-    h.idle().await;
+    poll(&h, source).await;
 
     let chapters = h.chapters(source).await;
     assert_eq!(chapters.len(), 2);
@@ -270,20 +300,26 @@ async fn first_run_enqueues_cover_and_policy_jobs() {
     // Cover job enqueued with the listing's cover URL.
     wait_matching(
         &mut events,
-        |e| e.kind == EventKind::JobChanged && e.data["kind"] == "refresh_cover",
+        |e| e.kind == EventKind::JobChanged && e.data["kind"] == REFRESH_COVER,
         1,
         Duration::from_secs(5),
     )
     .await;
-    // One content job per discovered chapter (policy new: everything is new).
+    // One content job per discovered chapter (policy all on the work's
+    // first listing covers the backlog).
     let content_jobs = wait_matching(
         &mut events,
-        |e| e.kind == EventKind::JobChanged && e.data["kind"] == "fetch_content",
+        |e| e.kind == EventKind::JobChanged && e.data["kind"] == FETCH_CONTENT,
         2,
         Duration::from_secs(5),
     )
     .await;
     assert_eq!(content_jobs.len(), 2);
+    // Queue traffic is heard live and not kept.
+    assert!(
+        content_jobs.iter().all(|e| e.seq == 0),
+        "a queued job is a signal"
+    );
 
     // The jobs run: both chapters end up with stored content, and the cover
     // was fetched.
@@ -380,11 +416,10 @@ async fn primary_source_metadata_updates_the_work() {
     let mut events = h.sync.bus().subscribe(0);
     h.start();
 
-    h.sync.check_now(source).await.unwrap();
-    h.idle().await;
+    poll(&h, source).await;
     let _ = wait_kind(
         &mut events,
-        EventKind::ChaptersAdded,
+        EventKind::SourcePolled,
         1,
         Duration::from_secs(5),
     )
@@ -407,8 +442,7 @@ async fn primary_source_metadata_updates_the_work() {
     // identical body is skipped by the body-hash short-circuit, so make the
     // listing genuinely change (new chapter + new etag).
     h.set_feed("m", &[("1", "One"), ("2", "Two")], "\"v2\"");
-    h.sync.check_now(source).await.unwrap();
-    h.idle().await;
+    poll(&h, source).await;
 
     let updated = h.store.works().get(work).await.unwrap().unwrap();
     assert_eq!(updated.title, "Story m", "listing title restored");
@@ -433,6 +467,18 @@ async fn check_now_jumps_the_queue_with_priority_zero() {
 
     // Check now while the scheduler has not ticked yet: it must enqueue and
     // the poll must run even though the source was never scheduled.
+    let queued = wait_matching(
+        &mut events,
+        |e| {
+            e.kind == EventKind::JobChanged
+                && e.data["kind"] == wf_sync::job_kinds::POLL_SOURCE
+                && e.data["state"] == "queued"
+        },
+        1,
+        Duration::from_secs(5),
+    )
+    .await;
+    assert_eq!(queued[0].seq, 0, "queue traffic is a signal");
     let _ = wait_kind(
         &mut events,
         EventKind::SourcePolled,

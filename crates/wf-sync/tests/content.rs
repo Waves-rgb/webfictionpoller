@@ -10,85 +10,128 @@ use std::time::Duration;
 
 use common::*;
 use wf_core::events::EventKind;
-use wf_core::ids::ChapterId;
+use wf_core::ids::SourceId;
 use wf_core::kinds::{ArchivePolicy, Kind};
+use wf_store::Chapter;
 use wf_sync::ContentRef;
+use wf_sync::job_kinds::{FETCH_CONTENT, FETCH_PAGES};
+
+/// How many of the source's chapters carry content.
+async fn with_content(h: &Harness, source: SourceId) -> usize {
+    h.chapters(source)
+        .await
+        .iter()
+        .filter(|c| c.content_key.is_some())
+        .count()
+}
+
+/// The source's chapter with `key`.
+async fn chapter_by_key(h: &Harness, source: SourceId, key: &str) -> Chapter {
+    h.chapters(source)
+        .await
+        .into_iter()
+        .find(|c| c.ch_key == key)
+        .unwrap_or_else(|| panic!("chapter {key} is not listed"))
+}
+
+/// Polls `ext_id` once with `first`, then again after `later` were
+/// published, and drains the queue each time. The first poll is the work's
+/// first listing: its chapters are backlog and `New` never archives them.
+/// The chapters of `later` that were not in `first` are the arrivals.
+async fn first_listing_then_arrival(
+    h: &Harness,
+    ext_id: &str,
+    source: SourceId,
+    first: &[(&str, &str)],
+    later: &[(&str, &str)],
+) {
+    h.set_feed(ext_id, first, "\"v1\"");
+    h.start();
+    h.sync.check_now(source).await.unwrap();
+    h.idle().await;
+    h.set_feed(ext_id, later, "\"v2\"");
+    h.sync.check_now(source).await.unwrap();
+    h.idle().await;
+}
 
 /// Each offline policy enqueues the right jobs.
 #[tokio::test]
+#[allow(clippy::too_many_lines)]
 async fn offline_policies_enqueue_the_right_jobs() {
-    // Policy `none`: no content jobs at all.
+    // Policy `none`: no content jobs, not even for a chapter that arrives.
     let h = harness(fast_config()).await;
     h.set_feed("n", &[("1", "One"), ("2", "Two")], "\"v1\"");
     let (_work, source) = h.track("n", Kind::Text, ArchivePolicy::None).await;
     let mut events = h.sync.bus().subscribe(0);
-    h.start();
-    h.sync.check_now(source).await.unwrap();
-    h.idle().await;
-    let _ = wait_kind(
+    first_listing_then_arrival(
+        &h,
+        "n",
+        source,
+        &[("1", "One"), ("2", "Two")],
+        &[("1", "One"), ("2", "Two"), ("3", "Three")],
+    )
+    .await;
+    let arrivals = wait_kind(
         &mut events,
         EventKind::ChaptersAdded,
         1,
         Duration::from_secs(5),
     )
     .await;
-    h.idle().await;
-    let content_keys: usize = h
-        .chapters(source)
-        .await
-        .iter()
-        .filter(|c| c.content_key.is_some())
-        .count();
-    assert_eq!(content_keys, 0, "policy none fetches nothing");
+    assert_eq!(arrivals[0].data["keys"], serde_json::json!(["3"]));
+    assert!(
+        h.fetcher
+            .requests_to("https://test.example/story/n/chapter/")
+            .is_empty(),
+        "policy none fetches nothing"
+    );
+    assert_eq!(with_content(&h, source).await, 0);
 
-    // Policy `new` on a changed poll: only the new chapters get jobs.
+    // Policy `new`: the chapters a work arrives with are backlog and stay
+    // unfetched; a chapter that arrives afterwards is the only one fetched.
     let h = harness(fast_config()).await;
     h.set_feed("w", &[("1", "One"), ("2", "Two")], "\"v1\"");
     let (_work, source) = h.track("w", Kind::Text, ArchivePolicy::New).await;
     let mut events = h.sync.bus().subscribe(0);
-    h.start();
-    h.sync.check_now(source).await.unwrap();
-    h.idle().await;
-    // First run fetches everything (2 jobs) and the cover.
-    let first = wait_matching(
-        &mut events,
-        |e| e.kind == EventKind::JobChanged && e.data["kind"] == "fetch_content",
-        2,
-        Duration::from_secs(5),
+    first_listing_then_arrival(
+        &h,
+        "w",
+        source,
+        &[("1", "One"), ("2", "Two")],
+        &[("1", "One"), ("2", "Two"), ("3", "Three")],
     )
     .await;
-    assert_eq!(first.len(), 2);
-    h.idle().await;
-    assert_eq!(
-        h.chapters(source)
-            .await
-            .iter()
-            .filter(|c| c.content_key.is_some())
-            .count(),
-        2,
-        "first-run policy new fetched every discovered chapter"
-    );
-
-    // A changed poll adds one chapter: exactly one new content job.
-    h.set_feed("w", &[("1", "One"), ("2", "Two"), ("3", "Three")], "\"v2\"");
-    h.sync.check_now(source).await.unwrap();
-    h.idle().await;
-    let new_jobs = wait_matching(
+    let jobs = wait_matching(
         &mut events,
-        |e| e.kind == EventKind::JobChanged && e.data["kind"] == "fetch_content",
+        |e| e.kind == EventKind::JobChanged && e.data["kind"] == FETCH_CONTENT,
         1,
         Duration::from_secs(5),
     )
     .await;
-    assert_eq!(new_jobs.len(), 1, "only the new chapter got a job");
+    assert_eq!(jobs.len(), 1, "only the new chapter got a job");
+    let chapter_requests = h
+        .fetcher
+        .requests_to("https://test.example/story/w/chapter/");
+    assert_eq!(chapter_requests.len(), 1, "one chapter was requested");
+    assert!(
+        chapter_requests[0].url.ends_with("/chapter/3"),
+        "the new one: {}",
+        chapter_requests[0].url
+    );
+    assert_eq!(with_content(&h, source).await, 1);
+    assert!(&chapter_by_key(&h, source, "1").await.content_key.is_none());
+    assert!(&chapter_by_key(&h, source, "2").await.content_key.is_none());
+    assert!(&chapter_by_key(&h, source, "3").await.content_key.is_some());
+
+    // A poll that changes nothing queues no content job either.
+    h.sync.check_now(source).await.unwrap();
     h.idle().await;
     assert_eq!(
-        h.chapters(source)
-            .await
-            .iter()
-            .filter(|c| c.content_key.is_some())
-            .count(),
-        3,
+        h.fetcher
+            .requests_to("https://test.example/story/w/chapter/")
+            .len(),
+        1,
+        "an unchanged poll fetches nothing"
     );
 
     // Policy `all` fetches everything on the first run and new chapters as
@@ -102,21 +145,35 @@ async fn offline_policies_enqueue_the_right_jobs() {
     h.idle().await;
     wait_matching(
         &mut events,
-        |e| e.kind == EventKind::JobChanged && e.data["kind"] == "fetch_content",
+        |e| e.kind == EventKind::JobChanged && e.data["kind"] == FETCH_CONTENT,
         3,
         Duration::from_secs(5),
     )
     .await;
     h.idle().await;
     assert_eq!(
-        h.chapters(source)
-            .await
-            .iter()
-            .filter(|c| c.content_key.is_some())
-            .count(),
+        with_content(&h, source).await,
         3,
         "policy all fetched every chapter on the first run"
     );
+
+    // A chapter that arrives later is fetched too.
+    h.set_feed(
+        "t",
+        &[("1", "One"), ("2", "Two"), ("3", "Three"), ("4", "Four")],
+        "\"v2\"",
+    );
+    h.sync.check_now(source).await.unwrap();
+    h.idle().await;
+    wait_matching(
+        &mut events,
+        |e| e.kind == EventKind::JobChanged && e.data["kind"] == FETCH_CONTENT,
+        1,
+        Duration::from_secs(5),
+    )
+    .await;
+    h.idle().await;
+    assert_eq!(with_content(&h, source).await, 4);
 }
 
 /// `fetch_content` sanitises once and stores text and images in the blob
@@ -127,18 +184,24 @@ async fn fetch_content_stores_sanitised_text_and_images() {
     h.set_feed("s", &[("1", "One")], "\"v1\"");
     let (_work, source) = h.track("s", Kind::Text, ArchivePolicy::New).await;
     let mut events = h.sync.bus().subscribe(0);
-    h.start();
-    h.sync.check_now(source).await.unwrap();
-    h.idle().await;
-    let _ = wait_kind(
+    first_listing_then_arrival(
+        &h,
+        "s",
+        source,
+        &[("1", "One")],
+        &[("1", "One"), ("2", "Two")],
+    )
+    .await;
+    let ready = wait_kind(
         &mut events,
         EventKind::ChapterContentReady,
         1,
         Duration::from_secs(5),
     )
     .await;
+    assert_eq!(ready[0].data["ok"], true);
 
-    let chapter = &h.chapters(source).await[0];
+    let chapter = &chapter_by_key(&h, source, "2").await;
     let key = chapter.content_key.clone().expect("content stored");
     assert!(chapter.content_error.is_none());
     assert!(chapter.word_count.unwrap_or(0) > 0, "word count recorded");
@@ -146,7 +209,7 @@ async fn fetch_content_stores_sanitised_text_and_images() {
     // The stored HTML is sanitised: no script, image rewritten locally.
     let bytes = h.sync.blob_bytes(&key).expect("blob readable");
     let html = String::from_utf8(bytes).unwrap();
-    assert!(html.contains("<p>Chapter 1 text.</p>"), "text kept: {html}");
+    assert!(html.contains("<p>Chapter 2 text.</p>"), "text kept: {html}");
     assert!(!html.contains("script"), "script stripped");
     assert!(html.contains("src=\"/img/"), "image src rewritten: {html}");
     assert!(!html.contains("img.test"), "no upstream URLs remain");
@@ -177,20 +240,23 @@ async fn fetch_pages_materialises_comic_pages() {
         s.feed_body = feed_lines(&[("1", "Ch1"), ("2", "Ch2")]);
         s.etag = "\"v1\"".to_owned();
     }
-    let (_work, source) = h.track("c", Kind::Comic, ArchivePolicy::New).await;
+    // `All` covers the listing the work arrives with, so both chapters are
+    // materialised.
+    let (_work, source) = h.track("c", Kind::Comic, ArchivePolicy::All).await;
     let mut events = h.sync.bus().subscribe(0);
     h.start();
     h.sync.check_now(source).await.unwrap();
     h.idle().await;
 
     // Comics get fetch_pages jobs, not fetch_content.
-    wait_matching(
+    let jobs = wait_matching(
         &mut events,
-        |e| e.kind == EventKind::JobChanged && e.data["kind"] == "fetch_pages",
+        |e| e.kind == EventKind::JobChanged && e.data["kind"] == FETCH_PAGES,
         2,
         Duration::from_secs(5),
     )
     .await;
+    assert_eq!(jobs.len(), 2);
     let _ = wait_kind(
         &mut events,
         EventKind::PagesReady,
@@ -319,9 +385,14 @@ async fn unavailable_content_is_recorded_not_retried_forever() {
     }
     let (_work, source) = h.track("u", Kind::Text, ArchivePolicy::New).await;
     let mut events = h.sync.bus().subscribe(0);
-    h.start();
-    h.sync.check_now(source).await.unwrap();
-    h.idle().await;
+    first_listing_then_arrival(
+        &h,
+        "u",
+        source,
+        &[("1", "One")],
+        &[("1", "One"), ("2", "Two")],
+    )
+    .await;
 
     let batch = wait_kind(
         &mut events,
@@ -338,7 +409,7 @@ async fn unavailable_content_is_recorded_not_retried_forever() {
             .contains("licensed"),
         "the reason reaches the event"
     );
-    let chapter = &h.chapters(source).await[0];
+    let chapter = &chapter_by_key(&h, source, "2").await;
     assert!(chapter.content_key.is_none());
     assert!(
         chapter
@@ -360,8 +431,9 @@ async fn unavailable_content_is_recorded_not_retried_forever() {
     assert!(matches!(result, ContentRef::Unavailable { .. }));
 }
 
-/// An engine failure marks the chapter and surfaces through on-demand
-/// callers as an error.
+/// A failure no retry can fix (the chapter is gone) dead-letters the job at
+/// once: one request, the reason kept on the chapter and in the activity
+/// log, and on-demand readers told why.
 #[tokio::test]
 async fn failing_content_sets_the_chapter_error() {
     let h = harness(fast_config()).await;
@@ -376,25 +448,52 @@ async fn failing_content_sets_the_chapter_error() {
     }
     let (_work, source) = h.track("f", Kind::Text, ArchivePolicy::New).await;
     let mut events = h.sync.bus().subscribe(0);
-    h.start();
-    h.sync.check_now(source).await.unwrap();
-    h.idle().await;
+    first_listing_then_arrival(
+        &h,
+        "f",
+        source,
+        &[("1", "One")],
+        &[("1", "One"), ("2", "Two")],
+    )
+    .await;
 
-    // The job failed (retry ladder) and the chapter carries the error.
-    wait_matching(
+    // The job gave up without walking the retry ladder.
+    let dead = wait_matching(
         &mut events,
         |e| {
             e.kind == EventKind::JobChanged
-                && e.data["state"] == "queued"
+                && e.data["kind"] == FETCH_CONTENT
+                && e.data["state"] == "dead"
                 && e.data["error"].is_string()
         },
         1,
         Duration::from_secs(5),
     )
     .await;
-    let chapter = &h.chapters(source).await[0];
+    assert!(
+        dead[0].seq > 0,
+        "a job that gave up is recorded, not only signalled"
+    );
+    assert_eq!(
+        h.state.lock().unwrap().state("f").content_requests,
+        1,
+        "one attempt: the retry ladder was not walked"
+    );
+    let job_id = wf_core::ids::JobId(dead[0].data["job_id"].as_i64().unwrap());
+    let job = h.store.jobs().get(job_id).await.unwrap().unwrap();
+    assert_eq!(job.state, wf_store::JobState::Dead);
+    assert_eq!(job.attempts, job.max_attempts);
+    let chapter = &chapter_by_key(&h, source, "2").await;
     assert!(chapter.content_key.is_none());
-    assert!(chapter.content_error.is_some(), "the error is recorded");
+    assert!(
+        chapter
+            .content_error
+            .as_deref()
+            .unwrap_or("")
+            .contains("vanished"),
+        "the error is recorded: {:?}",
+        chapter.content_error
+    );
     // On demand: bounded error, not a hang.
     let chapter_id = chapter.id;
     drop(events);
@@ -403,6 +502,80 @@ async fn failing_content_sets_the_chapter_error() {
         .ensure_content(chapter_id, Duration::from_secs(20))
         .await;
     assert!(result.is_err(), "the failure propagates to the reader");
+}
+
+/// A failure a retry can fix goes back into the queue with its reason (a
+/// live signal: a retry is routine) and costs one attempt; the next attempt
+/// or an on-demand reader can still succeed.
+#[tokio::test]
+async fn transient_content_failure_is_retried() {
+    let h = harness(fast_config()).await;
+    h.set_feed("r", &[("1", "One")], "\"v1\"");
+    {
+        let mut state = h.state.lock().unwrap();
+        state
+            .sources
+            .entry("r".to_owned())
+            .or_default()
+            .content_transient_failures = 1;
+    }
+    let (_work, source) = h.track("r", Kind::Text, ArchivePolicy::New).await;
+    let mut events = h.sync.bus().subscribe(0);
+    first_listing_then_arrival(
+        &h,
+        "r",
+        source,
+        &[("1", "One")],
+        &[("1", "One"), ("2", "Two")],
+    )
+    .await;
+
+    let retry = wait_matching(
+        &mut events,
+        |e| {
+            e.kind == EventKind::JobChanged
+                && e.data["kind"] == FETCH_CONTENT
+                && e.data["state"] == "queued"
+                && e.data["error"].is_string()
+        },
+        1,
+        Duration::from_secs(5),
+    )
+    .await;
+    assert_eq!(retry[0].seq, 0, "a retry is not kept in the activity log");
+    let job_id = wf_core::ids::JobId(retry[0].data["job_id"].as_i64().unwrap());
+    let job = h.store.jobs().get(job_id).await.unwrap().unwrap();
+    assert_eq!(job.state, wf_store::JobState::Queued);
+    assert_eq!(job.attempts, 1, "one attempt spent");
+    assert!(job.attempts < job.max_attempts, "not dead yet");
+    assert!(
+        job.run_at > wf_core::time::Timestamp::now(),
+        "waits for its backoff"
+    );
+    assert!(
+        job.last_error.as_deref().unwrap_or("").contains("too long"),
+        "the reason travels with the job"
+    );
+    let chapter = &chapter_by_key(&h, source, "2").await;
+    assert!(chapter.content_key.is_none());
+    assert!(
+        chapter.content_error.is_some(),
+        "the failure is visible meanwhile"
+    );
+
+    // The reader does not wait for the backoff: on demand the retry runs at
+    // once, and the site answers this time.
+    let chapter_id = chapter.id;
+    drop(events);
+    let result = h
+        .sync
+        .ensure_content(chapter_id, Duration::from_secs(20))
+        .await
+        .expect("the retry succeeds");
+    assert!(matches!(result, ContentRef::Text { .. }));
+    let chapter = &chapter_by_key(&h, source, "2").await;
+    assert!(chapter.content_key.is_some());
+    assert!(chapter.content_error.is_none(), "cleared on success");
 }
 
 /// `apply_archive_policy` backfills a work when the user changes the policy.
@@ -441,14 +614,5 @@ async fn changing_the_policy_backfills_the_work() {
         .unwrap();
     assert_eq!(enqueued, 2, "both chapters queued");
     h.idle().await;
-    assert_eq!(
-        h.chapters(source)
-            .await
-            .iter()
-            .filter(|c| c.content_key.is_some())
-            .count(),
-        2,
-        "the backfill ran"
-    );
-    let _ = ChapterId::default;
+    assert_eq!(with_content(&h, source).await, 2, "the backfill ran");
 }

@@ -27,7 +27,7 @@ use wf_core::time::Timestamp;
 use wf_core::{Error, Result};
 use wf_engine::ListMode;
 use wf_engine::context::Ctx;
-use wf_engine::types::{ChapterList, ChapterRef, Fetched, ListState, SourceRef, Window};
+use wf_engine::types::{ChapterList, Fetched, ListState, SourceRef, Window};
 use wf_store::{KnownChapter, NewChapter, NewJob, PollOutcome, Source, Work, WorkUpdate};
 
 use crate::handler::{
@@ -84,11 +84,22 @@ pub(crate) async fn poll_source(cx: &JobContext<'_>, job: PollJob) -> Result<()>
     };
 
     let provider = ProviderId::custom(source.provider.clone());
-    let engine = cx
-        .registry
-        .get(&provider)
-        .ok_or_else(|| Error::NotFound(format!("no engine for provider {}", source.provider)))?
-        .clone();
+    let Some(engine) = cx.registry.get(&provider).cloned() else {
+        // An unloaded engine is a condition of this deployment, not a reason
+        // to fail the job five times: say it on the source and back off.
+        return record_error(
+            cx,
+            &source,
+            &work,
+            status,
+            started,
+            &Error::NotFound(format!(
+                "no engine handles provider {} (is its definition valid?)",
+                source.provider
+            )),
+        )
+        .await;
+    };
     let auth = cx
         .creds
         .for_provider(&source.provider)
@@ -208,20 +219,110 @@ fn elapsed_ms(started: Instant) -> u64 {
     u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
-/// Records a successful-but-unchanged poll: one small state update, zero
-/// chapter writes, no `ChaptersAdded` event.
-async fn record_unchanged(
+/// Chapters an earlier, interrupted poll of this source inserted but never
+/// announced: discovered after the source's last recorded poll, and not
+/// backlog. (Imported chapters and a first listing are backlog, and are
+/// never announced.)
+async fn unannounced(store: &wf_store::Store, source: &Source) -> Result<Vec<wf_store::Chapter>> {
+    let since = source.last_polled_at.unwrap_or(Timestamp::UNIX_EPOCH);
+    Ok(store
+        .chapters()
+        .first_seen_after(source.id, since)
+        .await?
+        .into_iter()
+        .filter(|chapter| !chapter.is_backlog)
+        .collect())
+}
+
+/// Tells the library what arrived and starts the offline copies the work's
+/// policy asks for, once per chapter. Returns how many chapters it announced.
+///
+/// `New` fetches the chapters that arrived after tracking. `All` also
+/// fetches everything the work still lacks, but only on the work's first
+/// listing (the owner chose it when adding the work): downloading the
+/// backlog of an established library is never something a poll starts.
+async fn announce(
+    cx: &JobContext<'_>,
+    source: &Source,
+    work: &Work,
+    first_listing: bool,
+) -> Result<usize> {
+    let store = cx.store;
+    let arrivals = unannounced(store, source).await?;
+    let policy = store
+        .library()
+        .get(work.id)
+        .await?
+        .map_or(ArchivePolicy::None, |row| row.archive_policy);
+    if policy != ArchivePolicy::None {
+        let candidates: Vec<(ChapterId, Option<String>)> = match policy {
+            ArchivePolicy::All if first_listing => store
+                .chapters()
+                .lacking_content(work.id, false)
+                .await?
+                .into_iter()
+                .map(|(id, _)| (id, None))
+                .collect(),
+            _ => arrivals
+                .iter()
+                .map(|chapter| (chapter.id, chapter.content_key.clone()))
+                .collect(),
+        };
+        crate::content::enqueue_content_jobs(
+            store,
+            cx.bus,
+            cx.wake,
+            work.kind,
+            policy,
+            candidates,
+            Timestamp::now(),
+        )
+        .await?;
+    }
+    if arrivals.is_empty() {
+        return Ok(0);
+    }
+    let titles: Vec<String> = arrivals
+        .iter()
+        .filter_map(|chapter| chapter.title.clone())
+        .filter(|title| !title.is_empty())
+        .take(5)
+        .collect();
+    let count = u32::try_from(arrivals.len()).unwrap_or(u32::MAX);
+    let mut data = serde_json::to_value(ChaptersAddedData { count, titles })
+        .map_err(|e| Error::InvalidInput(format!("event payload: {e}")))?;
+    data["keys"] = Value::Array(
+        arrivals
+            .iter()
+            .map(|chapter| Value::String(chapter.ch_key.clone()))
+            .collect(),
+    );
+    cx.bus
+        .publish(
+            wf_core::events::Event::new(EventKind::ChaptersAdded, data)
+                .work(work.id)
+                .source(source.id),
+        )
+        .await?;
+    Ok(arrivals.len())
+}
+
+/// Records a poll that reached the site (the commit point of the poll) and
+/// tells the live stream. A poll that found nothing is routine: heard live
+/// and not kept, so an unchanged poll costs exactly one small row update.
+async fn record_ok(
     cx: &JobContext<'_>,
     source: &Source,
     work: &Work,
     status: LibraryStatus,
     started: Instant,
+    changed: bool,
 ) -> Result<()> {
     let now = Timestamp::now();
     let cadence = cadence_of(cx, source, status).await;
     let (next, interval) = health::next_poll_after_ok(
         &cadence,
-        false,
+        changed,
         health::StoredSchedule {
             interval_ms: source.poll_interval_ms,
             consecutive_empty: source.consecutive_empty,
@@ -235,7 +336,7 @@ async fn record_unchanged(
     );
     let outcome = PollOutcome {
         health: SourceHealth::Ok,
-        changed: false,
+        changed,
         error: None,
         next_poll_at: next,
         poll_interval_ms: interval,
@@ -246,49 +347,63 @@ async fn record_unchanged(
         .await?;
     let polled = SourcePolledData {
         health: SourceHealth::Ok,
-        changed: false,
+        changed,
         duration_ms: elapsed_ms(started),
         error: None,
     };
     let event = wf_core::events::Event::new(EventKind::SourcePolled, json!(polled))
         .work(work.id)
         .source(source.id);
-    let _ = cx.bus.publish(event).await;
+    if changed {
+        let _ = cx.bus.publish(event).await;
+    } else {
+        cx.bus.signal(event);
+    }
     Ok(())
 }
 
-/// One planned chapter row plus the references it came from.
-struct Plan {
-    /// Rows for the batched upsert.
-    rows: Vec<NewChapter>,
-    /// The listing entries that are new to the source.
-    new_refs: Vec<ChapterRef>,
+/// Records an unchanged poll. Chapters an interrupted earlier poll left
+/// unannounced are announced here too.
+async fn record_unchanged(
+    cx: &JobContext<'_>,
+    source: &Source,
+    work: &Work,
+    status: LibraryStatus,
+    started: Instant,
+) -> Result<()> {
+    let arrivals = announce(cx, source, work, false).await?;
+    record_ok(cx, source, work, status, started, arrivals > 0).await
+}
+
+/// The position of the `new_index`-th new chapter in a tail listing: it
+/// continues after the chapters already known.
+fn append_ord(known_len: usize, new_index: usize) -> i64 {
+    i64::try_from(known_len)
+        .unwrap_or(0)
+        .saturating_add(i64::try_from(new_index).unwrap_or(0))
 }
 
 /// Diffs a listing against the source's known keys and builds the upsert
 /// rows. Full listings carry every chapter (repairing positions); tail
 /// listings only carry the new appends, leaving known positions alone.
-fn plan_rows(list: &ChapterList, known: &HashMap<String, KnownChapter>, now: Timestamp) -> Plan {
+fn plan_rows(
+    list: &ChapterList,
+    known: &HashMap<String, KnownChapter>,
+    now: Timestamp,
+) -> Vec<NewChapter> {
     let first_run = known.is_empty();
     let full_window = list.window == Window::Full;
     let mut rows: Vec<NewChapter> = Vec::with_capacity(list.chapters.len());
-    let mut new_refs: Vec<ChapterRef> = Vec::new();
     for (index, ch) in list.chapters.iter().enumerate() {
         let is_new = !known.contains_key(&ch.key);
         if !is_new && !full_window {
             // Tail polls only append; known chapters keep their ord.
             continue;
         }
-        if is_new {
-            new_refs.push(ch.clone());
-        }
         let ord = if full_window {
             i64::try_from(index).unwrap_or(0)
         } else {
-            // Append: first new chapter continues after the known ones.
-            i64::try_from(known.len())
-                .unwrap_or(0)
-                .saturating_add(i64::try_from(new_refs.len() - 1).unwrap_or(0))
+            append_ord(known.len(), rows.len())
         };
         rows.push(NewChapter {
             ch_key: ch.key.clone(),
@@ -306,11 +421,11 @@ fn plan_rows(list: &ChapterList, known: &HashMap<String, KnownChapter>, now: Tim
             is_backlog: first_run,
         });
     }
-    Plan { rows, new_refs }
+    rows
 }
 
-/// Ingests a modified listing: diff, one batched upsert, counters, one
-/// `ChaptersAdded` event, tail-gap backfill, offline policy.
+/// Ingests a modified listing: diff, one batched upsert, counters, the
+/// announcement, the tail-gap backfill and the offline policy.
 async fn ingest(
     cx: &JobContext<'_>,
     source: &Source,
@@ -323,18 +438,13 @@ async fn ingest(
     let now = Timestamp::now();
     let known: HashMap<String, KnownChapter> = store.chapters().known_keys(source.id).await?;
     let first_run = known.is_empty();
-    let plan = plan_rows(&list, &known, now);
-    let new_refs = &plan.new_refs;
+    let rows = plan_rows(&list, &known, now);
 
-    let inserted: Vec<String> = if plan.rows.is_empty() {
+    let inserted: Vec<String> = if rows.is_empty() {
         Vec::new()
     } else {
-        store
-            .chapters()
-            .upsert_batch(source.id, &plan.rows, now)
-            .await?
+        store.chapters().upsert_batch(source.id, &rows, now).await?
     };
-    let changed = !inserted.is_empty();
 
     // --- work metadata from the primary source -----------------------------
     if source.is_primary {
@@ -384,132 +494,22 @@ async fn ingest(
         cx.enqueue(job).await?;
     }
 
-    let outcome = IngestOutcome {
-        new_refs,
-        inserted: &inserted,
-        changed,
+    // --- what arrived ----------------------------------------------------------
+    let arrivals = announce(cx, source, work, first_run).await?;
+
+    // --- the poll itself, recorded last ----------------------------------------
+    // Until this succeeds the source is still due, so an interruption above
+    // only costs another poll: the chapters are already stored, and
+    // `announce` finds them through their discovery time.
+    record_ok(
+        cx,
+        source,
+        work,
+        status,
         started,
-    };
-    finish_ingest(cx, source, work, status, outcome).await?;
-    Ok(())
-}
-
-/// What one ingest produced, passed from [`ingest`] to [`finish_ingest`].
-struct IngestOutcome<'a> {
-    /// The listing entries that were new to the source.
-    new_refs: &'a [ChapterRef],
-    /// The chapter keys the batched upsert inserted.
-    inserted: &'a [String],
-    /// Whether anything was inserted.
-    changed: bool,
-    /// When the poll started (for the duration in the event payload).
-    started: Instant,
-}
-
-/// Records the poll outcome, publishes the events and applies the offline
-/// policy. Split from [`ingest`] to keep both readable.
-async fn finish_ingest(
-    cx: &JobContext<'_>,
-    source: &Source,
-    work: &Work,
-    status: LibraryStatus,
-    outcome: IngestOutcome<'_>,
-) -> Result<()> {
-    let store = cx.store;
-    let now = Timestamp::now();
-    let changed = outcome.changed;
-    let started = outcome.started;
-    let cadence = cadence_of(cx, source, status).await;
-    let (next, interval) = health::next_poll_after_ok(
-        &cadence,
-        changed,
-        health::StoredSchedule {
-            interval_ms: source.poll_interval_ms,
-            consecutive_empty: source.consecutive_empty,
-        },
-        health::BurstPolicy {
-            recheck: cx.config.burst_recheck,
-            rechecks: cx.config.burst_rechecks,
-        },
-        now,
-        seed(source.id, now),
-    );
-    let poll_outcome = PollOutcome {
-        health: SourceHealth::Ok,
-        changed,
-        error: None,
-        next_poll_at: next,
-        poll_interval_ms: interval,
-    };
-    store
-        .sources()
-        .record_poll(source.id, &poll_outcome, now)
-        .await?;
-
-    let polled = SourcePolledData {
-        health: SourceHealth::Ok,
-        changed,
-        duration_ms: elapsed_ms(started),
-        error: None,
-    };
-    let event = wf_core::events::Event::new(EventKind::SourcePolled, json!(polled))
-        .work(work.id)
-        .source(source.id);
-    let _ = cx.bus.publish(event).await;
-
-    if changed {
-        let key_set: std::collections::HashSet<&str> =
-            outcome.inserted.iter().map(String::as_str).collect();
-        let titles: Vec<String> = outcome
-            .new_refs
-            .iter()
-            .filter(|c| key_set.contains(c.key.as_str()) && !c.title.is_empty())
-            .map(|c| c.title.clone())
-            .take(5)
-            .collect();
-        let count = u32::try_from(outcome.inserted.len()).unwrap_or(u32::MAX);
-        let mut data = serde_json::to_value(ChaptersAddedData { count, titles })
-            .map_err(|e| Error::InvalidInput(format!("event payload: {e}")))?;
-        data["keys"] = Value::Array(
-            outcome
-                .inserted
-                .iter()
-                .cloned()
-                .map(Value::String)
-                .collect(),
-        );
-        let event = wf_core::events::Event::new(EventKind::ChaptersAdded, data)
-            .work(work.id)
-            .source(source.id);
-        cx.bus.publish(event).await?;
-    }
-
-    // --- offline policy --------------------------------------------------------
-    if changed {
-        let policy = store
-            .library()
-            .get(work.id)
-            .await?
-            .map_or(ArchivePolicy::None, |l| l.archive_policy);
-        if policy != ArchivePolicy::None {
-            // Map the inserted keys onto their new chapter ids.
-            let known_after = store.chapters().known_keys(source.id).await?;
-            let candidates: Vec<(ChapterId, Option<String>)> = outcome
-                .inserted
-                .iter()
-                .filter_map(|key| {
-                    known_after
-                        .get(key)
-                        .map(|kc: &KnownChapter| (kc.id, None::<String>))
-                })
-                .collect();
-            crate::content::enqueue_content_jobs(
-                cx.store, cx.bus, cx.wake, work.kind, policy, candidates, now,
-            )
-            .await?;
-        }
-    }
-    Ok(())
+        !inserted.is_empty() || arrivals > 0,
+    )
+    .await
 }
 
 /// Refreshes the work row's metadata from the primary source's listing.
@@ -559,6 +559,7 @@ async fn refresh_metadata(cx: &JobContext<'_>, work: &Work, list: &ChapterList) 
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
+    use wf_engine::types::{ChapterRef, SeriesInfo};
 
     #[test]
     fn empty_list_state_is_filtered_out() {
@@ -581,24 +582,84 @@ mod tests {
         assert!(with_hash.body_hash.is_some());
     }
 
+    fn listing(keys: &[&str], window: Window) -> ChapterList {
+        ChapterList {
+            window,
+            chapters: keys
+                .iter()
+                .enumerate()
+                .map(|(i, key)| {
+                    let mut reference =
+                        ChapterRef::new((*key).to_string(), format!("Chapter {}", i + 1));
+                    reference.number = Some(u32::try_from(i).map_or(0.0, f64::from) + 1.0);
+                    reference
+                })
+                .collect(),
+            state: ListState::default(),
+            ..empty_list()
+        }
+    }
+
+    fn empty_list() -> ChapterList {
+        ChapterList {
+            info: SeriesInfo::default(),
+            chapters: Vec::new(),
+            state: ListState::default(),
+            window: Window::Full,
+        }
+    }
+
+    fn known(keys: &[&str]) -> HashMap<String, KnownChapter> {
+        keys.iter()
+            .enumerate()
+            .map(|(i, key)| {
+                (
+                    (*key).to_string(),
+                    KnownChapter {
+                        id: ChapterId(i64::try_from(i).unwrap_or(i64::MAX - 1) + 1),
+                        published_at: None,
+                    },
+                )
+            })
+            .collect()
+    }
+
     #[test]
     fn tail_ord_continues_after_known_chapters() {
         // known = 3 chapters; a tail listing oldest-first
         // [new "a", known "b", new "c"] gives a ord 3 and c ord 4, and the
         // known chapter keeps its ord.
-        let known_len = 3_usize;
-        let keys = ["a", "b", "c"];
-        let mut ords = Vec::new();
-        let mut new_count = 0_usize;
-        for key in keys {
-            if key == "b" {
-                continue;
-            }
-            new_count += 1;
-            let ord = i64::try_from(known_len).unwrap() + i64::try_from(new_count - 1).unwrap();
-            ords.push((key.to_string(), ord));
-        }
+        // (three chapters are known; only "b" is inside the tail window)
+        let list = listing(&["a", "b", "c"], Window::Tail);
+        let rows = plan_rows(&list, &known(&["x", "y", "b"]), Timestamp::UNIX_EPOCH);
+        let ords: Vec<(String, i64)> = rows
+            .iter()
+            .map(|row| (row.ch_key.clone(), row.ord))
+            .collect();
         assert_eq!(ords, vec![("a".to_string(), 3), ("c".to_string(), 4)]);
+    }
+
+    #[test]
+    fn first_listing_is_backlog_and_a_later_one_is_not() {
+        let list = listing(&["a", "b"], Window::Full);
+        let first = plan_rows(&list, &known(&[]), Timestamp::UNIX_EPOCH);
+        assert!(
+            first.iter().all(|row| row.is_backlog),
+            "chapters that exist when a work is added are backlog"
+        );
+        // A full listing carries every chapter again, to repair positions.
+        let again = plan_rows(&list, &known(&["a"]), Timestamp::UNIX_EPOCH);
+        assert_eq!(again.len(), 2);
+        assert!(
+            again.iter().all(|row| !row.is_backlog),
+            "after the first listing nothing is backlog"
+        );
+        // A tail listing carries only what is new.
+        let tail = listing(&["c"], Window::Tail);
+        let rows = plan_rows(&tail, &known(&["a", "b"]), Timestamp::UNIX_EPOCH);
+        assert_eq!(rows.len(), 1);
+        assert!(!rows[0].is_backlog, "a chapter that arrives later is news");
+        assert_eq!(rows[0].ord, 2, "it continues after the known chapters");
     }
 
     #[test]

@@ -47,9 +47,7 @@ pub(crate) struct ContentHandler;
 impl JobHandler for ContentHandler {
     async fn run(&self, cx: &JobContext<'_>, payload: &Value) -> Result<()> {
         let job: ContentJob = parse_payload(payload)?;
-        fetch_chapter_content(&cx.as_deps(), job.chapter_id, cx.deadline, cx.token.clone())
-            .await
-            .map(|_| ())
+        run_content_job(cx, job.chapter_id).await
     }
 }
 
@@ -60,10 +58,23 @@ pub(crate) struct PagesHandler;
 impl JobHandler for PagesHandler {
     async fn run(&self, cx: &JobContext<'_>, payload: &Value) -> Result<()> {
         let job: PagesJob = parse_payload(payload)?;
-        fetch_chapter_content(&cx.as_deps(), job.chapter_id, cx.deadline, cx.token.clone())
-            .await
-            .map(|_| ())
+        run_content_job(cx, job.chapter_id).await
     }
+}
+
+/// Runs one content job. When the reader is already fetching this chapter
+/// on demand, the job waits for that fetch instead of asking the site twice.
+async fn run_content_job(cx: &JobContext<'_>, chapter_id: ChapterId) -> Result<()> {
+    if let Some(result) = cx
+        .content_gate
+        .await_in_flight(chapter_id, cx.deadline)
+        .await
+    {
+        return result.map(|_| ());
+    }
+    fetch_chapter_content(&cx.as_deps(), chapter_id, cx.deadline, cx.token.clone())
+        .await
+        .map(|_| ())
 }
 
 /// The storage/service bundle content fetching needs, shared between the job
@@ -501,8 +512,12 @@ pub(crate) async fn enqueue_content_jobs(
             priority: 100,
             max_attempts: 5,
         };
-        crate::sync::enqueue_and_notify(store, bus, wake, new_job).await?;
-        enqueued += 1;
+        if crate::sync::enqueue_and_notify(store, bus, wake, new_job)
+            .await?
+            .is_some()
+        {
+            enqueued += 1;
+        }
     }
     Ok(enqueued)
 }
@@ -524,12 +539,18 @@ pub(crate) async fn apply_archive_policy(
     let Some(work) = store.works().get(work_id).await? else {
         return Ok(0);
     };
-    let mut candidates = Vec::new();
-    for source in store.sources().list_for_work(work_id).await? {
-        for chapter in store.chapters().list_for_source(source.id).await? {
-            candidates.push((chapter.id, chapter.content_key.clone()));
-        }
-    }
+    // `New` covers the chapters that arrived after tracking; `All` is the
+    // owner's explicit request for everything the work still lacks, failed
+    // ones included. A comic chapter that already has its pages is left
+    // alone under either.
+    let candidates: Vec<(ChapterId, Option<String>)> = store
+        .chapters()
+        .lacking_content(work_id, policy == ArchivePolicy::All)
+        .await?
+        .into_iter()
+        .filter(|(_, backlog)| policy == ArchivePolicy::All || !backlog)
+        .map(|(id, _)| (id, None))
+        .collect();
     enqueue_content_jobs(
         store,
         &shared.bus,
@@ -561,6 +582,28 @@ pub(crate) struct ContentGate {
 }
 
 impl ContentGate {
+    /// The result of a fetch already in flight for this chapter, when one is
+    /// and it finishes by `until`; `None` otherwise (nothing in flight, it
+    /// timed out, or its leader was dropped).
+    pub(crate) async fn await_in_flight(
+        &self,
+        chapter_id: ChapterId,
+        until: Instant,
+    ) -> Option<GateMessage> {
+        let mut receiver = {
+            let map = self
+                .inflight
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            map.get(&chapter_id.0)?.subscribe()
+        };
+        match tokio::time::timeout_at(tokio::time::Instant::from_std(until), receiver.recv()).await
+        {
+            Ok(Ok(result)) => Some(result),
+            _ => None,
+        }
+    }
+
     /// Waits for a leader already fetching this chapter. `None` = become the
     /// leader yourself.
     fn join(&self, chapter_id: ChapterId) -> JoinDecision {

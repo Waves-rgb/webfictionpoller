@@ -41,6 +41,14 @@ pub mod job_kinds {
     pub const LINK_WORK: &str = "link_work";
     /// Housekeeping: prune events and orphaned blobs (`GcJob`).
     pub const GC: &str = "gc";
+    /// Poll every enabled source once ("check everything now").
+    pub const POLL_SWEEP: &str = "poll_sweep";
+    /// Start tracking a work known only by its location (`TrackSourceJob`):
+    /// a pasted URL, an OPML entry.
+    pub const TRACK_SOURCE: &str = "track_source";
+    /// The name the web layer's OPML import enqueues; it runs the
+    /// `track_source` handler.
+    pub const IMPORT_OPML: &str = "import_opml";
 }
 
 /// Which listing completeness a poll asks the engine for.
@@ -157,6 +165,26 @@ impl LinkWorkJob {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GcJob {}
 
+/// Payload of a `poll_sweep` job.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PollSweepJob {}
+
+/// Payload of a `track_source` (or `import_opml`) job.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrackSourceJob {
+    /// Where the work lives.
+    pub url: String,
+    /// The provider, when the caller already resolved it.
+    #[serde(default)]
+    pub provider: Option<String>,
+    /// The site's own identifier, when the caller already resolved it.
+    #[serde(default)]
+    pub ext_id: Option<String>,
+    /// A title to show until the first poll fills in the real one.
+    #[serde(default)]
+    pub title: Option<String>,
+}
+
 /// Parses a job payload of type `T`.
 pub fn parse_payload<T: DeserializeOwned>(payload: &Value) -> Result<T> {
     serde_json::from_value(payload.clone())
@@ -226,11 +254,14 @@ pub struct JobContext<'a> {
     pub deadline: Instant,
     /// Cancels on shutdown.
     pub token: CancellationToken,
+    /// Single-flight gate shared with the reader's on-demand fetches.
+    pub(crate) content_gate: &'a crate::content::ContentGate,
 }
 
 impl JobContext<'_> {
-    /// Enqueues a job and wakes an idle worker.
-    pub async fn enqueue(&self, job: wf_store::NewJob) -> Result<wf_core::ids::JobId> {
+    /// Enqueues a job and wakes an idle worker. `None` when an equivalent
+    /// job was already queued or running.
+    pub async fn enqueue(&self, job: wf_store::NewJob) -> Result<Option<wf_core::ids::JobId>> {
         crate::sync::enqueue_and_notify(self.store, self.bus, self.wake, job).await
     }
 }

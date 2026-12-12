@@ -36,11 +36,10 @@ use std::time::Duration;
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 use wf_content::{BlobStore, ImageFetcher, PageStore};
-use wf_core::Result;
-use wf_core::events::Event;
 use wf_core::fetch::Fetcher;
 use wf_core::ids::{JobId, SourceId, WorkId};
 use wf_core::time::Timestamp;
+use wf_core::{Error, Result};
 use wf_engine::Registry;
 use wf_store::{NewJob, Store};
 
@@ -81,33 +80,72 @@ pub(crate) struct Shared {
     pub content_gate: ContentGate,
     /// Jobs currently running (for [`Sync::wait_idle`]).
     pub in_flight: std::sync::atomic::AtomicUsize,
-    /// The scheduler's memory of its previous pass (see
-    /// [`crate::scheduler::SchedulerMemory`]).
-    pub scheduler_memory: crate::scheduler::SchedulerMemory,
 }
 
-/// Enqueues a job and wakes an idle worker; emits a `JobChanged` event.
+/// Enqueues a job and wakes an idle worker. An equivalent job (same kind
+/// and dedupe key, queued or running) makes this a no-op; only a job that
+/// was really queued is announced, as a live signal: routine queue traffic
+/// is worth hearing and not worth a row in the activity log.
 pub(crate) async fn enqueue_and_notify(
     store: &Store,
     bus: &EventBus,
     wake: &tokio::sync::Notify,
     job: NewJob,
-) -> Result<JobId> {
+) -> Result<Option<JobId>> {
     let now = Timestamp::now();
-    let id = store.jobs().enqueue(&job, now).await?;
+    let Some(id) = store.jobs().enqueue_new(&job, now).await? else {
+        return Ok(None);
+    };
     wake.notify_one();
-    let event = Event::new(
+    bus.signal(queued_event(
+        id,
+        &job.kind,
+        job.dedupe_key.as_deref(),
+        job.run_at,
+    ));
+    Ok(Some(id))
+}
+
+/// Tells the live stream that `job` is queued for its due time.
+pub(crate) fn signal_queued(bus: &EventBus, job: &wf_store::Job) {
+    bus.signal(queued_event(
+        job.id,
+        &job.kind,
+        job.dedupe_key.as_deref(),
+        job.run_at,
+    ));
+}
+
+fn queued_event(
+    id: JobId,
+    kind: &str,
+    dedupe: Option<&str>,
+    run_at: Timestamp,
+) -> wf_core::events::Event {
+    wf_core::events::Event::new(
         wf_core::events::EventKind::JobChanged,
         json!({
             "job_id": id.0,
-            "kind": job.kind,
+            "kind": kind,
             "state": "queued",
-            "dedupe": job.dedupe_key,
-            "run_at": job.run_at.as_micros(),
+            "dedupe": dedupe,
+            "run_at": run_at.as_micros(),
         }),
-    );
-    let _ = bus.publish(event).await;
-    Ok(id)
+    )
+}
+
+/// Enqueues like [`enqueue_and_notify`] and answers the id of the job that
+/// will run: the new one, or the equivalent one that was already pending.
+pub(crate) async fn enqueue_job_id(
+    store: &Store,
+    bus: &EventBus,
+    wake: &tokio::sync::Notify,
+    job: NewJob,
+) -> Result<JobId> {
+    if let Some(id) = enqueue_and_notify(store, bus, wake, job.clone()).await? {
+        return Ok(id);
+    }
+    store.jobs().enqueue(&job, Timestamp::now()).await
 }
 
 /// The polling/ingestion engine. Cloneable; the app holds one.
@@ -216,6 +254,18 @@ impl SyncBuilder {
                 job_kinds::GC.to_owned(),
                 Arc::new(crate::gc::GcHandler) as Arc<dyn JobHandler>,
             );
+            handlers.insert(
+                job_kinds::POLL_SWEEP.to_owned(),
+                Arc::new(crate::scheduler::PollSweepHandler) as Arc<dyn JobHandler>,
+            );
+            handlers.insert(
+                job_kinds::TRACK_SOURCE.to_owned(),
+                Arc::new(crate::track::TrackSourceHandler) as Arc<dyn JobHandler>,
+            );
+            handlers.insert(
+                job_kinds::IMPORT_OPML.to_owned(),
+                Arc::new(crate::track::TrackSourceHandler) as Arc<dyn JobHandler>,
+            );
         }
         for (kind, handler) in self.handlers {
             handlers.insert(kind, handler);
@@ -234,7 +284,6 @@ impl SyncBuilder {
             wake: tokio::sync::Notify::new(),
             content_gate: ContentGate::default(),
             in_flight: std::sync::atomic::AtomicUsize::new(0),
-            scheduler_memory: crate::scheduler::SchedulerMemory::default(),
         });
         Sync { shared }
     }
@@ -291,34 +340,37 @@ impl Sync {
     /// `token` is cancelled. In-flight handlers are interrupted; unfinished
     /// jobs stay `running` and are returned to the queue by the stale
     /// sweeper (of this run or the next).
+    ///
+    /// A task that dies is logged and ends the run with an error: polling
+    /// must never stop quietly.
     pub async fn run(&self, token: CancellationToken) -> Result<()> {
         // Scheduler first: it spreads the first polls so a restart never
-        // storms the sites.
+        // storms the sites. (The runner brings the stale sweeper.)
         let scheduler_shared = Arc::clone(&self.shared);
         let scheduler_token = token.child_token();
         let scheduler = tokio::spawn(async move {
             run_scheduler(scheduler_shared, scheduler_token).await;
-        });
-        let sweeper_shared = Arc::clone(&self.shared);
-        let sweeper_token = token.child_token();
-        let sweeper = tokio::spawn(async move {
-            runner::stale_sweeper(sweeper_shared, sweeper_token).await;
         });
         let workers_shared = Arc::clone(&self.shared);
         let workers_token = token.child_token();
         let workers = tokio::spawn(async move {
             runner::run(workers_shared, workers_token).await;
         });
-        let _ = scheduler.await;
-        let _ = sweeper.await;
-        let _ = workers.await;
+        for (task, name) in [(scheduler, "scheduler"), (workers, "workers")] {
+            if let Err(err) = task.await {
+                tracing::error!(task = name, error = %err, "sync task died");
+                token.cancel();
+                return Err(Error::Storage(format!("the sync {name} task died: {err}")));
+            }
+        }
         Ok(())
     }
 
-    /// Enqueues `job` (broadcasts a `JobChanged` event).
+    /// Enqueues `job` and answers the id of the job that will run (a new
+    /// one, or an equivalent job that was already pending).
     pub async fn enqueue_job(&self, job: NewJob) -> Result<JobId> {
         let shared = &self.shared;
-        crate::sync::enqueue_and_notify(&shared.store, &shared.bus, &shared.wake, job).await
+        crate::sync::enqueue_job_id(&shared.store, &shared.bus, &shared.wake, job).await
     }
 
     /// Waits until no job is running and none becomes runnable for a full
@@ -435,6 +487,21 @@ impl Sync {
             payload: payload_to_value(&crate::handler::GcJob {})?,
             run_at: Timestamp::now(),
             priority: 200,
+            max_attempts: 3,
+        };
+        self.enqueue_job(job).await
+    }
+
+    /// Enqueues a poll of every enabled source ("check everything now").
+    /// Each source is its own job; the queue and the per-host limits do the
+    /// pacing. A sweep already queued makes this a no-op that returns its id.
+    pub async fn schedule_poll_sweep(&self) -> Result<JobId> {
+        let job = NewJob {
+            kind: job_kinds::POLL_SWEEP.to_owned(),
+            dedupe_key: Some("poll_sweep".to_owned()),
+            payload: payload_to_value(&crate::handler::PollSweepJob {})?,
+            run_at: Timestamp::now(),
+            priority: 0,
             max_attempts: 3,
         };
         self.enqueue_job(job).await

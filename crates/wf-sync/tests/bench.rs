@@ -3,8 +3,9 @@
 //! Ignored by default (it seeds 600 works); run with
 //! `cargo test -p wf-sync --locked --test bench_poll_cycle -- --ignored --nocapture`.
 //! It asserts the speed contract (DESIGN §7): 600 unchanged polls cost
-//! exactly one conditional GET each, write zero chapter rows, and finish in
-//! well under a second on SQLite.
+//! exactly one conditional GET each, write zero chapter rows and zero
+//! activity rows (routine news is heard live and not kept), and finish well
+//! under a second on SQLite.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -137,6 +138,35 @@ async fn poll_cycle_over_600_unchanged_sources() {
     let chapters_before = count_chapters(&store, &source_ids).await;
     let events_before = count_events(&store).await;
 
+    // A live subscriber, listening from before the cycle and drained while
+    // it runs (a signal is never replayed, so a listener that stops
+    // listening loses it by design).
+    let mut events = sync.bus().subscribe(0);
+    let stop = tokio_util::sync::CancellationToken::new();
+    let listener = {
+        let stop = stop.clone();
+        tokio::spawn(async move {
+            use tokio_stream::StreamExt;
+            let mut polled = 0_usize;
+            loop {
+                tokio::select! {
+                    () = stop.cancelled() => break,
+                    event = events.next() => match event {
+                        Some(event) => {
+                            if event.kind == wf_core::events::EventKind::SourcePolled
+                                && event.seq == 0
+                            {
+                                polled += 1;
+                            }
+                        }
+                        None => break,
+                    },
+                }
+            }
+            polled
+        })
+    };
+
     // The poll cycle: schedule everything due, then drain the queue.
     let started = Instant::now();
     sync.schedule_due(now).await.unwrap();
@@ -154,8 +184,11 @@ async fn poll_cycle_over_600_unchanged_sources() {
     token.cancel();
     let _ = worker.await;
 
+    stop.cancel();
+    let heard = listener.await.unwrap();
+
     // The speed contract: one conditional GET per source, zero chapter
-    // writes, one SourcePolled event per source, nothing else.
+    // writes, nothing recorded, and every poll still heard live.
     let chapters_after = count_chapters(&store, &source_ids).await;
     let events_after = count_events(&store).await;
     let all = fetcher.requests();
@@ -169,17 +202,19 @@ async fn poll_cycle_over_600_unchanged_sources() {
 
     assert_eq!(chapters_after, chapters_before, "zero chapter writes");
     assert_eq!(feed_requests, SOURCES, "one conditional GET per source");
-    let new_events = events_after - events_before;
-    assert!(
-        new_events >= i64::try_from(SOURCES).unwrap(),
-        "at least one SourcePolled event per source"
+    assert_eq!(
+        events_after, events_before,
+        "an unchanged cycle records nothing"
     );
+    assert_eq!(heard, SOURCES, "every poll was heard live");
     let per_source_us = elapsed.as_micros() / u128::try_from(SOURCES).unwrap();
     println!("benched poll cycle over {SOURCES} unchanged sources");
     println!("  seeding:      {seed_elapsed:?} (setup, not measured against the budget)");
     println!("  cycle total:  {elapsed:?} ({per_source_us} µs/source)");
     println!("  chapter writes: {}", chapters_after - chapters_before);
     println!("  listing requests: {feed_requests} (all conditional)");
+    println!("  activity rows written: {}", events_after - events_before);
+    println!("  polls heard live: {heard}");
     assert!(
         elapsed < Duration::from_secs(60),
         "the cycle must not regress catastrophically ({elapsed:?})"

@@ -3,14 +3,12 @@
 //!
 //! `next_poll_at` is written by the poll handler when a poll completes, so
 //! the scheduler itself never reschedules: a due source whose job is queued
-//! or running hits the enqueue dedupe and is skipped until the poll pushes
-//! `next_poll_at` forward. Sources that have never been polled
-//! (`next_poll_at = 0`) get their first job spread evenly across one
-//! interval, keyed stably by source id, so a restart re-derives the same
-//! offsets and an import of 600 series cannot storm the sites.
+//! or running is refused by the enqueue dedupe and nothing is announced.
+//! Sources that have never been polled (`next_poll_at = 0`) get their first
+//! job spread evenly across one interval, keyed stably by source id, so a
+//! restart re-derives the same offsets and an import of 600 series cannot
+//! storm the sites.
 
-use std::collections::HashMap;
-use std::sync::Mutex as StdMutex;
 use std::time::Duration;
 
 use wf_core::Result;
@@ -21,37 +19,29 @@ use wf_store::NewJob;
 use crate::handler::{PollJob, job_kinds, payload_to_value};
 use crate::sync::Shared;
 
-/// What the scheduler remembered from its previous pass: sources it already
-/// enqueued, keyed by the `next_poll_at` they were due at. A source still in
-/// that map with an unchanged `next_poll_at` has a queued or running job
-/// (the dedupe would reject a new one) — skipping it keeps the event log
-/// free of one `JobChanged` echo per tick.
-#[derive(Default)]
-pub(crate) struct SchedulerMemory {
-    last_pass: StdMutex<HashMap<i64, i64>>,
-}
+/// The `poll_sweep` handler: one "check everything now".
+pub(crate) struct PollSweepHandler;
 
-impl SchedulerMemory {
-    /// `true` when the previous pass already enqueued this source at this
-    /// `next_poll_at`.
-    fn seen_last_pass(&self, source_id: i64, next_poll_at: i64) -> bool {
-        self.last_pass
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&source_id)
-            .is_some_and(|seen| *seen == next_poll_at)
-    }
-
-    /// Rotates the maps: what this pass saw becomes the reference for the
-    /// next one.
-    fn rotate(&self, seen_this_pass: HashMap<i64, i64>) {
-        let mut last = self
-            .last_pass
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *last = seen_this_pass;
+#[async_trait::async_trait]
+impl crate::handler::JobHandler for PollSweepHandler {
+    async fn run(
+        &self,
+        cx: &crate::handler::JobContext<'_>,
+        _payload: &serde_json::Value,
+    ) -> Result<()> {
+        let queued = poll_sweep(cx.store, cx.bus, cx.wake).await?;
+        cx.bus
+            .publish(wf_core::events::Event::new(
+                wf_core::events::EventKind::PollProgress,
+                serde_json::json!({ "queued": queued }),
+            ))
+            .await?;
+        Ok(())
     }
 }
+
+/// Sources one sweep looks at; far more than any library.
+const SWEEP_LIMIT: i64 = 1_000_000;
 
 /// The dedupe key of a source's regular poll job.
 #[must_use]
@@ -65,7 +55,7 @@ pub fn poll_full_key(source_id: wf_core::ids::SourceId) -> String {
     format!("poll:{}:full", source_id.0)
 }
 
-/// A stable pseudo-random fraction of `id` in `[0, 1]`, used to spread the
+/// A stable pseudo-random fraction of `id` in `[0, 1)`, used to spread the
 /// first polls of never-polled sources across one interval.
 #[must_use]
 pub fn spread_fraction(id: i64) -> f64 {
@@ -93,7 +83,7 @@ pub fn engine_target(shared: &Shared, provider: &str) -> Duration {
         })
 }
 
-/// The interval window the first-run spread uses for `source`.
+/// The interval window the first-run spread uses for `provider`.
 #[must_use]
 pub fn spread_window(shared: &Shared, provider: &str) -> Duration {
     shared
@@ -103,7 +93,10 @@ pub fn spread_window(shared: &Shared, provider: &str) -> Duration {
 }
 
 /// Enqueues poll jobs for every source due at `now`. Returns how many due
-/// sources were considered.
+/// sources were considered. A source whose poll is already queued or running
+/// costs nothing: the store refuses the duplicate and no signal goes out, so
+/// a backlog of waiting sources never floods the live stream, and a source
+/// is never stuck behind a remembered "already enqueued".
 pub(crate) async fn schedule_due(shared: &Shared, now: Timestamp) -> Result<usize> {
     let sources = shared
         .store
@@ -111,7 +104,6 @@ pub(crate) async fn schedule_due(shared: &Shared, now: Timestamp) -> Result<usiz
         .due(now, shared.config.due_batch)
         .await?;
     let mut considered = 0;
-    let mut seen_this_pass: HashMap<i64, i64> = HashMap::with_capacity(sources.len());
     for due_source in sources {
         considered += 1;
         // The due list is a snapshot; a poll may have completed since it was
@@ -124,14 +116,6 @@ pub(crate) async fn schedule_due(shared: &Shared, now: Timestamp) -> Result<usiz
             .await?
             .unwrap_or(due_source);
         if source.next_poll_at > now {
-            continue;
-        }
-        if shared
-            .scheduler_memory
-            .seen_last_pass(source.id.0, source.next_poll_at.0)
-        {
-            // Already enqueued by the previous pass and still pending.
-            seen_this_pass.insert(source.id.0, source.next_poll_at.0);
             continue;
         }
         let window = spread_window(shared, &source.provider);
@@ -149,17 +133,60 @@ pub(crate) async fn schedule_due(shared: &Shared, now: Timestamp) -> Result<usiz
             max_attempts: 5,
         };
         crate::sync::enqueue_and_notify(&shared.store, &shared.bus, &shared.wake, job).await?;
-        seen_this_pass.insert(source.id.0, source.next_poll_at.0);
     }
-    shared.scheduler_memory.rotate(seen_this_pass);
     Ok(considered)
+}
+
+/// Polls every enabled source now, each as its own deduplicated job: the
+/// queue and the per-host limits do the pacing. Returns how many poll jobs
+/// were newly queued.
+pub(crate) async fn poll_sweep(
+    store: &wf_store::Store,
+    bus: &crate::bus::EventBus,
+    wake: &tokio::sync::Notify,
+) -> Result<usize> {
+    let now = Timestamp::now();
+    let sources = store.sources().list_enabled(SWEEP_LIMIT).await?;
+    let mut queued = 0;
+    for source in sources {
+        let job = NewJob {
+            kind: job_kinds::POLL_SOURCE.to_owned(),
+            dedupe_key: Some(poll_key(source.id)),
+            payload: payload_to_value(&PollJob::new(source.id))?,
+            run_at: now,
+            priority: 100,
+            max_attempts: 5,
+        };
+        if crate::sync::enqueue_and_notify(store, bus, wake, job)
+            .await?
+            .is_some()
+        {
+            queued += 1;
+        }
+    }
+    Ok(queued)
 }
 
 /// Enqueues a "check now" poll: due immediately, ahead of everything in the
 /// queue. Always available (DESIGN §7); if a poll job for the source is
-/// already queued or running, its id is returned instead.
+/// already queued or running, that job is returned.
 pub(crate) async fn check_now(
     shared: &Shared,
+    source_id: wf_core::ids::SourceId,
+) -> Result<wf_core::ids::JobId> {
+    enqueue_check_now(&shared.store, &shared.bus, &shared.wake, source_id).await
+}
+
+/// Enqueues a "check now" poll: due immediately, ahead of everything in the
+/// queue. Always available (DESIGN §7). If a poll job for the source is
+/// already queued, that job is brought forward (a poll waiting out a
+/// rate-limit pause or a retry backoff runs now: the host limits still
+/// decide when the request may go out); one that is running is returned as
+/// it is.
+pub(crate) async fn enqueue_check_now(
+    store: &wf_store::Store,
+    bus: &crate::bus::EventBus,
+    wake: &tokio::sync::Notify,
     source_id: wf_core::ids::SourceId,
 ) -> Result<wf_core::ids::JobId> {
     let job = NewJob {
@@ -170,7 +197,17 @@ pub(crate) async fn check_now(
         priority: 0,
         max_attempts: 5,
     };
-    crate::sync::enqueue_and_notify(&shared.store, &shared.bus, &shared.wake, job).await
+    let id = crate::sync::enqueue_job_id(store, bus, wake, job).await?;
+    let now = Timestamp::now();
+    if store.jobs().bring_forward(id, now, now).await? {
+        // Brought forward rather than queued: say so the same way, so the
+        // live stream sees the poll start exactly once either way.
+        if let Some(waiting) = store.jobs().get(id).await? {
+            crate::sync::signal_queued(bus, &waiting);
+        }
+        wake.notify_one();
+    }
+    Ok(id)
 }
 
 #[cfg(test)]
