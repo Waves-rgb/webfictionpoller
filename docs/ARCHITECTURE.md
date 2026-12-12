@@ -40,10 +40,12 @@ until the owner cuts over.
 | `wf-engine` | `Engine` trait, `Ctx`, typed request helper, registry, fixture test kit | `wf-core` |
 | `wf-http` | The fetch pipeline (implements the port) | `wf-core` |
 | `wf-engines` | One module per site | `wf-core`, `wf-engine` |
-| `wf-store` | SQLite + Postgres behind one portable SQL core; migrations; legacy importer | `wf-core` |
+| `wf-store` | SQLite + Postgres behind one portable SQL core; migrations; repositories | `wf-core` |
 | `wf-content` | Sanitising, blob store, image dimensions, EPUB/CBZ | `wf-core`, `wf-engine` |
-| `wf-sync` | Job queue, scheduler, ingestion, offline policies, account sync | core, engine, engines, store, content |
+| `wf-sync` | Job queue, scheduler, ingestion, offline policies | core, engine, engines, store, content |
 | `wf-search` | Metasearch fan-out, merging, linking | core, engine, store |
+| `wf-import` | Lossless import of a legacy database (SQLite or Postgres) into the new store | core, content, engine, engines, store |
+| `wf-atsu` | atsu.moe account sync: official OAuth API, opt-in session path, linking | core, engine, store |
 | `wf-web` | HTTP API, auth, SSE, OPDS, OPML | everything below it |
 | `wf-ui` | Server-rendered templates and embedded island assets | core, web types |
 | `wf-app` | The `webfictionpoller` binary | everything |
@@ -270,8 +272,10 @@ a parity test asserts both backends expose the same tables and columns.
 ## 7. Polling and ingestion (`wf-sync`)
 
 - **Durable job queue** in `jobs` (claim with `FOR UPDATE SKIP LOCKED` on Postgres, a single
-  `UPDATE … WHERE id = (SELECT …)` on SQLite). Kinds: `poll_source`, `fetch_content`,
-  `fetch_pages`, `sync_account`, `refresh_cover`, `link_work`, `import_legacy`, `gc`.
+  `UPDATE … WHERE id = (SELECT …)` on SQLite). Kinds (`wf_sync::job_kinds`): `poll_source`,
+  `poll_sweep`, `track_source`, `import_opml`, `fetch_content`, `fetch_pages`, `refresh_cover`,
+  `apply_archive_policy`, `link_work`, `gc`; the app additionally registers `sync_account`
+  (`wf-atsu`) when an atsu.moe client id is configured.
 - **No boot storm.** `next_poll_at` is persisted; the first import spreads sources evenly across
   one interval.
 - **Cadence.** `interval = clamp(target × dormant × status × failure, engine.min, engine.max)`
@@ -344,8 +348,9 @@ esbuild) and Tailwind v4. No inline scripts, strict CSP.
 
 **Pages**: Inbox · Library · Discover (metasearch) · Work · Text reader · Comic reader · Sync ·
 Admin (engines, activity, storage, tokens, import/export). Left rail on desktop, bottom bar on
-mobile. Dark, light, sepia and OLED themes; self-hosted fonts; PWA with offline reading and a
-progress outbox.
+mobile. Two renditions of equal fidelity — night (warm charcoal) and day (aged newsprint);
+legacy `sepia`/`light`/`dark` preferences fold into them; self-hosted fonts; PWA with offline
+reading and a progress outbox.
 
 **Saving rules** (the direct fix for "saving is terrible"):
 

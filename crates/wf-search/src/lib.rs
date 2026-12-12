@@ -1,4 +1,4 @@
-//! Cross-source metasearch, merging and work linking (DESIGN.md §9).
+//! Cross-source metasearch, merging and work linking (ARCHITECTURE.md §9).
 //!
 //! The library doubles as a metasearch across `NovelDex`, atsu.moe,
 //! SpaceBattles/Sufficient Velocity, Royal Road and the rest: one query fans

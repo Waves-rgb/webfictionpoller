@@ -1,5 +1,5 @@
 //! Alternates and linking: "Also on…" candidates for a tracked work
-//! (DESIGN.md §9, `docs/breakdown/06` §5.1).
+//! (ARCHITECTURE.md §9, `docs/breakdown/06` §5.1).
 //!
 //! Two routes produce candidates:
 //!

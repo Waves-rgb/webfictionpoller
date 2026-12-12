@@ -1,4 +1,4 @@
--- Initial schema, SQLite dialect (DESIGN.md §6).
+-- Initial schema, SQLite dialect (ARCHITECTURE.md §6).
 -- Conventions: timestamps are BIGINT epoch-microseconds UTC; JSON is TEXT;
 -- booleans are INTEGER 0/1; ids are INTEGER PRIMARY KEY AUTOINCREMENT.
 -- SQLite pragmas (WAL, synchronous, foreign_keys, busy_timeout) are set at

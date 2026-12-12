@@ -59,7 +59,7 @@ Explicitly undecided: whether the interface keeps calling the product `webfictio
 ## Evidence on Hand
 
 - Legacy UI audit with every defect ranked: `docs/breakdown/03-frontend-and-ux.md` on branch `rework/rust`.
-- Architecture and functional design: `docs/DESIGN.md` on branch `rework/rust` (sections 10 and 11 cover the UI).
+- Architecture and functional design: `docs/ARCHITECTURE.md` on branch `rework/rust` (sections 10 and 11 cover the UI).
 - Real samples from every source (feeds, chapter lists, pages): `crates/wf-engines/fixtures/` on branch `rework/rust`. Usable as realistic demonstration data; label it as such.
 - First-viewport sketch of the chosen direction, selected by the owner: `.impeccable/mocks/decision/model-pick.html` in the UI worktree (a local working file, not committed).
 - Not on hand: a logo, a cover library, screenshots of the legacy UI.
