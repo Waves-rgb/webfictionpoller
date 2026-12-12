@@ -25,8 +25,9 @@ use std::time::{Duration, Instant};
 
 use futures::Stream;
 use tokio::sync::{Semaphore, mpsc};
+use tokio_util::sync::CancellationToken;
 use wf_core::Error;
-use wf_core::fetch::{FetchRequest, Fetcher};
+use wf_core::fetch::Fetcher;
 use wf_core::ids::providers::AO3;
 use wf_core::ids::{ProviderId, WorkId};
 use wf_engine::types::SearchHit;
@@ -187,14 +188,13 @@ pub struct SearchStream {
     reports: Vec<ProviderReport>,
     merging: Option<Pin<Box<dyn Future<Output = SearchEvent> + Send>>>,
     merged_sent: bool,
-    /// Cancels the run's token; type-erased because the token type itself
-    /// belongs to `tokio-util`, which is not a direct dependency here.
-    cancel_run: Box<dyn Fn() + Send + Sync>,
+    /// Cancels the run when the stream is dropped.
+    cancel_run: CancellationToken,
 }
 
 impl Drop for SearchStream {
     fn drop(&mut self) {
-        (self.cancel_run)();
+        self.cancel_run.cancel();
     }
 }
 
@@ -336,11 +336,7 @@ impl SearchService {
     pub fn search_with(&self, request: &SearchRequest) -> SearchStream {
         let targets = self.eligible(request);
         let (tx, rx) = mpsc::channel(targets.len().max(1));
-        // Minted through `FetchRequest` because `tokio-util` is not a direct
-        // dependency of this crate; the placeholder URL never leaves the
-        // process and only the token is used (same trick as the engine test
-        // kit).
-        let cancel = FetchRequest::get("https://search.invalid/").token;
+        let cancel = CancellationToken::new();
         let semaphore = Arc::new(Semaphore::new(self.config.max_concurrent.max(1)));
 
         for (provider, engine) in targets {
@@ -387,10 +383,7 @@ impl SearchService {
         // reported; the stream then emits the merged results.
         drop(tx);
 
-        let cancel_run: Box<dyn Fn() + Send + Sync> = {
-            let cancel = cancel.clone();
-            Box::new(move || cancel.cancel())
-        };
+        let cancel_run = cancel;
 
         SearchStream {
             rx,
