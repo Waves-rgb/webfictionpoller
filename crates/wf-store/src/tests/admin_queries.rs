@@ -1,0 +1,304 @@
+//! What the admin and compatibility surfaces read: the first-user gate,
+//! user and token listings, source removal and failover order, the primary
+//! source of many works, legacy ids, and the job overview.
+
+use super::common::{BASE, test_store, tracked, ts, uniq, work};
+use wf_core::ids::{SourceId, UserId};
+
+use crate::{Kind, NewApiToken, NewJob, NewSource, NewUser, PublishStatus};
+
+#[tokio::test]
+async fn only_one_first_user_ever() {
+    // A database of its own: this gate is about an instance with no users.
+    let dir = tempfile::tempdir().unwrap();
+    let fresh = crate::Store::open_sqlite(dir.path().join("first.db"))
+        .await
+        .unwrap();
+    fresh.migrate().await.unwrap();
+    let now = ts(0);
+    let owner = NewUser {
+        username: "owner".to_owned(),
+        password_hash: "argon2id$owner".to_owned(),
+    };
+    let intruder = NewUser {
+        username: "intruder".to_owned(),
+        password_hash: "argon2id$intruder".to_owned(),
+    };
+    let first = fresh.users().create_first(&owner, now).await.unwrap();
+    assert_eq!(first, Some(UserId(1)));
+    // A second setup loses, whatever name it asks for.
+    assert!(
+        fresh
+            .users()
+            .create_first(&intruder, now)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(fresh.users().count().await.unwrap(), 1);
+    // Ordinary creation is unaffected once the instance is set up.
+    fresh.users().create(&intruder, now).await.unwrap();
+    assert_eq!(fresh.users().count().await.unwrap(), 2);
+    let listed = fresh.users().list().await.unwrap();
+    assert_eq!(
+        listed
+            .iter()
+            .map(|u| u.username.as_str())
+            .collect::<Vec<_>>(),
+        vec!["owner", "intruder"]
+    );
+    fresh.close().await;
+}
+
+#[tokio::test]
+async fn legacy_tokens_are_listed_and_upgraded_in_place() {
+    let t = test_store().await;
+    let owner = NewUser {
+        username: uniq("legacy-owner"),
+        password_hash: "argon2id$x".to_owned(),
+    };
+    let user_id = t.store.users().create(&owner, ts(0)).await.unwrap();
+    let legacy = NewApiToken {
+        user_id,
+        token_hash: "$2a$10$notarealhash".to_owned(),
+        prefix: "wfp_".to_owned(),
+        label: "reader".to_owned(),
+        device_id: "ereader".to_owned(),
+        legacy_bcrypt: Some("$2a$10$notarealhash".to_owned()),
+        expires_at: None,
+    };
+    let fresh = NewApiToken {
+        legacy_bcrypt: None,
+        token_hash: "sha256-of-something".to_owned(),
+        ..legacy.clone()
+    };
+    let legacy_id = t.store.tokens().issue(&legacy, ts(0)).await.unwrap();
+    let fresh_id = t.store.tokens().issue(&fresh, ts(0)).await.unwrap();
+
+    // Only the token that still carries its bcrypt hash is a legacy one.
+    let before = t.store.tokens().list_legacy_active().await.unwrap();
+    assert_eq!(
+        before.iter().map(|row| row.id).collect::<Vec<_>>(),
+        vec![legacy_id]
+    );
+
+    // Upgraded in place: same id, label and owner; found by hash from now on.
+    assert!(
+        t.store
+            .tokens()
+            .set_hash(legacy_id, "sha256-of-the-plaintext")
+            .await
+            .unwrap()
+    );
+    let upgraded = t
+        .store
+        .tokens()
+        .by_hash("sha256-of-the-plaintext")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(upgraded.id, legacy_id);
+    assert_eq!(upgraded.label, "reader");
+    assert_eq!(upgraded.user_id, user_id);
+    assert!(upgraded.legacy_bcrypt.is_none());
+    assert!(
+        t.store
+            .tokens()
+            .list_legacy_active()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    // A revoked token is nobody's candidate.
+    assert!(
+        !t.store
+            .tokens()
+            .set_hash(fresh_id + 1_000, "x")
+            .await
+            .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn a_source_goes_only_when_another_stays() {
+    let t = test_store().await;
+    let (work_id, first) = tracked(&t.store, "two homes", Kind::Text).await;
+    // The work's only source stays.
+    assert!(!t.store.sources().delete(first, ts(1)).await.unwrap());
+
+    let tag = uniq("alt");
+    let second = t
+        .store
+        .sources()
+        .insert(
+            &NewSource {
+                work_id,
+                provider: format!("prov-{tag}"),
+                ext_id: tag.clone(),
+                url: format!("https://alt.example/{tag}"),
+                title: None,
+                author: None,
+                description: None,
+                cover_url: String::new(),
+                kind: Kind::Text,
+                publish_status: PublishStatus::Unknown,
+                is_primary: false,
+                priority: 100,
+                enabled: true,
+            },
+            ts(1),
+        )
+        .await
+        .unwrap();
+
+    // Removing the primary promotes the one behind it.
+    assert!(t.store.sources().delete(first, ts(2)).await.unwrap());
+    let left = t.store.sources().list_for_work(work_id).await.unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].id, second);
+    assert!(left[0].is_primary, "the remaining source took over");
+    // …and now it is the last one, so it stays.
+    assert!(!t.store.sources().delete(second, ts(3)).await.unwrap());
+    assert!(
+        !t.store
+            .sources()
+            .delete(SourceId(999_999), ts(3))
+            .await
+            .unwrap(),
+        "no such source"
+    );
+}
+
+#[tokio::test]
+async fn failover_order_follows_priority() {
+    let t = test_store().await;
+    let (work_id, first) = tracked(&t.store, "order", Kind::Text).await;
+    let tag = uniq("second");
+    let second = t
+        .store
+        .sources()
+        .insert(
+            &NewSource {
+                work_id,
+                provider: format!("prov-{tag}"),
+                ext_id: tag.clone(),
+                url: format!("https://alt.example/{tag}"),
+                title: None,
+                author: None,
+                description: None,
+                cover_url: String::new(),
+                kind: Kind::Text,
+                publish_status: PublishStatus::Unknown,
+                is_primary: false,
+                priority: 100,
+                enabled: true,
+            },
+            ts(1),
+        )
+        .await
+        .unwrap();
+    t.store
+        .sources()
+        .set_priority(second, 7, ts(2))
+        .await
+        .unwrap();
+    let rows = t.store.sources().list_for_work(work_id).await.unwrap();
+    assert_eq!(rows[0].id, second, "lower priority comes first");
+    assert!(!rows[0].is_primary, "…but the primary is unchanged");
+    // Priority 0 is the primary.
+    t.store
+        .sources()
+        .set_priority(second, 0, ts(3))
+        .await
+        .unwrap();
+    let rows = t.store.sources().list_for_work(work_id).await.unwrap();
+    assert!(rows[0].is_primary && rows[0].id == second);
+    assert!(!rows[1].is_primary && rows[1].id == first);
+}
+
+#[tokio::test]
+async fn primary_sources_of_many_works_in_one_query_and_legacy_ids() {
+    let t = test_store().await;
+    let (a, _) = tracked(&t.store, "alpha", Kind::Text).await;
+    let (b, _) = tracked(&t.store, "beta", Kind::Text).await;
+    let bare = work(&t.store, "no source yet", Kind::Text).await;
+    let primaries = t.store.sources().primary_of(&[a, b, bare]).await.unwrap();
+    assert_eq!(
+        primaries.len(),
+        2,
+        "the work without a source yields nothing"
+    );
+    assert!(primaries.iter().all(|source| source.is_primary));
+
+    // The legacy index.
+    let mut imported = crate::NewWork::comic("Imported comic");
+    imported.legacy_kind = Some("comic_series".to_owned());
+    imported.legacy_id = Some(4242);
+    let id = t.store.works().insert(&imported, BASE).await.unwrap();
+    assert_eq!(
+        t.store
+            .works()
+            .by_legacy("comic_series", 4242)
+            .await
+            .unwrap()
+            .map(|found| found.id),
+        Some(id)
+    );
+    assert!(
+        t.store
+            .works()
+            .by_legacy("series", 4242)
+            .await
+            .unwrap()
+            .is_none(),
+        "the legacy table is part of the identity"
+    );
+    assert_eq!(t.store.works().count().await.unwrap(), 4);
+}
+
+#[tokio::test]
+async fn jobs_can_be_listed_and_counted() {
+    let t = test_store().await;
+    let other: i64 = t
+        .store
+        .jobs()
+        .counts()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|(_, count)| count)
+        .sum();
+    let keys = [uniq("a"), uniq("b"), uniq("c")];
+    let mut ids = Vec::new();
+    for key in &keys {
+        ids.push(
+            t.store
+                .jobs()
+                .enqueue(
+                    &NewJob {
+                        kind: "fetch_content".to_owned(),
+                        dedupe_key: Some(key.clone()),
+                        payload: serde_json::json!({}),
+                        run_at: ts(60),
+                        priority: 5,
+                        max_attempts: 3,
+                    },
+                    ts(0),
+                )
+                .await
+                .unwrap(),
+        );
+    }
+    let recent = t.store.jobs().recent(2).await.unwrap();
+    assert_eq!(
+        recent.iter().map(|job| job.id).collect::<Vec<_>>(),
+        [ids[2], ids[1]],
+        "newest first"
+    );
+    let counts = t.store.jobs().counts().await.unwrap();
+    let queued = counts
+        .iter()
+        .find(|(state, _)| state == "queued")
+        .map_or(0, |(_, count)| *count);
+    assert_eq!(queued, other + 3);
+}

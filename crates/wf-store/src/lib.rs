@@ -52,6 +52,7 @@ mod sources;
 mod sync;
 mod tokens;
 mod users;
+mod versions;
 mod works;
 
 #[cfg(test)]
@@ -65,6 +66,7 @@ pub use crate::row::{
     PageState, PollOutcome, ProgressOrigin, ProviderConfig, RemoteProgress, Session, Source,
     SyncAccount, SyncLink, User, Work, WorkUpdate,
 };
+pub use crate::versions::{INBOX, LIBRARY, work as work_scope};
 pub use wf_core::kinds::{ArchivePolicy, Kind, LibraryStatus, PublishStatus, SourceHealth};
 
 /// Defines one repository's query functions once and instantiates them for
@@ -159,8 +161,10 @@ groups! {
     jobs => Jobs,
     /// Domain events with SSE-replayable ids.
     events => Events,
-    /// Key/value settings and data versions.
+    /// Key/value settings.
     settings => Settings,
+    /// Per-scope data versions (`ETag`s).
+    versions => DataVersions,
     /// Accounts.
     users => Users,
     /// Browser sessions.

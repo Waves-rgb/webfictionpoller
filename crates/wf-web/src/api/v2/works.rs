@@ -240,12 +240,6 @@ pub async fn add_source(
         .insert(&new_source, now)
         .await
         .map_err(ApiError::from)?;
-    common::bump(
-        &state,
-        &[common::scopes::LIBRARY, &common::scopes::work(id)],
-    )
-    .await
-    .map_err(ApiError::from)?;
     Ok((
         StatusCode::CREATED,
         Json(json!({
@@ -307,15 +301,5 @@ pub async fn read_through(
         .mark_read_through(chapter.source_id, chapter_id, now)
         .await
         .map_err(ApiError::from)?;
-    common::bump(
-        &state,
-        &[
-            common::scopes::LIBRARY,
-            common::scopes::INBOX,
-            &common::scopes::work(id),
-        ],
-    )
-    .await
-    .map_err(ApiError::from)?;
     Ok((StatusCode::OK, Json(common::ok_json())).into_response())
 }

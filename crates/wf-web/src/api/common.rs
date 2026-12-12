@@ -12,26 +12,22 @@ use wf_store::{KeysetCursor, LibraryQuery};
 
 use crate::state::WebState;
 
-/// Reads the combined data version of `scopes`
-/// (`settings.data_version:<scope>`), as one string usable inside an `ETag`.
+/// Reads the combined data version of `scopes`, as one string usable
+/// inside an `ETag`. The store keeps these current by itself: every write
+/// to a work, a library row, a source, a chapter or a page bumps the
+/// scopes that depend on it, whoever makes the write.
 pub async fn version_of(state: &WebState, scopes: &[&str]) -> Result<String> {
     let mut combined = String::with_capacity(scopes.len() * 12);
-    for scope in scopes {
-        let version = state.store.settings().data_version(scope).await?;
+    for (scope, version) in scopes
+        .iter()
+        .zip(state.store.versions().get_many(scopes).await?)
+    {
         combined.push_str(scope);
         combined.push('-');
         combined.push_str(&version.to_string());
         combined.push(' ');
     }
     Ok(combined)
-}
-
-/// Bumps the data versions of `scopes` (invalidating their `ETag`s).
-pub async fn bump(state: &WebState, scopes: &[&str]) -> Result<()> {
-    for scope in scopes {
-        state.store.settings().bump_data_version(scope).await?;
-    }
-    Ok(())
 }
 
 /// Strong `ETag` from the combined scope versions.

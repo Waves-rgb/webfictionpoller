@@ -29,16 +29,13 @@ pub async fn enable(
     State(state): State<Arc<WebState>>,
     Path(id): Path<i64>,
 ) -> Result<Response, ApiError> {
-    let source = source_or_404(&state, SourceId(id))
+    source_or_404(&state, SourceId(id))
         .await
         .map_err(ApiError::from)?;
     state
         .store
         .sources()
         .set_enabled(SourceId(id), true, common::now())
-        .await
-        .map_err(ApiError::from)?;
-    common::bump(&state, &[&common::scopes::work(source.work_id.0)])
         .await
         .map_err(ApiError::from)?;
     Ok((StatusCode::OK, Json(json!({ "ok": true, "enabled": true }))).into_response())
@@ -49,16 +46,13 @@ pub async fn disable(
     State(state): State<Arc<WebState>>,
     Path(id): Path<i64>,
 ) -> Result<Response, ApiError> {
-    let source = source_or_404(&state, SourceId(id))
+    source_or_404(&state, SourceId(id))
         .await
         .map_err(ApiError::from)?;
     state
         .store
         .sources()
         .set_enabled(SourceId(id), false, common::now())
-        .await
-        .map_err(ApiError::from)?;
-    common::bump(&state, &[&common::scopes::work(source.work_id.0)])
         .await
         .map_err(ApiError::from)?;
     Ok((
@@ -104,16 +98,13 @@ pub async fn promote(
     State(state): State<Arc<WebState>>,
     Path(id): Path<i64>,
 ) -> Result<Response, ApiError> {
-    let source = source_or_404(&state, SourceId(id))
+    source_or_404(&state, SourceId(id))
         .await
         .map_err(ApiError::from)?;
     state
         .store
         .sources()
         .set_primary(SourceId(id), common::now())
-        .await
-        .map_err(ApiError::from)?;
-    common::bump(&state, &[&common::scopes::work(source.work_id.0)])
         .await
         .map_err(ApiError::from)?;
     Ok((StatusCode::OK, Json(json!({ "ok": true, "primary": id }))).into_response())

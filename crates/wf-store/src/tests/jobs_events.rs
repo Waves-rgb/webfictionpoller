@@ -1,5 +1,5 @@
 //! Job queue: dedupe, atomic claims, retries, stale recovery; events;
-//! settings and data versions.
+//! settings; data versions.
 
 use std::collections::HashSet;
 
@@ -418,10 +418,9 @@ async fn events_append_replay_and_prune() {
 }
 
 #[tokio::test]
-async fn settings_and_data_versions() {
+async fn settings_hold_settings_only() {
     let t = test_store().await;
     assert!(t.store.settings().get("missing").await.unwrap().is_none());
-    assert_eq!(t.store.settings().data_version("library").await.unwrap(), 0);
 
     t.store
         .settings()
@@ -438,35 +437,109 @@ async fn settings_and_data_versions() {
         Some(r#"{"font":"serif"}"#)
     );
 
-    let v1 = t
-        .store
-        .settings()
-        .bump_data_version("library")
-        .await
-        .unwrap();
-    let v2 = t
-        .store
-        .settings()
-        .bump_data_version("library")
-        .await
-        .unwrap();
-    let other = t
-        .store
-        .settings()
-        .bump_data_version("sources")
-        .await
-        .unwrap();
-    assert_eq!(v1, 1);
-    assert_eq!(v2, 2, "bumps are monotonic");
-    assert_eq!(other, 1, "scopes are independent");
-    assert_eq!(t.store.settings().data_version("library").await.unwrap(), 2);
-
+    // Versions are not settings: the settings table holds settings only.
     let all = t.store.settings().list().await.unwrap();
     let keys: Vec<_> = all.iter().map(|(k, _)| k.as_str()).collect();
-    assert!(keys.contains(&"reader"));
-    assert!(keys.contains(&"data_version:library"));
-
+    assert_eq!(keys, vec!["reader"]);
     assert!(t.store.settings().delete("reader").await.unwrap());
     assert!(!t.store.settings().delete("reader").await.unwrap());
     assert!(t.store.settings().get("reader").await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn every_write_a_client_can_see_bumps_its_scopes() {
+    // The shared Postgres database is written to by other tests while this
+    // one runs, so only the work's own scope (unique to this work) is
+    // checked for exact counts; `library` and `inbox` are checked to grow.
+    use crate::{INBOX, Kind, LIBRARY, PollOutcome, SourceHealth, work_scope};
+    let t = test_store().await;
+    let versions = t.store.versions();
+    assert_eq!(versions.get("never-touched").await.unwrap(), 0);
+    assert_eq!(
+        versions.get_many(&["never-a", "never-b"]).await.unwrap(),
+        vec![0, 0]
+    );
+
+    // The work, its library row and its source: tracking is three writes.
+    let (work_id, source_id) = super::common::tracked(&t.store, "versioned", Kind::Text).await;
+    let scope = work_scope(work_id.0);
+    let work = || versions.get(&scope);
+    let feeds = || versions.get_many(&[LIBRARY, INBOX]);
+    assert!(
+        work().await.unwrap() >= 3,
+        "every write to the work counted"
+    );
+
+    // Chapters arrive: the work and the feeds change with them.
+    let feeds_before = feeds().await.unwrap();
+    let work_before = work().await.unwrap();
+    super::common::seed_chapters(&t.store, source_id, 2, ts(0), false).await;
+    assert!(work().await.unwrap() >= work_before + 2, "once per chapter");
+    let feeds_after = feeds().await.unwrap();
+    assert!(feeds_after[0] >= feeds_before[0] + 2);
+    assert!(feeds_after[1] >= feeds_before[1] + 2);
+
+    // Reading: every client of the chapter row hears of it.
+    let chapters = t.store.chapters().list_for_source(source_id).await.unwrap();
+    t.store
+        .progress()
+        .mark_read(chapters[0].id, ts(10))
+        .await
+        .unwrap();
+    assert!(work().await.unwrap() > work_before + 2);
+    let feeds_read = feeds().await.unwrap();
+    assert!(feeds_read[0] > feeds_after[0]);
+    assert!(feeds_read[1] > feeds_after[1]);
+
+    // A poll that only moves the bookkeeping bumps nothing.
+    let before = work().await.unwrap();
+    t.store
+        .sources()
+        .record_poll(
+            source_id,
+            &PollOutcome {
+                health: SourceHealth::Ok,
+                changed: false,
+                error: None,
+                next_poll_at: ts(60),
+                poll_interval_ms: 3_600_000,
+            },
+            ts(1),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        work().await.unwrap(),
+        before,
+        "an unchanged poll keeps every ETag valid"
+    );
+    // A source that falls over is news: once.
+    t.store
+        .sources()
+        .record_poll(
+            source_id,
+            &PollOutcome {
+                health: SourceHealth::Error,
+                changed: false,
+                error: Some("boom".to_owned()),
+                next_poll_at: ts(120),
+                poll_interval_ms: 3_600_000,
+            },
+            ts(2),
+        )
+        .await
+        .unwrap();
+    assert_eq!(work().await.unwrap(), before + 1);
+
+    // Removing the work takes its scope along.
+    let library_before = versions.get(LIBRARY).await.unwrap();
+    t.store.works().delete(work_id).await.unwrap();
+    assert!(versions.get(LIBRARY).await.unwrap() > library_before);
+    assert_eq!(work().await.unwrap(), 0, "the scope is gone");
+
+    // An explicit bump, for changes that live outside the versioned tables.
+    let custom = format!("custom:{work_id:?}");
+    assert_eq!(versions.bump(&custom).await.unwrap(), 1);
+    assert_eq!(versions.bump(&custom).await.unwrap(), 2);
+    assert_eq!(versions.get(&custom).await.unwrap(), 2);
 }

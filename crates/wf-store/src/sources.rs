@@ -1,5 +1,6 @@
 //! Sources: hosting locations of a work, poll bookkeeping and scheduling.
 
+use sqlx::FromRow as _;
 use wf_core::Result;
 use wf_core::ids::{SourceId, WorkId};
 use wf_core::kinds::SourceHealth;
@@ -40,6 +41,30 @@ const SOURCE_PROMOTE: &str =
     "UPDATE sources SET is_primary = ?, priority = 0, updated_at = ? WHERE id = ?";
 
 const SOURCE_SET_ENABLED: &str = "UPDATE sources SET enabled = ?, updated_at = ? WHERE id = ?";
+
+const SOURCE_SET_PRIORITY: &str = "UPDATE sources SET priority = ?, updated_at = ? WHERE id = ?";
+
+/// Locks the sources of the source's work for the rest of the transaction
+/// (a write that changes nothing): two removals from one work then see each
+/// other's result instead of both finding a source left.
+const SOURCE_LOCK_WORK: &str = "UPDATE sources SET updated_at = updated_at \
+    WHERE work_id = (SELECT work_id FROM sources WHERE id = ?)";
+
+const SOURCE_IS_PRIMARY: &str = "SELECT is_primary FROM sources WHERE id = ?";
+
+/// The source that takes over when the primary one is removed.
+const SOURCE_SUCCESSOR: &str = "SELECT id FROM sources WHERE work_id = ? AND id <> ? \
+    ORDER BY priority ASC, id ASC LIMIT 1";
+
+const SOURCE_DELETE: &str = "DELETE FROM sources WHERE id = ?";
+
+const SOURCE_DEMOTE_WORK: &str = "UPDATE sources SET is_primary = ?, priority = 100, \
+    updated_at = ? WHERE work_id = ?";
+
+const SOURCE_COLS: &str = "id, work_id, provider, ext_id, url, title, author, \
+    description, cover_url, kind, publish_status, is_primary, priority, enabled, list_state, \
+    health, last_error, last_polled_at, last_ok_at, last_change_at, consecutive_failures, \
+    consecutive_empty, poll_interval_ms, next_poll_at, created_at, updated_at";
 
 const SOURCE_SET_LIST_STATE: &str =
     "UPDATE sources SET list_state = ?, updated_at = ? WHERE id = ?";
@@ -142,6 +167,106 @@ crate::repo! {
             .map_err(sql_err)?;
         tx.commit().await.map_err(sql_err)?;
         Ok(())
+    }
+
+    /// Sets a source's place in the work's failover order (lower is
+    /// tried first). Priority `0` is the primary: the source is promoted
+    /// and the others fall back behind it.
+    async fn set_priority(pool: &Pool, id: SourceId, priority: i64, now: Timestamp) -> Result<()> {
+        if priority <= 0 {
+            return set_primary(pool, id, now).await;
+        }
+        q(SOURCE_SET_PRIORITY)
+            .bind(priority)
+            .bind(now.as_micros())
+            .bind(id.0)
+            .execute(pool)
+            .await
+            .map_err(sql_err)?;
+        Ok(())
+    }
+
+    /// Removes a source. `false` when there is no such source or it is the
+    /// work's last one: a work always keeps a place to read. When the
+    /// primary source goes, the first source behind it takes over.
+    async fn delete(pool: &Pool, id: SourceId, now: Timestamp) -> Result<bool> {
+        let mut tx = begin(pool).await?;
+        q(SOURCE_LOCK_WORK)
+            .bind(id.0)
+            .execute(&mut *tx)
+            .await
+            .map_err(sql_err)?;
+        let Some(work_id) = qs::<i64>(SOURCE_WORK_OF)
+            .bind(id.0)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(sql_err)?
+        else {
+            return Ok(false);
+        };
+        let was_primary: bool = qs::<bool>(SOURCE_IS_PRIMARY)
+            .bind(id.0)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(sql_err)?
+            .0;
+        let successor = qs::<i64>(SOURCE_SUCCESSOR)
+            .bind(work_id.0)
+            .bind(id.0)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(sql_err)?;
+        let Some(successor) = successor else {
+            // The work's only source stays.
+            return Ok(false);
+        };
+        q(SOURCE_DELETE)
+            .bind(id.0)
+            .execute(&mut *tx)
+            .await
+            .map_err(sql_err)?;
+        if was_primary {
+            q(SOURCE_DEMOTE_WORK)
+                .bind(false)
+                .bind(now.as_micros())
+                .bind(work_id.0)
+                .execute(&mut *tx)
+                .await
+                .map_err(sql_err)?;
+            q(SOURCE_PROMOTE)
+                .bind(true)
+                .bind(now.as_micros())
+                .bind(successor.0)
+                .execute(&mut *tx)
+                .await
+                .map_err(sql_err)?;
+        }
+        tx.commit().await.map_err(sql_err)?;
+        Ok(true)
+    }
+
+    /// The primary source of each of `works` that has one (one query,
+    /// however many works).
+    async fn primary_of(pool: &Pool, works: &[WorkId]) -> Result<Vec<Source>> {
+        let mut out = Vec::new();
+        for chunk in works.chunks(500) {
+            let mut b = builder();
+            b.push("SELECT ");
+            b.push(SOURCE_COLS);
+            b.push(" FROM sources WHERE is_primary = ");
+            b.push_bind(true);
+            b.push(" AND work_id IN (");
+            let mut sep = b.separated(", ");
+            for work_id in chunk {
+                sep.push_bind(work_id.0);
+            }
+            sep.push_unseparated(") ORDER BY work_id ASC");
+            let rows = b.build().fetch_all(pool).await.map_err(sql_err)?;
+            for row in &rows {
+                out.push(Source::from_row(row).map_err(sql_err)?);
+            }
+        }
+        Ok(out)
     }
 
     /// Enables or disables polling of a source.

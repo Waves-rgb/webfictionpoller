@@ -268,14 +268,6 @@ pub async fn import(state: &WebState, backup: &Backup) -> Result<ImportSummary> 
             .await?;
         summary.settings += 1;
     }
-    crate::api::common::bump(
-        state,
-        &[
-            crate::api::common::scopes::LIBRARY,
-            crate::api::common::scopes::INBOX,
-        ],
-    )
-    .await?;
     Ok(summary)
 }
 

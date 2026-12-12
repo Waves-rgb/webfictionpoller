@@ -210,9 +210,6 @@ pub async fn push_cache(
         .unwrap_or(cleaned.word_count)
         .max(cleaned.word_count);
     store_content(&state, ChapterId(id), cleaned.html.as_bytes(), word_count).await?;
-    common::bump(&state, &[&common::scopes::work(source.work_id.0)])
-        .await
-        .map_err(ApiError::from)?;
     Ok((
         StatusCode::OK,
         Json(json!({ "ok": true, "word_count": word_count })),
@@ -255,13 +252,7 @@ pub async fn mark_read(
     State(state): State<Arc<WebState>>,
     Path(id): Path<i64>,
 ) -> Result<Response, ApiError> {
-    let chapter = chapter_or_404(&state, ChapterId(id))
-        .await
-        .map_err(ApiError::from)?;
-    let work_id = state
-        .store
-        .sources()
-        .work_of(chapter.source_id)
+    chapter_or_404(&state, ChapterId(id))
         .await
         .map_err(ApiError::from)?;
     state
@@ -270,16 +261,6 @@ pub async fn mark_read(
         .mark_read(ChapterId(id), common::now())
         .await
         .map_err(ApiError::from)?;
-    common::bump(
-        &state,
-        &[
-            common::scopes::LIBRARY,
-            common::scopes::INBOX,
-            &common::scopes::work(work_id),
-        ],
-    )
-    .await
-    .map_err(ApiError::from)?;
     Ok((StatusCode::OK, Json(common::ok_json())).into_response())
 }
 
@@ -288,13 +269,7 @@ pub async fn mark_unread(
     State(state): State<Arc<WebState>>,
     Path(id): Path<i64>,
 ) -> Result<Response, ApiError> {
-    let chapter = chapter_or_404(&state, ChapterId(id))
-        .await
-        .map_err(ApiError::from)?;
-    let work_id = state
-        .store
-        .sources()
-        .work_of(chapter.source_id)
+    chapter_or_404(&state, ChapterId(id))
         .await
         .map_err(ApiError::from)?;
     state
@@ -303,16 +278,6 @@ pub async fn mark_unread(
         .mark_unread(ChapterId(id), common::now())
         .await
         .map_err(ApiError::from)?;
-    common::bump(
-        &state,
-        &[
-            common::scopes::LIBRARY,
-            common::scopes::INBOX,
-            &common::scopes::work(work_id),
-        ],
-    )
-    .await
-    .map_err(ApiError::from)?;
     Ok((StatusCode::OK, Json(common::ok_json())).into_response())
 }
 
@@ -333,13 +298,7 @@ pub async fn set_progress(
     if !(0.0..=1.0).contains(&body.progress) {
         return Err(ApiError::invalid_input("progress must be within 0..1"));
     }
-    let chapter = chapter_or_404(&state, ChapterId(id))
-        .await
-        .map_err(ApiError::from)?;
-    let work_id = state
-        .store
-        .sources()
-        .work_of(chapter.source_id)
+    chapter_or_404(&state, ChapterId(id))
         .await
         .map_err(ApiError::from)?;
     state
@@ -354,16 +313,6 @@ pub async fn set_progress(
         )
         .await
         .map_err(ApiError::from)?;
-    common::bump(
-        &state,
-        &[
-            common::scopes::LIBRARY,
-            common::scopes::INBOX,
-            &common::scopes::work(work_id),
-        ],
-    )
-    .await
-    .map_err(ApiError::from)?;
     Ok((
         StatusCode::OK,
         Json(json!({ "ok": true, "progress": body.progress })),

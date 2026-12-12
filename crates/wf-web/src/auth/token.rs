@@ -58,7 +58,7 @@ pub async fn verify(
     // is why the SHA-256 lookup above misses). Verify each candidate with
     // bcrypt and upgrade the match to a SHA-256 row on first use. The legacy
     // set is tiny and shrinks every time a token is used.
-    let legacy = crate::store_ext::legacy_tokens(store).await?;
+    let legacy = store.tokens().list_legacy_active().await?;
     for row in legacy {
         let Some(bcrypt_hash) = row
             .legacy_bcrypt

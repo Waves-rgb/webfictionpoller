@@ -226,12 +226,6 @@ pub async fn set_status(
         .set_status(wf_core::ids::WorkId(id), status, now)
         .await
         .map_err(ApiError::from)?;
-    common::bump(
-        &state,
-        &[common::scopes::LIBRARY, &common::scopes::work(id)],
-    )
-    .await
-    .map_err(ApiError::from)?;
     Ok((StatusCode::OK, Json(common::ok_json())).into_response())
 }
 
@@ -260,12 +254,6 @@ pub async fn set_rating(
         .set_rating(wf_core::ids::WorkId(id), body.rating, now)
         .await
         .map_err(ApiError::from)?;
-    common::bump(
-        &state,
-        &[common::scopes::LIBRARY, &common::scopes::work(id)],
-    )
-    .await
-    .map_err(ApiError::from)?;
     Ok((StatusCode::OK, Json(common::ok_json())).into_response())
 }
 
@@ -292,12 +280,6 @@ pub async fn set_notes(
         .set_notes(wf_core::ids::WorkId(id), &body.notes, now)
         .await
         .map_err(ApiError::from)?;
-    common::bump(
-        &state,
-        &[common::scopes::LIBRARY, &common::scopes::work(id)],
-    )
-    .await
-    .map_err(ApiError::from)?;
     Ok((StatusCode::OK, Json(common::ok_json())).into_response())
 }
 
@@ -321,12 +303,6 @@ pub async fn set_pinned(
         .set_pinned(wf_core::ids::WorkId(id), body.pinned, now)
         .await
         .map_err(ApiError::from)?;
-    common::bump(
-        &state,
-        &[common::scopes::LIBRARY, &common::scopes::work(id)],
-    )
-    .await
-    .map_err(ApiError::from)?;
     Ok((StatusCode::OK, Json(common::ok_json())).into_response())
 }
 
@@ -360,11 +336,5 @@ pub async fn set_archive_policy(
         .set_archive_policy(wf_core::ids::WorkId(id), policy, now)
         .await
         .map_err(ApiError::from)?;
-    common::bump(
-        &state,
-        &[common::scopes::LIBRARY, &common::scopes::work(id)],
-    )
-    .await
-    .map_err(ApiError::from)?;
     Ok((StatusCode::OK, Json(common::ok_json())).into_response())
 }

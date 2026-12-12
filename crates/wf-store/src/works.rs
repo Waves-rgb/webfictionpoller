@@ -93,6 +93,21 @@ crate::repo! {
             .map_err(sql_err)
     }
 
+    /// The work that was imported from the legacy row `legacy_id` of the
+    /// legacy table `legacy_kind` (`series`, `comic_series`).
+    async fn by_legacy(pool: &Pool, legacy_kind: &str, legacy_id: i64) -> Result<Option<Work>> {
+        let mut b = builder();
+        b.push("SELECT ");
+        b.push(WORK_COLS);
+        b.push(" FROM works WHERE legacy_kind = ");
+        b.push_bind(legacy_kind.to_owned());
+        b.push(" AND legacy_id = ");
+        b.push_bind(legacy_id);
+        b.push(" LIMIT 1");
+        let row = b.build().fetch_optional(pool).await.map_err(sql_err)?;
+        row.as_ref().map(Work::from_row).transpose().map_err(sql_err)
+    }
+
     /// How many works the store holds, tracked or not.
     async fn count(pool: &Pool) -> Result<i64> {
         let n = qs::<i64>("SELECT COUNT(*) FROM works")

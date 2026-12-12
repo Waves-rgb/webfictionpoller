@@ -3,7 +3,7 @@
 //! Legacy ids map through `works.legacy_kind` / `legacy_id` (`"series"` /
 //! `"comic_series"` — exactly the legacy table names). When the importer
 //! preserved ids, `works.id == legacy_id`; when it remapped, resolution goes
-//! through the legacy index (`store_ext::work_by_legacy`).
+//! through the store's legacy index (`Works::by_legacy`).
 //!
 //! # Route table
 //!
@@ -266,9 +266,7 @@ pub async fn resolve_work(
     if let Some(kind) = kind_hint {
         // Hinted lookups stay strictly inside the hinted legacy domain (the
         // legacy `series` and `comic_series` id spaces were disjoint).
-        if let Some(work) =
-            crate::store_ext::work_by_legacy(&state.store, legacy_kind(kind), id).await?
-        {
+        if let Some(work) = state.store.works().by_legacy(legacy_kind(kind), id).await? {
             return to_series(state, work).await;
         }
         // Imports that preserved ids: the new id doubles as the legacy id.
@@ -287,9 +285,7 @@ pub async fn resolve_work(
         return to_series(state, work).await;
     }
     for kind in [Kind::Text, Kind::Comic] {
-        if let Some(work) =
-            crate::store_ext::work_by_legacy(&state.store, legacy_kind(kind), id).await?
-        {
+        if let Some(work) = state.store.works().by_legacy(legacy_kind(kind), id).await? {
             return to_series(state, work).await;
         }
     }
@@ -884,9 +880,6 @@ async fn sources_add(
         .await
         .map_err(ApiError::from)?
         .ok_or_else(|| ApiError::from(Error::NotFound("source".to_owned())))?;
-    crate::api::common::bump(&state, &[&crate::api::common::scopes::work(item.work.id.0)])
-        .await
-        .map_err(ApiError::from)?;
     Ok((
         StatusCode::CREATED,
         Json(json!({ "source": source_json(&source) })),
@@ -938,9 +931,6 @@ async fn source_update(
             .store
             .sources()
             .set_enabled(source.id, !disabled, Timestamp::now())
-            .await
-            .map_err(ApiError::from)?;
-        crate::api::common::bump(&state, &[&crate::api::common::scopes::work(item.work.id.0)])
             .await
             .map_err(ApiError::from)?;
     }
@@ -1004,9 +994,6 @@ async fn source_promote(
         .store
         .sources()
         .set_primary(source.id, Timestamp::now())
-        .await
-        .map_err(ApiError::from)?;
-    crate::api::common::bump(&state, &[&crate::api::common::scopes::work(item.work.id.0)])
         .await
         .map_err(ApiError::from)?;
     Ok((StatusCode::OK, Json(json!({ "ok": true }))).into_response())
@@ -1246,12 +1233,6 @@ async fn chapter_cache(
         word_count,
     )
     .await?;
-    crate::api::common::bump(
-        &state,
-        &[&crate::api::common::scopes::work(source.work_id.0)],
-    )
-    .await
-    .map_err(ApiError::from)?;
     Ok((
         StatusCode::OK,
         Json(json!({ "ok": true, "word_count": word_count })),
@@ -1264,13 +1245,7 @@ async fn chapter_read(
     State(state): State<Arc<WebState>>,
     Path(id): Path<i64>,
 ) -> Result<Response, ApiError> {
-    let chapter = chapter_or_404(&state, ChapterId(id))
-        .await
-        .map_err(ApiError::from)?;
-    let work_id = state
-        .store
-        .sources()
-        .work_of(chapter.source_id)
+    chapter_or_404(&state, ChapterId(id))
         .await
         .map_err(ApiError::from)?;
     state
@@ -1279,16 +1254,6 @@ async fn chapter_read(
         .mark_read(ChapterId(id), Timestamp::now())
         .await
         .map_err(ApiError::from)?;
-    crate::api::common::bump(
-        &state,
-        &[
-            crate::api::common::scopes::LIBRARY,
-            crate::api::common::scopes::INBOX,
-            &crate::api::common::scopes::work(work_id),
-        ],
-    )
-    .await
-    .map_err(ApiError::from)?;
     Ok((StatusCode::OK, Json(json!({ "ok": true }))).into_response())
 }
 
@@ -1680,9 +1645,6 @@ async fn archive_start(
             }
         }
     }
-    crate::api::common::bump(&state, &[&crate::api::common::scopes::work(item.work.id.0)])
-        .await
-        .map_err(ApiError::from)?;
     Ok((
         StatusCode::ACCEPTED,
         Json(json!({ "ok": true, "policy": "all", "queued": queued })),

@@ -52,7 +52,6 @@ pub mod opml;
 pub mod ports;
 pub mod serve;
 pub mod state;
-pub mod store_ext;
 pub mod util;
 
 pub use config::{AuthRedirects, WebConfig};
