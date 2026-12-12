@@ -1,0 +1,16 @@
+{
+  "headers": {
+    "alt-svc": "h3=\":443\"; ma=86400",
+    "cf-cache-status": "DYNAMIC",
+    "cf-ray": "a6892269d9ce9a1b-ATL",
+    "content-type": "application/json",
+    "date": "Sat, 12 Dec 2026 02:00:15 GMT",
+    "nel": "{\"report_to\":\"cf-nel\",\"success_fraction\":0.0,\"max_age\":604800}",
+    "report-to": "{\"group\":\"cf-nel\",\"max_age\":604800,\"endpoints\":[{\"url\":\"https://a.nel.cloudflare.com/report/v4?s=UulfUUWUbu62a8d2StKJ5G4MqVFPrhB1kPbfZmlMpgFRAoMEqdDOB1mBH80BIeYIQXbMD7ZvP7FmWCedLzS6U2nNN%2Fi5kFhbCSjBAYZ28aOg8hegMw5GCJKX8SttOsRanyL8IdZMHA%3D%3D\"}]}",
+    "server": "cloudflare",
+    "server-timing": "cfOrigin;dur=160, cfEdge;dur=5, cfTcpRtt;dur=63, cfQuicRtt;dur=0",
+    "strict-transport-security": "max-age=15552000"
+  },
+  "status": 200,
+  "url": "https://atsu.moe/api/manga/allChapters?mangaId=2VgNt"
+}
