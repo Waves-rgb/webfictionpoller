@@ -121,6 +121,9 @@ async fn run_one(shared: &Shared, job: &Job, shutdown: &CancellationToken) {
     };
     let payload = job.payload.clone();
     let started = std::time::Instant::now();
+    shared
+        .in_flight
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     tracing::debug!(job = job.id.0, kind = %job.kind, "job started");
     let result = tokio::select! {
         r = handler.run(&context, &payload) => r,
@@ -133,6 +136,9 @@ async fn run_one(shared: &Shared, job: &Job, shutdown: &CancellationToken) {
         outcome = if result.is_ok() { "ok" } else { "error" },
         "job finished"
     );
+    shared
+        .in_flight
+        .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
     settle(shared, job, result).await;
 }
 

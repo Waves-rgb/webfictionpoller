@@ -79,6 +79,8 @@ pub(crate) struct Shared {
     pub wake: tokio::sync::Notify,
     /// On-demand single-flight gate.
     pub content_gate: ContentGate,
+    /// Jobs currently running (for [`Sync::wait_idle`]).
+    pub in_flight: std::sync::atomic::AtomicUsize,
 }
 
 /// Enqueues a job and wakes an idle worker; emits a `JobChanged` event.
@@ -97,6 +99,7 @@ pub(crate) async fn enqueue_and_notify(
             "job_id": id.0,
             "kind": job.kind,
             "state": "queued",
+            "dedupe": job.dedupe_key,
             "run_at": job.run_at.as_micros(),
         }),
     );
@@ -227,6 +230,7 @@ impl SyncBuilder {
             config: self.config,
             wake: tokio::sync::Notify::new(),
             content_gate: ContentGate::default(),
+            in_flight: std::sync::atomic::AtomicUsize::new(0),
         });
         Sync { shared }
     }
@@ -311,6 +315,27 @@ impl Sync {
     pub async fn enqueue_job(&self, job: NewJob) -> Result<JobId> {
         let shared = &self.shared;
         crate::sync::enqueue_and_notify(&shared.store, &shared.bus, &shared.wake, job).await
+    }
+
+    /// Waits until no job is running and none becomes runnable shortly
+    /// after. Used by tests to await a drained queue; returns
+    /// [`Error::Timeout`] when the queue stays busy.
+    pub async fn wait_idle(&self, timeout: Duration) -> Result<()> {
+        use std::sync::atomic::Ordering;
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            if self.shared.in_flight.load(Ordering::SeqCst) == 0 {
+                // Give a just-woken worker a moment to claim the next job.
+                tokio::time::sleep(Duration::from_millis(30)).await;
+                if self.shared.in_flight.load(Ordering::SeqCst) == 0 {
+                    return Ok(());
+                }
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err(wf_core::Error::Timeout(": queue never drained".into()));
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
     }
 
     /// Enqueues the due sources' polls (the scheduler's tick body). Exposed
