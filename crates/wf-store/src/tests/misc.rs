@@ -295,6 +295,23 @@ async fn sync_accounts_and_links() {
         "enc:refreshed"
     );
 
+    let options = serde_json::json!({"write_back": true, "identityCache": {"series": {}}});
+    t.store
+        .sync()
+        .account_set_options(aid, &options, ts(8))
+        .await
+        .unwrap();
+    assert_eq!(
+        t.store
+            .sync()
+            .account_get(aid)
+            .await
+            .unwrap()
+            .unwrap()
+            .options,
+        options
+    );
+
     assert!(t.store.sync().unlink(aid, work_id).await.unwrap());
     assert!(!t.store.sync().unlink(aid, work_id).await.unwrap());
     assert!(t.store.sync().account_delete(aid).await.unwrap());

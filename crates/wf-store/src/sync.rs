@@ -20,6 +20,9 @@ const ACCOUNT_LIST: &str = "SELECT id, provider, mode, label, secret, status, \
 
 const ACCOUNT_SET_SECRET: &str = "UPDATE sync_accounts SET secret = ?, updated_at = ? WHERE id = ?";
 
+const ACCOUNT_SET_OPTIONS: &str = "UPDATE sync_accounts SET options = ?, updated_at = ? \
+    WHERE id = ?";
+
 const ACCOUNT_SET_STATUS: &str = "UPDATE sync_accounts SET status = ?, \
     last_error = COALESCE(?, ''), last_sync_at = COALESCE(?, last_sync_at), \
     updated_at = ? WHERE id = ?";
@@ -90,6 +93,24 @@ crate::repo! {
     async fn account_set_secret(pool: &Pool, id: i64, secret: &str, now: Timestamp) -> Result<()> {
         q(ACCOUNT_SET_SECRET)
             .bind(secret)
+            .bind(now.as_micros())
+            .bind(id)
+            .execute(pool)
+            .await
+            .map_err(sql_err)?;
+        Ok(())
+    }
+
+    /// Replaces an account's options document.
+    async fn account_set_options(
+        pool: &Pool,
+        id: i64,
+        options: &serde_json::Value,
+        now: Timestamp,
+    ) -> Result<()> {
+        let options = json_text(options)?;
+        q(ACCOUNT_SET_OPTIONS)
+            .bind(options)
             .bind(now.as_micros())
             .bind(id)
             .execute(pool)
