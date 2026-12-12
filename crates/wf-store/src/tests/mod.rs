@@ -2,6 +2,7 @@
 //! suite runs against Postgres when `WFP_TEST_PG` is set to a URL
 //! (`postgres://wfp:wfp@127.0.0.1:55433/wfp_test`).
 
+mod admin_queries;
 mod bench;
 mod chapters_progress;
 mod common;

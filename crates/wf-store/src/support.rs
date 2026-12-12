@@ -45,6 +45,15 @@ pub(crate) fn sql_err(e: sqlx::Error) -> Error {
     }
 }
 
+/// Whether a driver error is a unique-constraint violation: the row was
+/// there already.
+pub(crate) fn is_unique_violation(e: &sqlx::Error) -> bool {
+    match e {
+        sqlx::Error::Database(db) => db.is_unique_violation(),
+        _ => false,
+    }
+}
+
 /// Serialises a JSON column value to its TEXT representation.
 pub(crate) fn json_text<T: serde::Serialize>(value: &T) -> Result<String> {
     serde_json::to_string(value).map_err(|e| Error::Storage(format!("serialize json column: {e}")))

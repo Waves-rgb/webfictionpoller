@@ -72,6 +72,8 @@ fn parse_url_accepts_id_with_or_without_slug() {
         ),
         ("https://www.royalroad.com/fiction/21220/", "21220"),
         ("https://mirror.royalroad.com/fiction/21220", "21220"),
+        // The feed URL names the same fiction (OPML, the legacy app).
+        ("https://www.royalroad.com/syndication/21220", "21220"),
     ];
     for (raw, id) in cases {
         let url = Url::parse(raw).expect("valid url");
@@ -93,7 +95,7 @@ fn parse_url_rejects_chapters_and_foreign_hosts() {
         "https://www.royalroad.com/fiction/chapter/301778",
         "https://www.royalroad.com/fiction/21220/mother-of-learning/chapter/301778/1-good-morning-brother",
         // Not a fiction path.
-        "https://www.royalroad.com/syndication/21220",
+        "https://www.royalroad.com/syndication",
         "https://www.royalroad.com/fictions/search?search=x",
         "https://www.royalroad.com/",
         // Foreign hosts and junk ids.

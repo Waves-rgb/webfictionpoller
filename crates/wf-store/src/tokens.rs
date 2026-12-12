@@ -23,6 +23,18 @@ const TOKEN_LIST_FOR_USER: &str = "SELECT id, user_id, token_hash, prefix, label
 const TOKEN_REVOKE: &str = "UPDATE api_tokens SET revoked_at = ? \
     WHERE id = ? AND revoked_at IS NULL";
 
+/// Tokens imported with their legacy bcrypt hash, still live. They cannot be
+/// found by hash and are the only ones a caller must compare against.
+const TOKEN_LIST_LEGACY: &str = "SELECT id, user_id, token_hash, prefix, label, \
+    device_id, legacy_bcrypt, created_at, last_used_at, expires_at, revoked_at \
+    FROM api_tokens WHERE legacy_bcrypt IS NOT NULL AND revoked_at IS NULL \
+    ORDER BY id ASC";
+
+/// Replaces a legacy bcrypt hash with the SHA-256 of the same plaintext, in
+/// place: the token keeps its id, label and issue date.
+const TOKEN_UPGRADE: &str = "UPDATE api_tokens SET token_hash = ?, legacy_bcrypt = NULL \
+    WHERE id = ?";
+
 const TOKEN_TOUCH_USED: &str = "UPDATE api_tokens SET last_used_at = ? WHERE id = ?";
 
 crate::repo! {
@@ -61,6 +73,26 @@ crate::repo! {
             .fetch_all(pool)
             .await
             .map_err(sql_err)
+    }
+
+    /// The live tokens that still carry an imported bcrypt hash.
+    async fn list_legacy_active(pool: &Pool) -> Result<Vec<ApiToken>> {
+        qa::<ApiToken>(TOKEN_LIST_LEGACY)
+            .fetch_all(pool)
+            .await
+            .map_err(sql_err)
+    }
+
+    /// Replaces the hash of token `id` (an imported token verified for the
+    /// first time). Returns whether the token still existed.
+    async fn set_hash(pool: &Pool, id: i64, token_hash: &str) -> Result<bool> {
+        let res = q(TOKEN_UPGRADE)
+            .bind(token_hash)
+            .bind(id)
+            .execute(pool)
+            .await
+            .map_err(sql_err)?;
+        Ok(res.rows_affected() > 0)
     }
 
     /// Revokes a token; returns whether it was still active.

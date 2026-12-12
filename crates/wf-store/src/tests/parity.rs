@@ -86,6 +86,7 @@ async fn backends_expose_the_same_schema() {
         "pages",
         "library",
         "covers",
+        "data_versions",
         "jobs",
         "events",
         "sync_accounts",

@@ -266,6 +266,10 @@ impl SyncBuilder {
                 job_kinds::IMPORT_OPML.to_owned(),
                 Arc::new(crate::track::TrackSourceHandler) as Arc<dyn JobHandler>,
             );
+            handlers.insert(
+                job_kinds::APPLY_POLICY.to_owned(),
+                Arc::new(crate::content::ApplyPolicyHandler) as Arc<dyn JobHandler>,
+            );
         }
         for (kind, handler) in self.handlers {
             handlers.insert(kind, handler);
@@ -364,6 +368,18 @@ impl Sync {
             }
         }
         Ok(())
+    }
+
+    /// Enqueues `job` to run at once, ahead of the queue, and answers the
+    /// id of the job that will run. An equivalent job already queued is
+    /// brought forward (one waiting out a rate-limit pause or a retry
+    /// backoff runs now; the host limits still decide when the request may
+    /// go out); one that is running is answered as it is.
+    pub async fn run_job_now(&self, job: NewJob) -> Result<JobId> {
+        let shared = &self.shared;
+        let id = crate::sync::enqueue_job_id(&shared.store, &shared.bus, &shared.wake, job).await?;
+        crate::scheduler::bring_forward(&shared.store, &shared.bus, &shared.wake, id).await?;
+        Ok(id)
     }
 
     /// Enqueues `job` and answers the id of the job that will run (a new

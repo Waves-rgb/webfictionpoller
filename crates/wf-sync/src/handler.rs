@@ -49,6 +49,10 @@ pub mod job_kinds {
     /// The name the web layer's OPML import enqueues; it runs the
     /// `track_source` handler.
     pub const IMPORT_OPML: &str = "import_opml";
+    /// Start the offline copies a work's policy asks for, for everything
+    /// the work still lacks (`ApplyPolicyJob`): the owner's explicit
+    /// "download what is missing".
+    pub const APPLY_POLICY: &str = "apply_archive_policy";
 }
 
 /// Which listing completeness a poll asks the engine for.
@@ -164,6 +168,21 @@ impl LinkWorkJob {
 /// [`crate::SyncConfig`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GcJob {}
+
+/// Payload of an `apply_archive_policy` job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApplyPolicyJob {
+    /// The work to bring up to date.
+    pub work_id: WorkId,
+}
+
+impl ApplyPolicyJob {
+    /// Applies the archive policy of `work_id`.
+    #[must_use]
+    pub const fn new(work_id: WorkId) -> Self {
+        Self { work_id }
+    }
+}
 
 /// Payload of a `poll_sweep` job.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

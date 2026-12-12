@@ -1,4 +1,4 @@
-//! Key/value settings plus per-scope data versions backing `ETag` revalidation.
+//! Key/value settings.
 
 use wf_core::Result;
 
@@ -12,15 +12,6 @@ const SETTINGS_SET: &str = "INSERT INTO settings (key, value) VALUES (?, ?) \
 const SETTINGS_LIST: &str = "SELECT key, value FROM settings ORDER BY key ASC";
 
 const SETTINGS_DELETE: &str = "DELETE FROM settings WHERE key = ?";
-
-/// Bumps the integer version under `data_version:<scope>` and returns it.
-const SETTINGS_BUMP_VERSION: &str = "INSERT INTO settings (key, value) VALUES (?, '1') \
-    ON CONFLICT (key) DO UPDATE SET \
-    value = CAST(CAST(settings.value AS INTEGER) + 1 AS TEXT) \
-    RETURNING value";
-
-/// `settings` keys holding data versions.
-const VERSION_PREFIX: &str = "data_version:";
 
 crate::repo! {
     group Settings;
@@ -62,35 +53,5 @@ crate::repo! {
             .fetch_all(pool)
             .await
             .map_err(sql_err)
-    }
-
-    /// Bumps and returns the data version of a scope (`ETag` invalidation).
-    async fn bump_data_version(pool: &Pool, scope: &str) -> Result<i64> {
-        let key = format!("{VERSION_PREFIX}{scope}");
-        let row = qa::<Scalar<String>>(SETTINGS_BUMP_VERSION)
-            .bind(key)
-            .fetch_one(pool)
-            .await
-            .map_err(sql_err)?;
-        row.0
-            .parse::<i64>()
-            .map_err(|e| wf_core::Error::Storage(format!("corrupt data version: {e}")))
-    }
-
-    /// Reads the data version of a scope (0 when never bumped).
-    async fn data_version(pool: &Pool, scope: &str) -> Result<i64> {
-        let key = format!("{VERSION_PREFIX}{scope}");
-        let row: Option<Scalar<String>> = qa(SETTINGS_GET)
-            .bind(key)
-            .fetch_optional(pool)
-            .await
-            .map_err(sql_err)?;
-        match row {
-            Some(value) => value
-                .0
-                .parse::<i64>()
-                .map_err(|e| wf_core::Error::Storage(format!("corrupt data version: {e}"))),
-            None => Ok(0),
-        }
     }
 }

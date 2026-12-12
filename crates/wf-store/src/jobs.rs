@@ -5,6 +5,7 @@
 //! dialects out of the portable core): `FOR UPDATE SKIP LOCKED` on Postgres,
 //! a single `UPDATE ... WHERE id = (SELECT ...)` on SQLite.
 
+use sqlx::FromRow as _;
 use wf_core::ids::JobId;
 use wf_core::time::Timestamp;
 use wf_core::{Error, Result};
@@ -24,9 +25,20 @@ const JOB_INSERT: &str = "INSERT INTO jobs (kind, dedupe_key, payload, state, ru
 const JOB_EXISTING: &str = "SELECT id FROM jobs \
     WHERE kind = ? AND dedupe_key = ? AND state IN ('queued', 'running') LIMIT 1";
 
+const JOB_COLS: &str = "id, kind, dedupe_key, payload, state, run_at, priority, \
+    attempts, max_attempts, locked_by, locked_at, last_error, created_at, updated_at";
+
 const JOB_GET: &str = "SELECT id, kind, dedupe_key, payload, state, run_at, priority, \
     attempts, max_attempts, locked_by, locked_at, last_error, created_at, updated_at \
     FROM jobs WHERE id = ?";
+
+/// Removes queued jobs by dedupe key: work whose subject is gone (a work
+/// removed from the library) must not run and fail job by job. Running jobs
+/// are left to finish.
+const JOB_CANCEL_QUEUED: &str = "DELETE FROM jobs WHERE state = 'queued' AND dedupe_key IN (";
+
+/// How many jobs sit in each state (the admin overview, poll status).
+const JOB_COUNTS: &str = "SELECT state, COUNT(*) FROM jobs GROUP BY state";
 
 const JOB_COMPLETE: &str = "UPDATE jobs SET state = 'done', locked_by = NULL, \
     locked_at = NULL, updated_at = ? WHERE id = ? AND state = 'running'";
@@ -135,6 +147,45 @@ crate::repo! {
             return Err(Error::Storage(format!("job {} is not running", id.0)));
         }
         Ok(())
+    }
+
+    /// The newest jobs, newest first.
+    async fn recent(pool: &Pool, limit: usize) -> Result<Vec<Job>> {
+        let mut b = builder();
+        b.push("SELECT ");
+        b.push(JOB_COLS);
+        b.push(" FROM jobs ORDER BY id DESC LIMIT ");
+        b.push_bind(i64::try_from(limit).unwrap_or(100));
+        let rows = b.build().fetch_all(pool).await.map_err(sql_err)?;
+        rows.iter()
+            .map(Job::from_row)
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(sql_err)
+    }
+
+    /// Removes the queued jobs among `dedupe_keys`; answers how many.
+    async fn cancel_queued(pool: &Pool, dedupe_keys: &[String]) -> Result<u64> {
+        let mut removed = 0_u64;
+        for chunk in dedupe_keys.chunks(500) {
+            let mut b = builder();
+            b.push(JOB_CANCEL_QUEUED);
+            let mut sep = b.separated(", ");
+            for key in chunk {
+                sep.push_bind(key.clone());
+            }
+            sep.push_unseparated(")");
+            let res = b.build().execute(pool).await.map_err(sql_err)?;
+            removed += u64::try_from(res.rows_affected()).unwrap_or(u64::MAX);
+        }
+        Ok(removed)
+    }
+
+    /// How many jobs are in each state.
+    async fn counts(pool: &Pool) -> Result<Vec<(String, i64)>> {
+        qa::<(String, i64)>(JOB_COUNTS)
+            .fetch_all(pool)
+            .await
+            .map_err(sql_err)
     }
 
     /// Fails a running job: increments attempts, reschedules with exponential
