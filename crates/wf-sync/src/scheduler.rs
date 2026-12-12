@@ -9,7 +9,10 @@
 //! interval, keyed stably by source id, so a restart re-derives the same
 //! offsets and an import of 600 series cannot storm the sites.
 
+use std::collections::HashMap;
+use std::sync::Mutex as StdMutex;
 use std::time::Duration;
+
 use wf_core::Result;
 use wf_core::ids::ProviderId;
 use wf_core::time::Timestamp;
@@ -17,6 +20,38 @@ use wf_store::NewJob;
 
 use crate::handler::{PollJob, job_kinds, payload_to_value};
 use crate::sync::Shared;
+
+/// What the scheduler remembered from its previous pass: sources it already
+/// enqueued, keyed by the `next_poll_at` they were due at. A source still in
+/// that map with an unchanged `next_poll_at` has a queued or running job
+/// (the dedupe would reject a new one) — skipping it keeps the event log
+/// free of one `JobChanged` echo per tick.
+#[derive(Default)]
+pub(crate) struct SchedulerMemory {
+    last_pass: StdMutex<HashMap<i64, i64>>,
+}
+
+impl SchedulerMemory {
+    /// `true` when the previous pass already enqueued this source at this
+    /// `next_poll_at`.
+    fn seen_last_pass(&self, source_id: i64, next_poll_at: i64) -> bool {
+        self.last_pass
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&source_id)
+            .is_some_and(|seen| *seen == next_poll_at)
+    }
+
+    /// Rotates the maps: what this pass saw becomes the reference for the
+    /// next one.
+    fn rotate(&self, seen_this_pass: HashMap<i64, i64>) {
+        let mut last = self
+            .last_pass
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *last = seen_this_pass;
+    }
+}
 
 /// The dedupe key of a source's regular poll job.
 #[must_use]
@@ -76,8 +111,29 @@ pub(crate) async fn schedule_due(shared: &Shared, now: Timestamp) -> Result<usiz
         .due(now, shared.config.due_batch)
         .await?;
     let mut considered = 0;
-    for source in sources {
+    let mut seen_this_pass: HashMap<i64, i64> = HashMap::with_capacity(sources.len());
+    for due_source in sources {
         considered += 1;
+        // The due list is a snapshot; a poll may have completed since it was
+        // taken (which rescheduled the source). Re-check before enqueueing,
+        // or a fast source gets a second poll for one tick.
+        let source = shared
+            .store
+            .sources()
+            .get(due_source.id)
+            .await?
+            .unwrap_or(due_source);
+        if source.next_poll_at > now {
+            continue;
+        }
+        if shared
+            .scheduler_memory
+            .seen_last_pass(source.id.0, source.next_poll_at.0)
+        {
+            // Already enqueued by the previous pass and still pending.
+            seen_this_pass.insert(source.id.0, source.next_poll_at.0);
+            continue;
+        }
         let window = spread_window(shared, &source.provider);
         let run_at = if source.next_poll_at.is_zero() {
             now.plus(spread_offset(source.id.0, window))
@@ -93,7 +149,9 @@ pub(crate) async fn schedule_due(shared: &Shared, now: Timestamp) -> Result<usiz
             max_attempts: 5,
         };
         crate::sync::enqueue_and_notify(&shared.store, &shared.bus, &shared.wake, job).await?;
+        seen_this_pass.insert(source.id.0, source.next_poll_at.0);
     }
+    shared.scheduler_memory.rotate(seen_this_pass);
     Ok(considered)
 }
 

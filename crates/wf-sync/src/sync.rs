@@ -81,6 +81,9 @@ pub(crate) struct Shared {
     pub content_gate: ContentGate,
     /// Jobs currently running (for [`Sync::wait_idle`]).
     pub in_flight: std::sync::atomic::AtomicUsize,
+    /// The scheduler's memory of its previous pass (see
+    /// [`crate::scheduler::SchedulerMemory`]).
+    pub scheduler_memory: crate::scheduler::SchedulerMemory,
 }
 
 /// Enqueues a job and wakes an idle worker; emits a `JobChanged` event.
@@ -231,6 +234,7 @@ impl SyncBuilder {
             wake: tokio::sync::Notify::new(),
             content_gate: ContentGate::default(),
             in_flight: std::sync::atomic::AtomicUsize::new(0),
+            scheduler_memory: crate::scheduler::SchedulerMemory::default(),
         });
         Sync { shared }
     }
@@ -317,24 +321,30 @@ impl Sync {
         crate::sync::enqueue_and_notify(&shared.store, &shared.bus, &shared.wake, job).await
     }
 
-    /// Waits until no job is running and none becomes runnable shortly
-    /// after. Used by tests to await a drained queue; returns
-    /// [`Error::Timeout`] when the queue stays busy.
+    /// Waits until no job is running and none becomes runnable for a full
+    /// quiet window afterwards (a worker's turnaround between two jobs also
+    /// shows zero in-flight work, so the queue must stay quiet). Used by
+    /// tests to await a drained queue; returns [`Error::Timeout`] when the
+    /// queue stays busy.
     pub async fn wait_idle(&self, timeout: Duration) -> Result<()> {
         use std::sync::atomic::Ordering;
+        const SAMPLE: Duration = Duration::from_millis(50);
+        const QUIET_SAMPLES: usize = 3;
         let deadline = tokio::time::Instant::now() + timeout;
+        let mut quiet = 0_usize;
         loop {
             if self.shared.in_flight.load(Ordering::SeqCst) == 0 {
-                // Give a just-woken worker a moment to claim the next job.
-                tokio::time::sleep(Duration::from_millis(30)).await;
-                if self.shared.in_flight.load(Ordering::SeqCst) == 0 {
+                quiet += 1;
+                if quiet >= QUIET_SAMPLES {
                     return Ok(());
                 }
+            } else {
+                quiet = 0;
             }
-            if tokio::time::Instant::now() >= deadline {
+            if tokio::time::Instant::now() + SAMPLE >= deadline {
                 return Err(wf_core::Error::Timeout(": queue never drained".into()));
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            tokio::time::sleep(SAMPLE).await;
         }
     }
 
@@ -362,6 +372,14 @@ impl Sync {
     /// enqueued.
     pub async fn apply_archive_policy(&self, work_id: WorkId) -> Result<usize> {
         crate::content::apply_archive_policy(&self.shared, work_id).await
+    }
+
+    /// Reads a blob's bytes (tests and the export paths).
+    pub fn blob_bytes(&self, key: &str) -> Result<Vec<u8>> {
+        self.shared
+            .blobs
+            .get(key)?
+            .ok_or_else(|| wf_core::Error::NotFound(format!("blob {key}")))
     }
 
     /// Content on demand: serves stored content or single-flight fetches it,

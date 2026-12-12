@@ -16,6 +16,7 @@
 //! - images: `https://img.test/...` — tiny PNG bytes.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(dead_code)] // shared harness; individual test binaries use subsets
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -339,7 +340,6 @@ impl Engine for TestEngine {
 pub struct Logged {
     pub url: String,
     pub validators: Option<Validators>,
-    #[allow(dead_code)]
     pub cache: CacheMode,
 }
 
