@@ -26,6 +26,7 @@ use wf_sync::Sync;
 use wf_web::WebState;
 
 use crate::atsu::Atsu;
+use crate::credentials::VaultCredentials;
 
 /// What the page handlers need.
 pub struct Pages {
@@ -35,6 +36,9 @@ pub struct Pages {
     pub sync: Sync,
     /// atsu.moe sync, when the deployment configured it.
     pub atsu: Option<Arc<Atsu>>,
+    /// Provider credentials with the vault that seals passwords; the admin
+    /// page writes through it and never through the store alone.
+    pub credentials: Arc<VaultCredentials>,
 }
 
 impl std::fmt::Debug for Pages {
