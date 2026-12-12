@@ -40,6 +40,12 @@ const JOB_FAIL_APPLY: &str = "UPDATE jobs SET attempts = ?, state = ?, run_at = 
 const JOB_RELEASE_STALE: &str = "UPDATE jobs SET state = 'queued', locked_by = NULL, \
     locked_at = NULL, updated_at = ? WHERE state = 'running' AND locked_at < ?";
 
+/// Dead-letters a running job without further retries, for failures the
+/// runner knows another attempt cannot fix.
+const JOB_GIVE_UP: &str = "UPDATE jobs SET state = 'dead', attempts = max_attempts, \
+    last_error = ?, locked_by = NULL, locked_at = NULL, updated_at = ? \
+    WHERE id = ? AND state = 'running'";
+
 /// Puts a running job straight back into the queue for a later run, in one
 /// statement: a rate limit is not a failed attempt, so `attempts` is kept.
 const JOB_RESCHEDULE: &str = "UPDATE jobs SET state = 'queued', run_at = ?, \
@@ -168,6 +174,19 @@ crate::repo! {
     async fn reschedule(pool: &Pool, id: JobId, run_at: Timestamp, now: Timestamp) -> Result<bool> {
         let res = q(JOB_RESCHEDULE)
             .bind(run_at.as_micros())
+            .bind(now.as_micros())
+            .bind(id.0)
+            .execute(pool)
+            .await
+            .map_err(sql_err)?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    /// Dead-letters a running job at once (no retry ladder). Returns whether
+    /// the job was running.
+    async fn give_up(pool: &Pool, id: JobId, error: &str, now: Timestamp) -> Result<bool> {
+        let res = q(JOB_GIVE_UP)
+            .bind(error)
             .bind(now.as_micros())
             .bind(id.0)
             .execute(pool)
