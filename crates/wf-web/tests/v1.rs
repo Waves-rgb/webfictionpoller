@@ -64,7 +64,7 @@ async fn v1_meta_reports_build_metadata() {
 }
 
 #[tokio::test]
-async fn v1_auth_login_issues_a_token_once() {
+async fn v1_auth_login_answers_the_legacy_shape() {
     let (app, _token) = ready().await;
     let response = app
         .request_json(
@@ -78,7 +78,24 @@ async fn v1_auth_login_issues_a_token_once() {
     let body = read_json(response).await;
     let token = body["token"].as_str().expect("plaintext token");
     assert!(token.starts_with("wfp_"));
+    // Legacy top-level fields (`{token, expires_at, user_id, username}`).
+    assert!(body["expires_at"].is_string());
+    assert_eq!(body["user_id"], json!(1));
+    assert_eq!(body["username"], json!("owner"));
     assert_eq!(body["user"]["username"], json!("owner"));
+    // The default token label is the legacy "iOS <date>".
+    let tokens = app
+        .state
+        .store
+        .tokens()
+        .list_for_user(wf_core::ids::UserId(1))
+        .await
+        .expect("tokens");
+    assert!(
+        tokens.iter().any(|row| row.label.starts_with("iOS ")),
+        "labels: {:?}",
+        tokens.iter().map(|row| &row.label).collect::<Vec<_>>()
+    );
 
     // The token works immediately.
     let me = app
@@ -86,7 +103,7 @@ async fn v1_auth_login_issues_a_token_once() {
         .await;
     assert_eq!(me.status(), axum::http::StatusCode::OK);
 
-    // Wrong password: generic 401.
+    // Wrong password: the legacy 401 code.
     let bad = app
         .request_json(
             "POST",
@@ -96,6 +113,25 @@ async fn v1_auth_login_issues_a_token_once() {
         )
         .await;
     assert_eq!(bad.status(), axum::http::StatusCode::UNAUTHORIZED);
+    let body = read_json(bad).await;
+    assert_eq!(body["error"]["code"], json!("invalid_credentials"));
+}
+
+#[tokio::test]
+async fn v1_auth_login_missing_credentials_is_legacy_400() {
+    let (app, _token) = ready().await;
+    for attempt in [
+        json!({}),
+        json!({ "username": "owner" }),
+        json!({ "username": "", "password": "" }),
+    ] {
+        let response = app
+            .request_json("POST", "/api/v1/auth/login", attempt, &[])
+            .await;
+        assert_eq!(response.status(), axum::http::StatusCode::BAD_REQUEST);
+        let body = read_json(response).await;
+        assert_eq!(body["error"]["code"], json!("missing_credentials"));
+    }
 }
 
 #[tokio::test]
@@ -106,11 +142,14 @@ async fn v1_auth_me_returns_the_user() {
         .await;
     assert_eq!(response.status(), axum::http::StatusCode::OK);
     let body = read_json(response).await;
+    // Legacy top-level fields.
+    assert_eq!(body["user_id"], json!(1));
+    assert_eq!(body["username"], json!("owner"));
     assert_eq!(body["user"]["username"], json!("owner"));
 }
 
 #[tokio::test]
-async fn v1_auth_logout_revokes_the_presented_bearer() {
+async fn v1_auth_logout_is_a_no_op_like_legacy() {
     let (app, token) = ready().await;
     let response = app
         .request_json(
@@ -123,11 +162,12 @@ async fn v1_auth_logout_revokes_the_presented_bearer() {
     assert_eq!(response.status(), axum::http::StatusCode::OK);
     let body = read_json(response).await;
     assert_eq!(body["ok"], json!(true));
-    // The token no longer authenticates.
+    // The bearer is NOT revoked: legacy clients log out at exit and keep
+    // using their token afterwards.
     let me = app
         .request_headers("GET", "/api/v1/auth/me", &[auth_header(&token)])
         .await;
-    assert_eq!(me.status(), axum::http::StatusCode::UNAUTHORIZED);
+    assert_eq!(me.status(), axum::http::StatusCode::OK);
 }
 
 // --- tokens ----------------------------------------------------------------
@@ -148,6 +188,30 @@ async fn v1_tokens_list_issue_and_revoke() {
     let body = read_json(issued).await;
     let new_token = body["token"].as_str().expect("plaintext");
     let token_id = body["id"].as_i64().expect("id");
+    // The legacy 201 body carries label / expires_at / created_at.
+    assert_eq!(body["label"], json!("phone"));
+    assert!(body["expires_at"].is_string());
+    assert!(body["created_at"].is_string());
+
+    // An empty label gets the legacy default.
+    let default_label = app
+        .request_json(
+            "POST",
+            "/api/v1/tokens",
+            json!({ "device_id": "" }),
+            &[auth_header(&token)],
+        )
+        .await;
+    assert_eq!(default_label.status(), axum::http::StatusCode::CREATED);
+    let body = read_json(default_label).await;
+    assert!(
+        body["label"]
+            .as_str()
+            .expect("label")
+            .starts_with("New token "),
+        "label: {:?}",
+        body["label"]
+    );
 
     let list = app
         .request_headers("GET", "/api/v1/tokens", &[auth_header(&token)])
@@ -198,6 +262,8 @@ async fn v1_library_index_returns_legacy_shapes() {
     assert_eq!(series[0]["id"], json!(id));
     assert_eq!(series[0]["provider_name"], json!("spacebattles"));
     assert_eq!(series[0]["status"], json!("active"));
+    // The legacy `archive` flag (policy-derived; nothing archived yet).
+    assert_eq!(series[0]["archive"], json!(false));
     assert!(
         series[0]["source_url"]
             .as_str()
@@ -239,6 +305,46 @@ async fn v1_library_detail_serves_series_and_chapters() {
         .request_headers("GET", "/api/v1/library/9999", &[auth_header(&token)])
         .await;
     assert_eq!(missing.status(), axum::http::StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn v1_library_comic_detail_carries_legacy_chapter_fields() {
+    let (app, token) = ready().await;
+    let (id, source_id) = seed(&app, "Comic Shelf", Kind::Comic).await;
+    seed_chapters(&app, source_id, 1).await;
+
+    let response = app
+        .request_headers(
+            "GET",
+            &format!("/api/v1/library/{id}?kind=comic"),
+            &[auth_header(&token)],
+        )
+        .await;
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    let body = read_json(response).await;
+    let chapters = body["chapters"].as_array().expect("chapters");
+    assert_eq!(chapters.len(), 1);
+    // Legacy comic-chapter fields: series_id, volume_num, downloaded.
+    assert_eq!(chapters[0]["series_id"], json!(id));
+    assert!(chapters[0]["volume_num"].is_null());
+    assert_eq!(chapters[0]["downloaded"], json!(false));
+
+    // Once pages are stored, `downloaded` derives true (derived from the
+    // page rows — the store keeps no per-chapter flag).
+    seed_page(&app, 1, 0, &tiny_png()).await;
+    let response = app
+        .request_headers(
+            "GET",
+            &format!("/api/v1/library/{id}?kind=comic"),
+            &[auth_header(&token)],
+        )
+        .await;
+    let body = read_json(response).await;
+    assert_eq!(
+        body["chapters"][0]["downloaded"],
+        json!(true),
+        "a chapter with stored pages counts as downloaded"
+    );
 }
 
 #[tokio::test]
@@ -438,10 +544,15 @@ async fn v1_chapters_feed_is_keyset_paginated_with_legacy_cursor() {
         .await;
     assert_eq!(first.status(), axum::http::StatusCode::OK);
     let body = read_json(first).await;
-    let items = body["items"].as_array().expect("items");
-    assert_eq!(items.len(), 2);
-    assert!(items[0]["series_id"].is_i64());
-    assert_eq!(items[0]["provider_name"], json!("spacebattles"));
+    // Legacy envelope: {chapters, has_more, next_cursor}.
+    let chapters = body["chapters"].as_array().expect("chapters");
+    assert_eq!(chapters.len(), 2);
+    assert!(chapters[0]["series_id"].is_i64());
+    assert_eq!(chapters[0]["provider"], json!("spacebattles"));
+    assert_eq!(chapters[0]["series_title"], json!("Feed"));
+    // Server-side humanized labels.
+    assert_eq!(chapters[0]["word_count_label"], json!("1.5k words"));
+    assert_eq!(chapters[0]["published_label"], json!("just now"));
     assert!(body["has_more"].as_bool().expect("has_more"));
 
     // Legacy cursor format `<unix-nanos>__<id>`.
@@ -458,13 +569,13 @@ async fn v1_chapters_feed_is_keyset_paginated_with_legacy_cursor() {
         )
         .await;
     let body = read_json(second).await;
-    let items = body["items"].as_array().expect("items");
-    assert_eq!(items.len(), 2);
-    let first_page_ids: Vec<i64> = Vec::new();
-    let _ = first_page_ids;
+    let chapters = body["chapters"].as_array().expect("chapters");
+    assert_eq!(chapters.len(), 2);
     // The cursor advanced: different chapters than page 1.
-    assert_ne!(items[0]["id"], json!(1));
+    assert_ne!(chapters[0]["id"], json!(4));
+    assert_ne!(chapters[0]["id"], json!(3));
     assert!(!body["has_more"].as_bool().expect("more"));
+    assert!(body["next_cursor"].is_null(), "no cursor without more");
 
     // Unread filter.
     mark_read(&app, 1).await;
@@ -476,7 +587,84 @@ async fn v1_chapters_feed_is_keyset_paginated_with_legacy_cursor() {
         )
         .await;
     let body = read_json(unread).await;
-    assert_eq!(body["items"].as_array().expect("items").len(), 3);
+    assert_eq!(body["chapters"].as_array().expect("chapters").len(), 3);
+}
+
+#[tokio::test]
+async fn v1_chapters_feed_offset_pages_advance_and_sorts_apply() {
+    let (app, token) = ready().await;
+    let (_id, source_id) = seed(&app, "Offset Feed", Kind::Text).await;
+    seed_chapters(&app, source_id, 4).await;
+
+    // Legacy offset pagination: page 1 (1-indexed) and page 2 must not loop.
+    let page1 = app
+        .request_headers(
+            "GET",
+            "/api/v1/chapters?limit=2&page=1",
+            &[auth_header(&token)],
+        )
+        .await;
+    let body = read_json(page1).await;
+    let ids = |body: &serde_json::Value| -> Vec<i64> {
+        body["chapters"]
+            .as_array()
+            .expect("chapters")
+            .iter()
+            .map(|row| row["id"].as_i64().expect("id"))
+            .collect()
+    };
+    // Arrival order: newest first (ids 4, 3).
+    assert_eq!(ids(&body), vec![4, 3]);
+    assert!(body["has_more"].as_bool().expect("more"));
+
+    let page2 = app
+        .request_headers(
+            "GET",
+            "/api/v1/chapters?limit=2&page=2",
+            &[auth_header(&token)],
+        )
+        .await;
+    let body = read_json(page2).await;
+    assert_eq!(ids(&body), vec![2, 1]);
+    assert!(!body["has_more"].as_bool().expect("done"));
+
+    // sort=oldest reverses the published order.
+    let oldest = app
+        .request_headers(
+            "GET",
+            "/api/v1/chapters?limit=4&sort=oldest",
+            &[auth_header(&token)],
+        )
+        .await;
+    let body = read_json(oldest).await;
+    assert_eq!(ids(&body), vec![1, 2, 3, 4]);
+
+    // sort=published ("newest" is the legacy alias) keeps newest first.
+    let published = app
+        .request_headers(
+            "GET",
+            "/api/v1/chapters?limit=4&sort=newest",
+            &[auth_header(&token)],
+        )
+        .await;
+    let body = read_json(published).await;
+    assert_eq!(ids(&body), vec![4, 3, 2, 1]);
+
+    // Garbage limits fall back to the default instead of erroring.
+    let fallback = app
+        .request_headers(
+            "GET",
+            "/api/v1/chapters?limit=whatever&page=3",
+            &[auth_header(&token)],
+        )
+        .await;
+    assert_eq!(fallback.status(), axum::http::StatusCode::OK);
+    let body = read_json(fallback).await;
+    assert_eq!(
+        body["chapters"].as_array().expect("chapters").len(),
+        0,
+        "page 3 of 4 chapters at default limit 50 is empty"
+    );
 }
 
 #[tokio::test]
@@ -657,10 +845,16 @@ async fn v1_provider_metrics_aggregates_health() {
     let providers = body["providers"].as_array().expect("providers");
     let spacebattles = providers
         .iter()
-        .find(|provider| provider["provider"] == json!("spacebattles"))
+        .find(|provider| provider["name"] == json!("spacebattles"))
         .expect("spacebattles row");
+    // Legacy MetricsSnapshot field names; the counters the new queue does
+    // not track are honest zeros.
     assert_eq!(spacebattles["sources"], json!(1));
     assert_eq!(spacebattles["healthy"], json!(1));
+    assert_eq!(spacebattles["total_polls"], json!(0));
+    assert_eq!(spacebattles["total_errors"], json!(0));
+    assert_eq!(spacebattles["total_chapters"], json!(0));
+    assert!(spacebattles["last_error"].is_null());
 }
 
 // --- downloads -------------------------------------------------------------
@@ -745,6 +939,35 @@ async fn v1_comic_download_cbz_serves_built_archive() {
         .await
         .expect("bytes");
     assert!(bytes.starts_with(b"PK"));
+
+    // A page row without a blob answers 409 (the documented behaviour).
+    app.state
+        .store
+        .pages()
+        .upsert(&wf_store::NewPage {
+            chapter_id: wf_core::ids::ChapterId(1),
+            page_index: 1,
+            url: "https://cdn.example.org/p1.png".to_owned(),
+            src: json!({}),
+            blob_key: None,
+            width: None,
+            height: None,
+            content_type: "image/png".to_owned(),
+            state: wf_store::PageState::Pending,
+            fetched_at: None,
+        })
+        .await
+        .expect("missing page row");
+    let missing = app
+        .request_headers(
+            "GET",
+            "/api/v1/downloads/comics/1/cbz",
+            &[auth_header(&token)],
+        )
+        .await;
+    assert_eq!(missing.status(), axum::http::StatusCode::CONFLICT);
+    let body = read_json(missing).await;
+    assert_eq!(body["error"]["code"], json!("conflict"));
 }
 
 #[tokio::test]
@@ -894,21 +1117,33 @@ async fn v1_providers_and_discover_providers_list_engines() {
     let (app, token) = ready().await;
     seed(&app, "Provider Work", Kind::Text).await;
 
-    for uri in ["/api/v1/providers", "/api/v1/discover/providers"] {
-        let response = app
-            .request_headers("GET", uri, &[auth_header(&token)])
-            .await;
-        assert_eq!(response.status(), axum::http::StatusCode::OK);
-        let body = read_json(response).await;
-        assert!(
-            body["providers"]
-                .as_array()
-                .expect("providers")
-                .iter()
-                .any(|provider| provider["provider"] == json!("spacebattles")),
-            "uri {uri}"
-        );
-    }
+    let response = app
+        .request_headers("GET", "/api/v1/providers", &[auth_header(&token)])
+        .await;
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    let body = read_json(response).await;
+    let spacebattles = body["providers"]
+        .as_array()
+        .expect("providers")
+        .iter()
+        .find(|provider| provider["name"] == json!("spacebattles"))
+        .expect("spacebattles row");
+    // Legacy providerInfo fields.
+    assert_eq!(spacebattles["display_name"], json!("spacebattles"));
+    assert_eq!(spacebattles["kind"], json!("text"));
+    assert!(spacebattles["auth_modes"].is_array());
+
+    // The legacy discover list is a bare array of text providers.
+    let response = app
+        .request_headers("GET", "/api/v1/discover/providers", &[auth_header(&token)])
+        .await;
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    let body = read_json(response).await;
+    let list = body.as_array().expect("bare array");
+    assert!(
+        list.iter()
+            .any(|provider| provider["name"] == json!("spacebattles"))
+    );
 }
 
 #[tokio::test]
@@ -918,17 +1153,27 @@ async fn v1_discover_search_uses_the_search_port() {
     let response = app
         .request_headers(
             "GET",
-            "/api/v1/discover/search?provider=royalroad&q=fake",
+            "/api/v1/discover/search?provider=royalroad&q=fake&page=2",
             &[auth_header(&token)],
         )
         .await;
     assert_eq!(response.status(), axum::http::StatusCode::OK);
     let body = read_json(response).await;
-    let hits = body["hits"].as_array().expect("hits");
-    assert_eq!(hits.len(), 1);
-    assert_eq!(hits[0]["provider"], json!("royalroad"));
-    assert_eq!(hits[0]["title"], json!("A Fake Story"));
-    assert_eq!(body["cards"].as_array().expect("cards").len(), 1);
+    // Legacy envelope: {results, has_next, provider, query, page}.
+    let results = body["results"].as_array().expect("results");
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0]["title"], json!("A Fake Story"));
+    assert_eq!(
+        results[0]["source_url"],
+        json!("https://www.royalroad.com/fiction/123")
+    );
+    assert_eq!(results[0]["author"], json!("Someone"));
+    assert_eq!(results[0]["summary"], json!("found by the fake"));
+    assert!(results[0]["tags"].is_array());
+    assert_eq!(body["has_next"], json!(false));
+    assert_eq!(body["provider"], json!("royalroad"));
+    assert_eq!(body["query"], json!("fake"));
+    assert_eq!(body["page"], json!(2));
 
     // Missing query: 400.
     let missing = app
@@ -939,6 +1184,16 @@ async fn v1_discover_search_uses_the_search_port() {
         )
         .await;
     assert_eq!(missing.status(), axum::http::StatusCode::BAD_REQUEST);
+
+    // Missing provider: 400 (the legacy handler required both).
+    let no_provider = app
+        .request_headers(
+            "GET",
+            "/api/v1/discover/search?q=fake",
+            &[auth_header(&token)],
+        )
+        .await;
+    assert_eq!(no_provider.status(), axum::http::StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]
