@@ -124,12 +124,15 @@ pub struct SearchParams {
     pub q: String,
     /// Restrict the fan-out to one engine.
     pub provider: Option<String>,
+    /// Whether AO3 takes part; it is left out otherwise, being slow.
+    pub ao3: Option<bool>,
 }
 
 /// `GET /api/v2/search` — SSE stream of metasearch updates: one `hits`
-/// event per engine as it answers, then a final `cards` event with the
-/// merged results. A port error becomes an `error` event and ends the
-/// stream. Requires the `Search` port.
+/// event per engine as it answers (empty, with `error`, when the engine
+/// failed or ran out of time), then a final `cards` event with the merged
+/// results. A port error becomes an `error` event and ends the stream.
+/// Requires the `Search` port.
 pub async fn search(
     State(state): State<Arc<WebState>>,
     Query(params): Query<SearchParams>,
@@ -142,10 +145,14 @@ pub async fn search(
     if params.q.trim().is_empty() {
         return Err(ApiError::invalid_input("missing `q`"));
     }
-    let stream = port
-        .search(params.q.trim(), params.provider.as_deref())
-        .await
-        .map_err(ApiError::from)?;
+    let stream = if params.ao3 == Some(true) {
+        port.search_including_ao3(params.q.trim(), params.provider.as_deref())
+            .await
+    } else {
+        port.search(params.q.trim(), params.provider.as_deref())
+            .await
+    }
+    .map_err(ApiError::from)?;
 
     let guard = SseGuard::open(state.metrics.clone());
     let updates = stream
@@ -166,9 +173,13 @@ fn render_update(
     update: std::result::Result<crate::ports::SearchUpdate, wf_core::Error>,
 ) -> SseEvent {
     match update {
-        Ok(crate::ports::SearchUpdate::Hits { provider, hits }) => SseEvent::default()
+        Ok(crate::ports::SearchUpdate::Hits {
+            provider,
+            hits,
+            error,
+        }) => SseEvent::default()
             .event("hits")
-            .data(json!({ "provider": provider, "hits": hits }).to_string()),
+            .data(json!({ "provider": provider, "hits": hits, "error": error }).to_string()),
         Ok(crate::ports::SearchUpdate::Cards { cards }) => SseEvent::default()
             .event("cards")
             .data(json!({ "cards": cards }).to_string()),

@@ -574,6 +574,40 @@ async fn search_streams_hits_then_cards_as_sse() {
     // The port received the query.
 }
 
+#[tokio::test]
+async fn search_says_which_engine_failed_and_can_ask_for_ao3() {
+    let app = app().await;
+    let token = bearer(&app).await;
+    app.search.fail(
+        "sufficientvelocity",
+        "sufficientvelocity search timed out after 6s",
+    );
+
+    let response = app
+        .request_headers(
+            "GET",
+            "/api/v2/search?q=fake+story&ao3=true",
+            &[auth_header(&token)],
+        )
+        .await;
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    let text = String::from_utf8_lossy(&read_body(response).await).into_owned();
+    assert!(
+        app.search.ao3.load(std::sync::atomic::Ordering::SeqCst),
+        "AO3 was asked for"
+    );
+    assert!(
+        text.contains(r#""error":"sufficientvelocity search timed out after 6s""#),
+        "got: {text}"
+    );
+    // The engine that answered says nothing went wrong.
+    let royalroad = text
+        .find(r#""provider":"royalroad""#)
+        .expect("the engine that answered");
+    assert!(text[..royalroad].contains("\"error\":null"), "got: {text}");
+    assert!(text.contains("event: cards"));
+}
+
 async fn read_body(response: axum::response::Response) -> Vec<u8> {
     axum::body::to_bytes(response.into_body(), 4 * 1024 * 1024)
         .await

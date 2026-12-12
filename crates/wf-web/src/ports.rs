@@ -269,12 +269,16 @@ pub struct CardSource {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SearchUpdate {
-    /// One engine's hits arrived.
+    /// One engine reported.
     Hits {
         /// Engine id.
         provider: String,
         /// Its hits (possibly empty).
         hits: Vec<SearchHit>,
+        /// Why it answered nothing, when it failed or ran out of time;
+        /// `None` when it answered.
+        #[serde(default)]
+        error: Option<String>,
     },
     /// Final merged cards.
     Cards {
@@ -283,9 +287,29 @@ pub enum SearchUpdate {
     },
 }
 
+/// One engine a search can fan out to, as a page lists them before anyone
+/// searches.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchEngine {
+    /// Engine id.
+    pub provider: String,
+    /// Its display name.
+    pub name: String,
+    /// Switched off in the configuration.
+    pub disabled: bool,
+    /// Left out of a search unless asked for, being slow.
+    pub on_request: bool,
+}
+
 /// Metasearch fan-out (`wf-search` implements this; tests use a fake).
 #[async_trait]
 pub trait Search: Send + Sync + 'static {
+    /// The engines a search can fan out to, in registry order. A port
+    /// without a list answers with none.
+    fn engines(&self) -> Vec<SearchEngine> {
+        Vec::new()
+    }
+
     /// Runs a query. `provider` restricts the fan-out to one engine
     /// (used by the v1 `discover/search` shim); `None` fans out to all
     /// enabled engines. The stream yields [`SearchUpdate::Hits`] per engine
@@ -295,6 +319,17 @@ pub trait Search: Send + Sync + 'static {
         query: &str,
         provider: Option<&str>,
     ) -> Result<BoxStream<'static, Result<SearchUpdate>>>;
+
+    /// As [`Search::search`], with AO3 taking part in the fan-out: it is
+    /// slow and rate-limited, so it is left out unless asked for. A port
+    /// that makes no difference answers as [`Search::search`].
+    async fn search_including_ao3(
+        &self,
+        query: &str,
+        provider: Option<&str>,
+    ) -> Result<BoxStream<'static, Result<SearchUpdate>>> {
+        self.search(query, provider).await
+    }
 }
 
 /// Fetch a chapter's content on demand, under a deadline (`wf-sync`

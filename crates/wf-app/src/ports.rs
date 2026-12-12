@@ -24,7 +24,7 @@ use wf_sync::{CredentialsSource, EventBus, Sync};
 use wf_web::ports::job_kinds;
 use wf_web::ports::{
     CardSource, ContentOnDemand, EventStream, JobControl, JobRequest, JobView, Search, SearchCard,
-    SearchHit, SearchUpdate,
+    SearchEngine, SearchHit, SearchUpdate,
 };
 
 /// What metasearch is given besides the engines.
@@ -251,25 +251,69 @@ impl Search for Metasearch {
         query: &str,
         provider: Option<&str>,
     ) -> Result<BoxStream<'static, Result<SearchUpdate>>> {
+        self.run(query, provider, false).await
+    }
+
+    async fn search_including_ao3(
+        &self,
+        query: &str,
+        provider: Option<&str>,
+    ) -> Result<BoxStream<'static, Result<SearchUpdate>>> {
+        self.run(query, provider, true).await
+    }
+
+    fn engines(&self) -> Vec<SearchEngine> {
+        self.registry
+            .all()
+            .iter()
+            .filter(|engine| engine.descriptor().capabilities.search)
+            .map(|engine| {
+                let descriptor = engine.descriptor();
+                SearchEngine {
+                    provider: descriptor.provider.as_str().to_owned(),
+                    name: descriptor.display_name.clone(),
+                    disabled: self
+                        .settings
+                        .disabled
+                        .contains(descriptor.provider.as_str()),
+                    on_request: descriptor.provider == wf_core::ids::providers::AO3,
+                }
+            })
+            .collect()
+    }
+}
+
+impl Metasearch {
+    /// One query, fanned out; with AO3 only when asked.
+    async fn run(
+        &self,
+        query: &str,
+        provider: Option<&str>,
+        include_ao3: bool,
+    ) -> Result<BoxStream<'static, Result<SearchUpdate>>> {
         let service = self.service().await?;
         let mut request = SearchRequest::new(SearchQuery::new(query.to_owned()));
         if let Some(provider) = provider {
             request = request.restricting_to(BTreeSet::from([ProviderId::custom(provider)]));
         }
+        if include_ao3 {
+            request = request.including_ao3();
+        }
         let updates = service.search_with(&request).map(|event| {
             Ok(match event {
-                SearchEvent::Batch(batch) => SearchUpdate::Hits {
-                    provider: batch.provider.to_string(),
-                    // An engine that failed contributes nothing here; the
-                    // merged cards still arrive when every engine reported.
-                    hits: batch
-                        .outcome
-                        .as_deref()
-                        .unwrap_or_default()
-                        .iter()
-                        .map(hit_view)
-                        .collect(),
-                },
+                SearchEvent::Batch(batch) => {
+                    // An engine that failed says why; the merged cards still
+                    // arrive when every engine reported.
+                    let (hits, error) = match batch.outcome {
+                        Ok(hits) => (hits.iter().map(hit_view).collect(), None),
+                        Err(err) => (Vec::new(), Some(err.to_string())),
+                    };
+                    SearchUpdate::Hits {
+                        provider: batch.provider.to_string(),
+                        hits,
+                        error,
+                    }
+                }
                 SearchEvent::Merged(results) => SearchUpdate::Cards {
                     cards: results.cards.iter().map(card_view).collect(),
                 },

@@ -581,6 +581,8 @@ impl JobControl for FakeJobs {
 /// Canned metasearch fake.
 pub struct FakeSearch {
     updates: Mutex<Vec<SearchUpdate>>,
+    /// Whether a search asked for AO3.
+    pub ao3: std::sync::atomic::AtomicBool,
 }
 
 impl FakeSearch {
@@ -609,10 +611,12 @@ impl FakeSearch {
             ext_ids: json!({}),
         };
         Arc::new(Self {
+            ao3: std::sync::atomic::AtomicBool::new(false),
             updates: Mutex::new(vec![
                 SearchUpdate::Hits {
                     provider: "royalroad".to_owned(),
                     hits: vec![hit],
+                    error: None,
                 },
                 SearchUpdate::Cards { cards: vec![card] },
             ]),
@@ -630,6 +634,15 @@ impl Search for FakeSearch {
         let updates = self.updates.lock().expect("no poisoning").clone();
         assert!(!query.is_empty());
         Ok(futures::stream::iter(updates.into_iter().map(Ok)).boxed())
+    }
+
+    async fn search_including_ao3(
+        &self,
+        query: &str,
+        provider: Option<&str>,
+    ) -> Result<BoxStream<'static, Result<SearchUpdate>>> {
+        self.ao3.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.search(query, provider).await
     }
 }
 
@@ -695,4 +708,18 @@ pub async fn mark_read(app: &TestApp, chapter_id: i64) {
         .mark_read(ChapterId(chapter_id), Timestamp::now())
         .await
         .expect("mark read");
+}
+
+impl FakeSearch {
+    /// Makes the next search report `provider` as having failed, and why.
+    pub fn fail(&self, provider: &str, why: &str) {
+        self.updates.lock().expect("no poisoning").insert(
+            0,
+            SearchUpdate::Hits {
+                provider: provider.to_owned(),
+                hits: Vec::new(),
+                error: Some(why.to_owned()),
+            },
+        );
+    }
 }
