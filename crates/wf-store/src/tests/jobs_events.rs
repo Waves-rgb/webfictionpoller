@@ -112,6 +112,36 @@ async fn enqueue_new_reports_insertion_and_reschedule_keeps_attempts() {
 }
 
 #[tokio::test]
+async fn give_up_dead_letters_a_running_job_at_once() {
+    let t = test_store().await;
+    let id = t
+        .store
+        .jobs()
+        .enqueue(&job("fetch_content", Some(uniq("dead")), 0, 100), ts(122))
+        .await
+        .unwrap();
+    let claimed = t.store.jobs().claim("w1", ts(123)).await.unwrap().unwrap();
+    assert_eq!(claimed.id, id);
+
+    // A failure no retry can fix skips the ladder entirely.
+    assert!(
+        t.store
+            .jobs()
+            .give_up(id, "chapter is gone", ts(123))
+            .await
+            .unwrap()
+    );
+    let dead = t.store.jobs().get(id).await.unwrap().unwrap();
+    assert_eq!(dead.state, crate::JobState::Dead);
+    assert_eq!(dead.attempts, dead.max_attempts);
+    assert_eq!(dead.last_error, "chapter is gone");
+    assert!(
+        !t.store.jobs().give_up(id, "again", ts(124)).await.unwrap(),
+        "a dead job is no longer running"
+    );
+}
+
+#[tokio::test]
 async fn claim_respects_priority_due_time_and_completion() {
     let t = test_store().await;
     let _late = t
