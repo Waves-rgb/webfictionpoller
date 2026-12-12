@@ -8,43 +8,37 @@ license.workspace = true
 description = "HTTP layer: API v2, v1 compatibility, auth, SSE, OPDS, OPML"
 
 [dependencies]
-aes-gcm.workspace = true
+async-trait.workspace = true
 argon2.workspace = true
-axum-extra.workspace = true
 axum.workspace = true
 base64.workspace = true
 bcrypt.workspace = true
 bytes.workspace = true
 futures.workspace = true
-http-body-util.workspace = true
 http.workspace = true
+http-body-util.workspace = true
+hyper-util = { workspace = true, features = ["server", "server-graceful", "service"] }
 hyper.workspace = true
-jiff.workspace = true
 quick-xml.workspace = true
 rand.workspace = true
-secrecy.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+sqlx.workspace = true
 subtle.workspace = true
 tokio-stream.workspace = true
 tokio-util.workspace = true
 tokio.workspace = true
 tower-http.workspace = true
-tower.workspace = true
+tower = { workspace = true, features = ["util"] }
 tracing.workspace = true
 url.workspace = true
 uuid.workspace = true
 wf-content.workspace = true
 wf-core.workspace = true
-wf-engine.workspace = true
-wf-search.workspace = true
 wf-store.workspace = true
-wf-sync.workspace = true
-wf-ui.workspace = true
 
 [dev-dependencies]
-tokio.workspace = true
 tempfile.workspace = true
 
 [lints]

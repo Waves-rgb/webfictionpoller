@@ -1,0 +1,340 @@
+//! Admin endpoints: engine health, jobs, settings, users, tokens and the
+//! sync-account status views.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use axum::Json;
+use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use serde::Deserialize;
+use serde_json::json;
+use wf_core::ids::UserId;
+use wf_core::time::Timestamp;
+use wf_core::Error;
+use wf_core::Result as CoreResult;
+
+use crate::error::ApiError;
+use crate::middleware::RequiredAuth;
+use crate::state::WebState;
+
+/// Per-engine aggregate over every enabled source (internal accumulator;
+/// timestamps stay numeric until rendering).
+#[derive(Debug, Clone)]
+struct EngineAccumulator {
+    sources: i64,
+    healthy: i64,
+    failing: i64,
+    throttled: i64,
+    last_error: Option<String>,
+    last_ok_at: Option<Timestamp>,
+}
+
+/// The rendered engine health row.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct EngineHealth {
+    /// Engine id.
+    pub provider: String,
+    /// Enabled sources at this engine.
+    pub sources: i64,
+    /// Sources whose last poll succeeded.
+    pub healthy: i64,
+    /// Sources currently failing.
+    pub failing: i64,
+    /// Sources waiting because of rate limits or blocks.
+    pub throttled: i64,
+    /// Last error text seen for this engine (diagnostics).
+    pub last_error: Option<String>,
+    /// Most recent successful poll across the engine's sources.
+    pub last_ok_at: Option<String>,
+}
+
+/// `GET /api/v2/admin/engines` — per-engine health over enabled sources.
+///
+/// Reads every enabled source once (through the scheduler's `due` query with
+/// a far-future bound — the store exposes no plain "all sources" listing).
+pub async fn engines(State(state): State<Arc<WebState>>) -> Result<Response, ApiError> {
+    let list = engine_list(&state).await.map_err(ApiError::from)?;
+    Ok((StatusCode::OK, Json(json!({ "engines": list }))).into_response())
+}
+
+/// The per-engine aggregate used by the v2 admin route and the v1
+/// provider-metrics shim.
+pub(crate) async fn engine_list(state: &WebState) -> CoreResult<Vec<EngineHealth>> {
+    let far_future = Timestamp::from_secs(i64::MAX / 2);
+    let sources = state.store.sources().due(far_future, 10_000).await?;
+    let mut engines: HashMap<String, EngineAccumulator> = HashMap::new();
+    for source in &sources {
+        let entry = engines
+            .entry(source.provider.clone())
+            .or_insert_with(|| EngineAccumulator {
+                sources: 0,
+                healthy: 0,
+                failing: 0,
+                throttled: 0,
+                last_error: None,
+                last_ok_at: None,
+            });
+        entry.sources += 1;
+        match source.health {
+            wf_store::SourceHealth::Ok => entry.healthy += 1,
+            wf_store::SourceHealth::RateLimited | wf_store::SourceHealth::Blocked => {
+                entry.throttled += 1;
+            }
+            _ => entry.failing += 1,
+        }
+        if !source.last_error.is_empty() {
+            entry.last_error = Some(source.last_error.clone());
+        }
+        if source.last_ok_at.is_some_and(|at| entry.last_ok_at.is_none_or(|prev| at > prev)) {
+            entry.last_ok_at = source.last_ok_at;
+        }
+    }
+    let mut list: Vec<EngineHealth> = engines
+        .into_iter()
+        .map(|(provider, acc)| EngineHealth {
+            provider,
+            sources: acc.sources,
+            healthy: acc.healthy,
+            failing: acc.failing,
+            throttled: acc.throttled,
+            last_error: acc.last_error,
+            last_ok_at: acc.last_ok_at.map(Timestamp::to_rfc3339),
+        })
+        .collect();
+    list.sort_by(|a, b| a.provider.cmp(&b.provider));
+    Ok(list)
+}
+
+/// `GET /api/v2/admin/jobs` — recent jobs through the `JobControl` port.
+pub async fn jobs(
+    State(state): State<Arc<WebState>>,
+    Query(params): Query<JobsParams>,
+) -> Result<Response, ApiError> {
+    let port = state
+        .ports
+        .jobs
+        .clone()
+        .ok_or_else(|| ApiError::port_unavailable("JobControl"))?;
+    let limit = params.limit.unwrap_or(50).clamp(1, 500);
+    let views = port
+        .list(usize::try_from(limit).unwrap_or(500))
+        .await
+        .map_err(ApiError::from)?;
+    Ok((StatusCode::OK, Json(json!({ "jobs": views }))).into_response())
+}
+
+/// Job list parameters.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct JobsParams {
+    /// Maximum rows (1..=500, default 50).
+    pub limit: Option<i64>,
+}
+
+/// `GET /api/v2/admin/settings` — every settings row.
+pub async fn settings(State(state): State<Arc<WebState>>) -> Result<Response, ApiError> {
+    let rows = state
+        .store
+        .settings()
+        .list()
+        .await
+        .map_err(ApiError::from)?;
+    let map: serde_json::Map<String, serde_json::Value> = rows
+        .into_iter()
+        .map(|(key, value)| (key, serde_json::Value::from(value)))
+        .collect();
+    Ok((StatusCode::OK, Json(json!({ "settings": map }))).into_response())
+}
+
+/// Body of `PUT /api/v2/admin/settings`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct PutSettingBody {
+    /// Setting key.
+    pub key: String,
+    /// Setting value.
+    pub value: String,
+}
+
+/// `PUT /api/v2/admin/settings` — writes one setting. `data_version:*` keys
+/// are reserved and rejected (they are maintained by mutations).
+pub async fn put_setting(
+    State(state): State<Arc<WebState>>,
+    Json(body): Json<PutSettingBody>,
+) -> Result<Response, ApiError> {
+    if body.key.is_empty() || body.key.len() > 256 {
+        return Err(ApiError::invalid_input("setting key must be 1..256 bytes"));
+    }
+    if body.key.starts_with("data_version:") {
+        return Err(ApiError::invalid_input(
+            "data_version keys are maintained automatically",
+        ));
+    }
+    state
+        .store
+        .settings()
+        .set(&body.key, &body.value)
+        .await
+        .map_err(ApiError::from)?;
+    Ok((StatusCode::OK, Json(json!({ "ok": true }))).into_response())
+}
+
+/// `DELETE /api/v2/admin/settings/{key}`.
+pub async fn delete_setting(
+    State(state): State<Arc<WebState>>,
+    Path(key): Path<String>,
+) -> Result<Response, ApiError> {
+    if key.starts_with("data_version:") {
+        return Err(ApiError::invalid_input(
+            "data_version keys are maintained automatically",
+        ));
+    }
+    let existed = state
+        .store
+        .settings()
+        .delete(&key)
+        .await
+        .map_err(ApiError::from)?;
+    if !existed {
+        return Err(ApiError::from(Error::NotFound(format!("setting {key}"))));
+    }
+    Ok((StatusCode::OK, Json(json!({ "ok": true }))).into_response())
+}
+
+/// `GET /api/v2/admin/users` — the known accounts. The product is
+/// single-user; the store exposes `count` and per-id lookups only, so this
+/// lists the authenticated user plus the total (a full account list needs a
+/// `Users::list` that wf-store does not have yet).
+pub async fn users(
+    State(state): State<Arc<WebState>>,
+    auth: RequiredAuth,
+) -> Result<Response, ApiError> {
+    let total = state.store.users().count().await.map_err(ApiError::from)?;
+    let user = state
+        .store
+        .users()
+        .get(auth.0.user_id())
+        .await
+        .map_err(ApiError::from)?
+        .ok_or_else(|| ApiError::from(Error::NotFound("user".to_owned())))?;
+    Ok((
+        StatusCode::OK,
+        Json(json!({
+            "users": [crate::dto::UserDto::from_row(&user)],
+            "total": total,
+        })),
+    )
+        .into_response())
+}
+
+/// `GET /api/v2/tokens` — the caller's active API tokens (never hashes).
+pub async fn list_tokens(
+    State(state): State<Arc<WebState>>,
+    auth: RequiredAuth,
+) -> Result<Response, ApiError> {
+    let rows = state
+        .store
+        .tokens()
+        .list_for_user(auth.0.user_id())
+        .await
+        .map_err(ApiError::from)?;
+    Ok((
+        StatusCode::OK,
+        Json(json!({
+            "tokens": rows.iter().map(crate::dto::TokenDto::from_row).collect::<Vec<_>>(),
+        })),
+    )
+        .into_response())
+}
+
+/// Body of `POST /api/v2/tokens`.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct IssueTokenBody {
+    /// Display label.
+    #[serde(default)]
+    pub label: String,
+    /// Device id for client identification.
+    #[serde(default)]
+    pub device_id: String,
+}
+
+/// `POST /api/v2/tokens` — issues a bearer token; the plaintext is returned
+/// exactly once.
+pub async fn issue_token(
+    State(state): State<Arc<WebState>>,
+    auth: RequiredAuth,
+    Json(body): Json<IssueTokenBody>,
+) -> Result<Response, ApiError> {
+    let (plaintext, id) = crate::auth::token::issue(
+        &state.store,
+        auth.0.user_id(),
+        &body.label,
+        &body.device_id,
+        &state.config,
+        Timestamp::now(),
+    )
+    .await
+    .map_err(ApiError::from)?;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "id": id,
+            "token": plaintext,
+            "note": "store it now; it is never shown again",
+        })),
+    )
+        .into_response())
+}
+
+/// `DELETE /api/v2/tokens/{id}` — revokes an own token; foreign or unknown
+/// ids answer `404` (indistinguishable).
+pub async fn revoke_token(
+    State(state): State<Arc<WebState>>,
+    auth: RequiredAuth,
+    Path(id): Path<i64>,
+) -> Result<Response, ApiError> {
+    let user_id: UserId = auth.0.user_id();
+    let revoked = crate::auth::token::revoke_own(&state.store, user_id, id, Timestamp::now())
+        .await
+        .map_err(ApiError::from)?;
+    if !revoked {
+        return Err(ApiError::from(Error::NotFound(format!("token {id}"))));
+    }
+    Ok((StatusCode::OK, Json(json!({ "ok": true }))).into_response())
+}
+
+/// `GET /api/v2/sync/accounts` — connected external accounts (no secrets).
+pub async fn sync_accounts(State(state): State<Arc<WebState>>) -> Result<Response, ApiError> {
+    let accounts = state
+        .store
+        .sync()
+        .accounts()
+        .await
+        .map_err(ApiError::from)?;
+    Ok((
+        StatusCode::OK,
+        Json(json!({
+            "accounts": accounts.iter().map(crate::dto::SyncAccountDto::from_row).collect::<Vec<_>>(),
+        })),
+    )
+        .into_response())
+}
+
+/// `GET /api/v2/sync/accounts/{id}`.
+pub async fn sync_account(
+    State(state): State<Arc<WebState>>,
+    Path(id): Path<i64>,
+) -> Result<Response, ApiError> {
+    let account = state
+        .store
+        .sync()
+        .account_get(id)
+        .await
+        .map_err(ApiError::from)?
+        .ok_or_else(|| ApiError::from(Error::NotFound(format!("sync account {id}"))))?;
+    Ok((
+        StatusCode::OK,
+        Json(json!({ "account": crate::dto::SyncAccountDto::from_row(&account) })),
+    )
+        .into_response())
+}
