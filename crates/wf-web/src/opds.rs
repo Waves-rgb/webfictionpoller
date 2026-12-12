@@ -63,29 +63,38 @@ pub fn router(state: &Arc<WebState>) -> axum::Router<Arc<WebState>> {
         ))
 }
 
-/// OPDS auth: bearer or Basic; open while no users exist; otherwise `401`
-/// with the Basic challenge (e-readers do not speak JSON).
+/// OPDS auth: bearer, session cookie or Basic; open while no users exist;
+/// otherwise `401` with the Basic challenge (e-readers do not speak JSON).
+/// Wrong Basic credentials count against the login throttle and are
+/// remembered when right, so a reader's next request costs nothing.
 async fn opds_auth(
     State(state): State<Arc<WebState>>,
     req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
-    let headers = req.headers().clone();
     if !state.users_exist() {
         return next.run(req).await;
     }
-    let now = Timestamp::now();
-    let ok = if crate::auth::bearer_from_header(&headers).is_some() {
-        matches!(
-            crate::auth::resolve_principal(&state.store, &headers, &state.config, now).await,
-            Ok(Some(_))
+    let headers = req.headers().clone();
+    let address = state.client_address(
+        &headers,
+        req.extensions()
+            .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+            .map(|connect| connect.0),
+    );
+    let ok = matches!(
+        crate::auth::resolve_principal(
+            &state.store,
+            &headers,
+            &state.config,
+            &state.auth,
+            &address,
+            Timestamp::now(),
+            true,
         )
-    } else {
-        matches!(
-            crate::auth::verify_basic(&state.store, &headers, now).await,
-            Ok(Some(_))
-        )
-    };
+        .await,
+        Ok(Some(_))
+    );
     if ok {
         return next.run(req).await;
     }

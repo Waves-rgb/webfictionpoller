@@ -7,7 +7,7 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use axum::Json;
+use crate::web_json::Json;
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -30,7 +30,7 @@ pub struct SetupBody {
 }
 
 /// `POST /api/v2/setup` — creates the first user and logs them in. Only
-/// works while no user exists; `409` afterwards.
+/// works while no user exists; `409` afterwards, whoever asks second.
 pub async fn setup(
     State(state): State<Arc<WebState>>,
     _connect_info: Option<axum::Extension<ConnectInfo<SocketAddr>>>,
@@ -40,13 +40,8 @@ pub async fn setup(
     let now = Timestamp::now();
     let user_id = crate::auth::setup_first_user(&state.store, &body.username, &body.password, now)
         .await
-        .map_err(|err| match err {
-            Error::InvalidInput(msg) if msg.contains("setup already") => {
-                ApiError::conflict("setup already completed")
-            }
-            Error::InvalidInput(msg) => ApiError::invalid_input(msg),
-            other => ApiError::from(other),
-        })?;
+        .map_err(ApiError::from)?
+        .ok_or_else(|| ApiError::conflict("setup already completed"))?;
     state.mark_users_exist();
 
     // Log the first user in right away (the legacy setup page did too).
@@ -76,7 +71,7 @@ pub async fn login(
 ) -> Result<Response, ApiError> {
     let address = state.client_address(&headers, connect_info.map(|c| (c.0).0));
     let now = Timestamp::now();
-    match state.login_throttle.check(&body.username, &address, now) {
+    match state.auth.throttle.check(&body.username, &address, now) {
         Throttle::Locked(seconds) => {
             return Err(ApiError::rate_limited(
                 "too many failed logins; wait before retrying",
@@ -86,16 +81,23 @@ pub async fn login(
         Throttle::Allowed => {}
     }
 
-    let user = crate::auth::verify_login(&state.store, &body.username, &body.password, now)
-        .await
-        .map_err(ApiError::from)?;
+    let user = crate::auth::verify_login(
+        &state.store,
+        &body.username,
+        &body.password,
+        &state.auth.burn,
+        now,
+    )
+    .await
+    .map_err(ApiError::from)?;
     let Some(user) = user else {
         state
-            .login_throttle
+            .auth
+            .throttle
             .record_failure(&body.username, &address, &state.config, now);
         return Err(ApiError::unauthenticated("invalid credentials"));
     };
-    state.login_throttle.clear(&body.username, &address);
+    state.auth.throttle.clear(&body.username, &address);
 
     let session = crate::auth::session::create(&state.store, user.id, now, &state.config)
         .await

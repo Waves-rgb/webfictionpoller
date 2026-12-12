@@ -480,20 +480,27 @@ async fn auth_login(
     let address = state.client_address(&headers, connect_info.map(|info| (info.0).0));
     let now = Timestamp::now();
     if let crate::auth::Throttle::Locked(seconds) =
-        state.login_throttle.check(&body.username, &address, now)
+        state.auth.throttle.check(&body.username, &address, now)
     {
         return Err(ApiError::rate_limited("too many failed logins", seconds));
     }
-    let Some(user) = crate::auth::verify_login(&state.store, &body.username, &body.password, now)
-        .await
-        .map_err(ApiError::from)?
+    let Some(user) = crate::auth::verify_login(
+        &state.store,
+        &body.username,
+        &body.password,
+        &state.auth.burn,
+        now,
+    )
+    .await
+    .map_err(ApiError::from)?
     else {
         state
-            .login_throttle
+            .auth
+            .throttle
             .record_failure(&body.username, &address, &state.config, now);
         return Err(ApiError::unauthenticated("invalid credentials"));
     };
-    state.login_throttle.clear(&body.username, &address);
+    state.auth.throttle.clear(&body.username, &address);
     let (plaintext, token_id) =
         crate::auth::token::issue(&state.store, user.id, "v1 login", "", &state.config, now)
             .await
@@ -544,10 +551,16 @@ async fn auth_logout(
         (&auth.0, bearer_plaintext(&headers))
     {
         // Only revoke when the presented token is really this row.
-        let verified =
-            crate::auth::token::verify(&state.store, &plaintext, &state.config, Timestamp::now())
-                .await
-                .map_err(ApiError::from)?;
+        let verified = crate::auth::token::verify(
+            &state.store,
+            &plaintext,
+            &state.config,
+            &state.auth,
+            &state.client_address(&headers, None),
+            Timestamp::now(),
+        )
+        .await
+        .map_err(ApiError::from)?;
         if let Some(verified) = verified
             && verified.id == *token_id
         {

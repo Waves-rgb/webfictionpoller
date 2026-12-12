@@ -145,3 +145,47 @@ async fn events_without_last_event_id_start_live_only() {
     assert_eq!(events[0].0, seq.to_string());
     assert_ne!(events[0].0, "1");
 }
+
+/// Routine news is a signal: sent live, never recorded. It must not carry
+/// an `id:`, or the browser would reconnect with `Last-Event-ID: 0` and be
+/// sent the whole history.
+#[tokio::test]
+async fn a_signal_is_sent_live_without_an_id() {
+    let app = app().await;
+    let (cookie, csrf) = setup(&app, "owner", "pw").await;
+    let token = bearer_token(&app, &cookie, &csrf).await;
+    app.events
+        .emit(&Event::new(
+            EventKind::LibraryChanged,
+            serde_json::json!({}),
+        ))
+        .await;
+
+    let response = app
+        .request_headers("GET", "/api/v2/events", &[auth_header(&token)])
+        .await;
+    app.events.signal(&Event::new(
+        EventKind::JobChanged,
+        serde_json::json!({ "state": "queued" }),
+    ));
+
+    let events = collect_events(response, 1, Duration::from_millis(1500)).await;
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].0, "", "a signal has no id line");
+    assert_eq!(events[0].1, "job_changed");
+    assert!(events[0].2.contains("\"seq\":null"), "{}", events[0].2);
+
+    // It left no trace to replay.
+    let replayed = app
+        .request_headers(
+            "GET",
+            "/api/v2/events",
+            &[auth_header(&token), ("Last-Event-ID", "0".to_owned())],
+        )
+        .await;
+    let events = collect_events(replayed, 1, Duration::from_millis(600)).await;
+    assert_eq!(
+        events[0].1, "library_changed",
+        "only what was recorded replays"
+    );
+}

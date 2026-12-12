@@ -33,6 +33,10 @@ pub struct EventsParams {
 /// to `?after=`), then follow live. A request without `Last-Event-ID`
 /// starts from the latest recorded sequence (live only). Each message is
 /// `id: <seq>`, `event: <kind>`, `data: <json>`.
+///
+/// An event with `seq == 0` is a signal: sent live and never recorded, so it
+/// cannot be replayed and must not become the client's `Last-Event-ID`. It
+/// goes out without an `id:` line (
 pub async fn events(
     State(state): State<Arc<WebState>>,
     headers: HeaderMap,
@@ -68,23 +72,28 @@ pub async fn events(
         .into_response())
 }
 
-/// Renders one domain event as an SSE frame.
+/// Renders one domain event as an SSE frame. A signal (`seq == 0`) carries
+/// no `id:` line: were it to, the browser would reconnect with
+/// `Last-Event-ID: 0` and be sent the whole recorded history.
 fn event_to_sse(event: &Event) -> SseEvent {
-    SseEvent::default()
-        .id(event.seq.to_string())
-        .event(event.kind.as_str())
-        .data(
-            json!({
-                "seq": event.seq,
-                "at": event.at.to_rfc3339(),
-                "kind": event.kind.as_str(),
-                "work_id": event.work_id.map(|id| id.0),
-                "source_id": event.source_id.map(|id| id.0),
-                "chapter_id": event.chapter_id.map(|id| id.0),
-                "data": event.data,
-            })
-            .to_string(),
-        )
+    let frame = SseEvent::default().event(event.kind.as_str());
+    let frame = if event.seq == 0 {
+        frame
+    } else {
+        frame.id(event.seq.to_string())
+    };
+    frame.data(
+        json!({
+            "seq": if event.seq == 0 { None } else { Some(event.seq) },
+            "at": event.at.to_rfc3339(),
+            "kind": event.kind.as_str(),
+            "work_id": event.work_id.map(|id| id.0),
+            "source_id": event.source_id.map(|id| id.0),
+            "chapter_id": event.chapter_id.map(|id| id.0),
+            "data": event.data,
+        })
+        .to_string(),
+    )
 }
 
 /// Decrements the SSE gauge when a stream ends (client disconnect or

@@ -177,7 +177,6 @@ pub async fn export(state: &WebState) -> Result<Backup> {
         .list()
         .await?
         .into_iter()
-        .filter(|(key, _)| !key.starts_with("data_version:"))
         .map(|(key, value)| BackupSetting { key, value })
         .collect();
     Ok(Backup {

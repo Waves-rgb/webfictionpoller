@@ -21,7 +21,7 @@ pub fn router(state: &Arc<WebState>) -> axum::Router<Arc<WebState>> {
         .route("/{key}", axum::routing::get(get_image))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
-            crate::middleware::require_auth,
+            crate::middleware::require_auth_or_basic,
         ))
 }
 

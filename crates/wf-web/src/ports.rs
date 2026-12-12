@@ -38,10 +38,14 @@ use wf_store::JobState;
 /// Live event subscription (SSE `/api/v2/events`).
 #[async_trait]
 pub trait EventStream: Send + Sync + 'static {
-    /// A stream of events with `seq > after` — first the persisted replay
+    /// A stream of events — first the persisted replay after `after`
     /// (ascending), then live events as they happen — ending only on
-    /// shutdown or disconnect. The stream never errors; failures to read the
-    /// store simply end it.
+    /// shutdown or disconnect. The stream never errors; failures to read
+    /// the store simply end it.
+    ///
+    /// An event with `seq == 0` is a signal: routine news the source sends
+    /// live and never records. It has no position, so it must be forwarded
+    /// whatever `after` is, exactly once.
     fn subscribe(&self, after: i64) -> BoxStream<'static, wf_core::events::Event>;
 
     /// The latest recorded sequence number (what a fresh client should

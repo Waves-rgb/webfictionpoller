@@ -636,8 +636,9 @@ async fn admin_settings_engines_and_users() {
     let body = read_json(get).await;
     assert_eq!(body["settings"]["archive_all"], json!("true"));
 
-    // data_version keys are reserved.
-    let reserved = app
+    // ETag versions are not settings: an ordinary key of that shape is
+    // just a setting, and cannot touch them.
+    let harmless = app
         .request_json(
             "PUT",
             "/api/v2/admin/settings",
@@ -645,7 +646,22 @@ async fn admin_settings_engines_and_users() {
             &[auth_header(&token)],
         )
         .await;
-    assert_eq!(reserved.status(), axum::http::StatusCode::BAD_REQUEST);
+    assert_eq!(harmless.status(), axum::http::StatusCode::OK);
+    let before = app.state.store.versions().get("library").await.unwrap();
+    let bump = app
+        .request_json(
+            "PUT",
+            "/api/v2/admin/settings",
+            json!({ "key": "reader", "value": "1" }),
+            &[auth_header(&token)],
+        )
+        .await;
+    assert_eq!(bump.status(), axum::http::StatusCode::OK);
+    assert_eq!(
+        app.state.store.versions().get("library").await.unwrap(),
+        before,
+        "a setting does not move an ETag version"
+    );
 
     // Engines aggregate over enabled sources.
     let (_w, source) = seed_work(&app, "Engine Work", Kind::Text).await;

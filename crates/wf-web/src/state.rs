@@ -8,7 +8,7 @@ use axum::Router;
 use wf_content::blob::BlobStore;
 use wf_store::Store;
 
-use crate::auth::LoginThrottle;
+use crate::auth::AuthGuards;
 use crate::config::WebConfig;
 use crate::metrics::Metrics;
 use crate::ports::Ports;
@@ -31,8 +31,9 @@ pub struct WebState {
     pub metrics: Arc<Metrics>,
     /// When this instance started (for `/api/v1/meta` and uptime).
     pub started_at: wf_core::time::Timestamp,
-    /// Login throttling state (per account and address).
-    pub login_throttle: LoginThrottle,
+    /// What a bad credential may cost, and how often: login throttling,
+    /// the legacy-token gate, remembered Basic credentials.
+    pub auth: AuthGuards,
     /// Cached `users.count() > 0` — the first-run gate. Refreshed by setup
     /// and login; avoids a query on every request.
     users_exist: AtomicBool,
@@ -52,7 +53,7 @@ impl WebState {
         let users_exist = store.users().count().await? > 0;
         let state = Arc::new(Self {
             users_exist: AtomicBool::new(users_exist),
-            login_throttle: LoginThrottle::new(),
+            auth: AuthGuards::default(),
             started_at: wf_core::time::Timestamp::now(),
             metrics: Metrics::new(),
             router: OnceLock::new(),

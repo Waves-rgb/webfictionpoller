@@ -290,7 +290,8 @@ async fn bearer_token_verifies_and_is_upgraded_from_bcrypt() {
     // Simulate an imported legacy token: bcrypt hash in both columns.
     let plaintext = format!("wfp_{}", "a".repeat(64));
     let legacy_hash = bcrypt::hash(&plaintext, 4).expect("hash");
-    app.state
+    let legacy_id = app
+        .state
         .store
         .tokens()
         .issue(
@@ -325,17 +326,20 @@ async fn bearer_token_verifies_and_is_upgraded_from_bcrypt() {
         .expect("upgraded row");
     assert_eq!(upgraded.user_id, user.id);
     assert!(upgraded.legacy_bcrypt.is_none());
-
-    // The legacy row is revoked (replaced, not duplicated).
-    let legacy_row = app
-        .state
-        .store
-        .tokens()
-        .by_hash(&legacy_hash)
-        .await
-        .expect("lookup")
-        .expect("legacy row");
-    assert!(legacy_row.revoked_at.is_some());
+    // Upgraded in place: the client's token keeps its row, id and label.
+    assert_eq!(upgraded.id, legacy_id);
+    assert_eq!(upgraded.label, "imported");
+    assert!(upgraded.revoked_at.is_none());
+    assert!(
+        app.state
+            .store
+            .tokens()
+            .list_legacy_active()
+            .await
+            .expect("legacy list")
+            .is_empty(),
+        "nothing is left to bcrypt-compare"
+    );
 
     // ...and the plaintext keeps working through the new row.
     let again = app

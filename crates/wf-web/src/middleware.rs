@@ -1,6 +1,6 @@
 //! Request middleware: metrics tracking, security headers, authentication
-//! (session/bearer with CSRF double-submit and the first-run setup gate),
-//! and helpers for the OPDS Basic/bearer gate.
+//! (bearer, session with CSRF double-submit, HTTP Basic where a reader needs
+//! it, behind the first-run setup gate).
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -12,7 +12,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use subtle::ConstantTimeEq;
 
-use crate::auth::{Principal, bearer_from_header};
+use crate::auth::Principal;
 use crate::error::{ApiError, code};
 use crate::state::WebState;
 
@@ -111,9 +111,10 @@ pub(crate) fn setup_needed_response(
     ApiError::setup_required().into_response()
 }
 
-/// Reads the client's CSRF token: `X-CSRF-Token` header, `csrf_token` query
-/// parameter, or a `csrf_token` field of the JSON/form body (the body is
-/// buffered and re-attached so handlers still see it).
+/// Reads the client's CSRF token: the `X-CSRF-Token` header, or a
+/// `csrf_token` field of the JSON/form body (the body is buffered and
+/// re-attached so handlers still see it). Not the query string: a URL is
+/// kept in histories, logs and `Referer` headers.
 async fn csrf_token_from_request(
     req: &mut Request<Body>,
     limit: usize,
@@ -124,19 +125,6 @@ async fn csrf_token_from_request(
         .and_then(|v| v.to_str().ok())
     {
         return Ok(Some(value.to_owned()));
-    }
-    if let Some(query) = req.uri().query() {
-        let from_query = query.split('&').find_map(|pair| {
-            pair.split_once('=')
-                .filter(|(name, _)| *name == "csrf_token")
-                .map(|(_, value)| value)
-        });
-        if let Some(value) = from_query {
-            let decoded = urldecode(value);
-            if !decoded.is_empty() {
-                return Ok(Some(decoded));
-            }
-        }
     }
     // Body peek (JSON or form field). The original body is consumed and
     // rebuilt byte-for-byte.
@@ -210,67 +198,75 @@ fn csrf_matches(expected: &str, provided: &str) -> bool {
     expected.len() == provided.len() && bool::from(expected.as_bytes().ct_eq(provided.as_bytes()))
 }
 
-/// `/api/v2` authentication: setup gate, bearer or session resolution,
-/// sliding session renewal, CSRF enforcement on cookie mutations.
-pub async fn require_auth(
-    State(state): State<Arc<WebState>>,
+/// The request's client address, for throttling.
+fn address_of(state: &WebState, req: &Request<Body>) -> String {
+    state.client_address(
+        req.headers(),
+        req.extensions()
+            .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+            .map(|connect| connect.0),
+    )
+}
+
+/// Setup gate, then credentials: bearer, session cookie, and — when
+/// `basic` is set — HTTP Basic last (the `/img` and `/opds` routes that
+/// e-readers use). Then CSRF for cookie sessions on mutations.
+///
+/// A session that was renewed on the way gets its cookie re-issued on the
+/// response, so the browser's `Max-Age` slides with the server's.
+async fn authenticate(
+    state: Arc<WebState>,
     req: Request<Body>,
     next: Next,
+    credentials: Credentials,
 ) -> Response {
     let method = req.method().clone();
     let headers = req.headers().clone();
 
-    // First-run gate (re-check once when redirecting pages — cheap).
-    if !state.users_exist() && state.config.redirects.redirects() {
+    // First-run gate (re-checked when a redirect is about to say so).
+    if !state.users_exist() && !credentials.legacy_api && state.config.redirects.redirects() {
         let _ = state.refresh_users_exist().await;
     }
     if !state.users_exist() {
-        return setup_needed_response(&state, &method, &headers);
-    }
-
-    let now = wf_core::time::Timestamp::now();
-    let mut principal: Option<Principal> = None;
-    let mut renewed = false;
-
-    if let Some(token) = bearer_from_header(&headers) {
-        principal = match crate::auth::token::verify(&state.store, &token, &state.config, now).await
-        {
-            Ok(Some(verified)) => Some(Principal::Token {
-                user_id: verified.user_id,
-                token_id: verified.id,
-            }),
-            Ok(None) => None,
-            Err(err) => return ApiError::from(err).into_response(),
+        return if credentials.legacy_api {
+            ApiError::setup_required().into_response()
+        } else {
+            setup_needed_response(&state, &method, &headers)
         };
-    } else if let Ok(Some(session)) =
-        crate::auth::session::resolve(&state.store, &headers, &state.config, now).await
-    {
-        // Sliding expiry: renew at most once per renewal interval.
-        renewed =
-            match crate::auth::session::renew_if_due(&state.store, &session, &state.config, now)
-                .await
-            {
-                Ok(expires_at) => expires_at != session.expires_at,
-                Err(err) => return ApiError::from(err).into_response(),
-            };
-        principal = Some(Principal::Session {
-            user_id: session.user_id,
-            token_hash: session.token_hash,
-            csrf_token: session.csrf_token,
-        });
     }
 
-    let Some(principal) = principal else {
-        return unauthenticated_response(&state, &method, &headers);
+    let address = address_of(&state, &req);
+    let resolved = crate::auth::resolve_principal(
+        &state.store,
+        &headers,
+        &state.config,
+        &state.auth,
+        &address,
+        wf_core::time::Timestamp::now(),
+        credentials.basic,
+    )
+    .await;
+    let resolved = match resolved {
+        Ok(Some(resolved)) => resolved,
+        Ok(None) => {
+            return if credentials.legacy_api {
+                ApiError::unauthenticated("sign in to continue").into_response()
+            } else {
+                unauthenticated_response(&state, &method, &headers)
+            };
+        }
+        Err(err) => return ApiError::from(err).into_response(),
     };
+    let renewed = resolved.renewed && !credentials.legacy_api;
+    let principal = resolved.principal;
+    let mut req = req;
 
     // CSRF double-submit: only for cookie sessions on mutating requests.
-    if principal.is_session() && is_mutating(&method) {
+    if principal.is_session() && is_mutating(&method) && !credentials.legacy_api {
         let expected = match &principal {
             Principal::Session { csrf_token, .. } => csrf_token.clone(),
             _ => String::new(),
         };
-        let mut req = req;
         let provided = match csrf_token_from_request(&mut req, state.config.max_body_bytes).await {
             Ok(token) => token,
             Err(err) => return err.into_response(),
@@ -279,16 +275,8 @@ pub async fn require_auth(
             Some(token) if csrf_matches(&expected, &token) => {}
             _ => return ApiError::csrf().into_response(),
         }
-        let mut req = req;
-        req.extensions_mut().insert(Authed(principal.clone()));
-        let mut response = next.run(req).await;
-        if renewed {
-            append_refreshed_cookie(&mut response, &state, &headers);
-        }
-        return response;
     }
 
-    let mut req = req;
     req.extensions_mut().insert(Authed(principal));
     let mut response = next.run(req).await;
     if renewed {
@@ -315,48 +303,72 @@ fn append_refreshed_cookie(response: &mut Response, state: &Arc<WebState>, heade
     }
 }
 
-/// `/api/v1` authentication: bearer or session, **no CSRF** (the legacy v1
-/// was exempt; its clients never send tokens). Falls back to JSON 401.
+/// Which credentials a route takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Credentials {
+    /// HTTP Basic as well (readers that cannot set a header).
+    pub basic: bool,
+    /// An API-only subtree (`/api/v1`): never redirects, never re-issues a
+    /// cookie, and — as the legacy v1 did — does not ask cookie sessions
+    /// for a CSRF token (the cookie is `SameSite=Lax`, which already keeps
+    /// it away from cross-site requests).
+    pub legacy_api: bool,
+}
+
+/// Authentication for the JSON API and the SSE routes: bearer or session.
+pub async fn require_auth(
+    State(state): State<Arc<WebState>>,
+    req: Request<Body>,
+    next: Next,
+) -> Response {
+    authenticate(
+        state,
+        req,
+        next,
+        Credentials {
+            basic: false,
+            legacy_api: false,
+        },
+    )
+    .await
+}
+
+/// Authentication for `/api/v1`: bearer or session, JSON answers only.
 pub async fn require_auth_v1(
     State(state): State<Arc<WebState>>,
     req: Request<Body>,
     next: Next,
 ) -> Response {
-    let method = req.method().clone();
-    let headers = req.headers().clone();
+    authenticate(
+        state,
+        req,
+        next,
+        Credentials {
+            basic: false,
+            legacy_api: true,
+        },
+    )
+    .await
+}
 
-    if !state.users_exist() {
-        return setup_needed_response(&state, &method, &headers);
-    }
-
-    let now = wf_core::time::Timestamp::now();
-    let principal = if let Some(token) = bearer_from_header(&headers) {
-        match crate::auth::token::verify(&state.store, &token, &state.config, now).await {
-            Ok(Some(verified)) => Some(Principal::Token {
-                user_id: verified.user_id,
-                token_id: verified.id,
-            }),
-            Ok(None) => None,
-            Err(err) => return ApiError::from(err).into_response(),
-        }
-    } else {
-        match crate::auth::session::resolve(&state.store, &headers, &state.config, now).await {
-            Ok(Some(session)) => Some(Principal::Session {
-                user_id: session.user_id,
-                token_hash: session.token_hash,
-                csrf_token: session.csrf_token,
-            }),
-            Ok(None) => None,
-            Err(err) => return ApiError::from(err).into_response(),
-        }
-    };
-
-    let Some(principal) = principal else {
-        return unauthenticated_response(&state, &method, &headers);
-    };
-    let mut req = req;
-    req.extensions_mut().insert(Authed(principal));
-    next.run(req).await
+/// The same for routes an e-reader opens without being able to set a
+/// header (`/img/{key}` from a downloaded page): HTTP Basic is accepted
+/// too, throttled and remembered like on `/opds`.
+pub async fn require_auth_or_basic(
+    State(state): State<Arc<WebState>>,
+    req: Request<Body>,
+    next: Next,
+) -> Response {
+    authenticate(
+        state,
+        req,
+        next,
+        Credentials {
+            basic: true,
+            legacy_api: false,
+        },
+    )
+    .await
 }
 
 /// Handler extractor: the resolved principal (inserted by the auth

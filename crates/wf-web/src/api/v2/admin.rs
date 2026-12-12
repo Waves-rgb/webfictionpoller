@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use axum::Json;
+use crate::web_json::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -159,19 +159,13 @@ pub struct PutSettingBody {
     pub value: String,
 }
 
-/// `PUT /api/v2/admin/settings` — writes one setting. `data_version:*` keys
-/// are reserved and rejected (they are maintained by mutations).
+/// `PUT /api/v2/admin/settings` — writes one setting.
 pub async fn put_setting(
     State(state): State<Arc<WebState>>,
     Json(body): Json<PutSettingBody>,
 ) -> Result<Response, ApiError> {
     if body.key.is_empty() || body.key.len() > 256 {
         return Err(ApiError::invalid_input("setting key must be 1..256 bytes"));
-    }
-    if body.key.starts_with("data_version:") {
-        return Err(ApiError::invalid_input(
-            "data_version keys are maintained automatically",
-        ));
     }
     state
         .store
@@ -187,11 +181,6 @@ pub async fn delete_setting(
     State(state): State<Arc<WebState>>,
     Path(key): Path<String>,
 ) -> Result<Response, ApiError> {
-    if key.starts_with("data_version:") {
-        return Err(ApiError::invalid_input(
-            "data_version keys are maintained automatically",
-        ));
-    }
     let existed = state
         .store
         .settings()

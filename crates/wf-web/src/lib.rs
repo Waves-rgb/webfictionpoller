@@ -53,6 +53,7 @@ pub mod ports;
 pub mod serve;
 pub mod state;
 pub mod util;
+pub mod web_json;
 
 pub use config::{AuthRedirects, WebConfig};
 pub use error::ApiError;

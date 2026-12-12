@@ -6,7 +6,9 @@ use subtle::ConstantTimeEq;
 use wf_core::Result;
 use wf_core::ids::UserId;
 use wf_core::time::Timestamp;
-use wf_store::{ApiToken, NewApiToken, Store};
+use wf_store::{ApiToken, Store};
+
+use super::guards::{AuthGuards, looks_like_a_token};
 
 use crate::config::WebConfig;
 use crate::util::sha256_hex;
@@ -27,22 +29,20 @@ pub struct VerifiedToken {
 /// Verifies a plaintext bearer token. Tokens expire per
 /// [`WebConfig::token_lifetime`]; revoked tokens never verify. An imported
 /// legacy token (bcrypt hash at rest) is verified by bcrypt comparison and
-/// transparently replaced with a SHA-256 row on first use.
+/// transparently replaced with its SHA-256 on first use, in place.
 pub async fn verify(
     store: &Store,
     plaintext: &str,
-    _config: &WebConfig,
+    config: &WebConfig,
+    guards: &AuthGuards,
+    address: &str,
     now: Timestamp,
 ) -> Result<Option<VerifiedToken>> {
-    if plaintext.is_empty() {
-        return Ok(None);
-    }
     let hash = sha256_hex(plaintext.as_bytes());
     if let Some(row) = store.tokens().by_hash(&hash).await? {
-        // The DB found the row by an indexed equality on the hash; confirm in
-        // constant time that the stored value is exactly the computed hash.
-        let matches = row.token_hash.as_bytes().ct_eq(hash.as_bytes());
-        if bool::from(matches) && row_is_live(&row, now) {
+        // Found by an indexed equality on the hash; say it in constant time
+        // too, so the answer never depends on a short-circuiting compare.
+        if bool::from(row.token_hash.as_bytes().ct_eq(hash.as_bytes())) && row_is_live(&row, now) {
             touch_throttled(store, &row, now).await?;
             return Ok(Some(VerifiedToken {
                 id: row.id,
@@ -53,39 +53,39 @@ pub async fn verify(
         return Ok(None);
     }
 
-    // Legacy path: imported tokens keep their bcrypt hash (copied verbatim in
-    // `legacy_bcrypt`; the importer also mirrors it into `token_hash`, which
-    // is why the SHA-256 lookup above misses). Verify each candidate with
-    // bcrypt and upgrade the match to a SHA-256 row on first use. The legacy
-    // set is tiny and shrinks every time a token is used.
+    // Legacy path. Imported tokens keep the bcrypt hash the legacy app
+    // stored, which cannot be looked up by value: each live one has to be
+    // compared against. Only a token of the issued shape can match, and
+    // the gate keeps an anonymous caller from ordering that work.
+    if !looks_like_a_token(plaintext, &config.token_prefix) {
+        return Ok(None);
+    }
     let legacy = store.tokens().list_legacy_active().await?;
-    for row in legacy {
-        let Some(bcrypt_hash) = row
-            .legacy_bcrypt
-            .as_deref()
-            .or(Some(row.token_hash.as_str()))
-        else {
+    if legacy.is_empty() {
+        return Ok(None);
+    }
+    if let Err(wait) = guards.legacy_tokens.admit(address) {
+        // Not a verdict on the token: ask the client to try again later.
+        return Err(wf_core::Error::RateLimited {
+            retry_after: Some(wait),
+        });
+    }
+    for row in &legacy {
+        if !row_is_live(row, now) {
+            continue;
+        }
+        let Some(bcrypt_hash) = row.legacy_bcrypt.as_deref() else {
             continue;
         };
         if !crate::auth::password::verify_password(plaintext, bcrypt_hash) {
             continue;
         }
-        if !row_is_live(&row, now) {
-            continue;
-        }
-        let replacement = NewApiToken {
-            user_id: row.user_id,
-            token_hash: hash.clone(),
-            prefix: row.prefix.clone(),
-            label: row.label.clone(),
-            device_id: row.device_id.clone(),
-            legacy_bcrypt: None,
-            expires_at: row.expires_at,
-        };
-        store.tokens().revoke(row.id, now).await?;
-        let new_id = store.tokens().issue(&replacement, now).await?;
+        // Upgraded in place: the same row, id and label, now found by hash.
+        store.tokens().set_hash(row.id, &hash).await?;
+        touch_throttled(store, row, now).await?;
+        tracing::info!(token = row.id, "legacy token upgraded to SHA-256");
         return Ok(Some(VerifiedToken {
-            id: new_id,
+            id: row.id,
             user_id: row.user_id,
             upgraded: true,
         }));
@@ -104,7 +104,7 @@ pub async fn issue(
     now: Timestamp,
 ) -> Result<(String, i64)> {
     let plaintext = crate::util::random_bearer_token(&config.token_prefix);
-    let new = NewApiToken {
+    let new = wf_store::NewApiToken {
         user_id,
         token_hash: sha256_hex(plaintext.as_bytes()),
         prefix: config.token_prefix.clone(),

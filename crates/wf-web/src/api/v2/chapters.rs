@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::Json;
+use crate::web_json::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -372,6 +372,9 @@ pub async fn page_image(
         StatusCode::OK,
         [
             (header::CONTENT_TYPE, page.content_type),
+            // The blob key is a content address: one key, one byte
+            // sequence, for ever.
+            (header::ETAG, etag),
             (
                 header::CACHE_CONTROL,
                 "private, max-age=31536000, immutable".to_owned(),

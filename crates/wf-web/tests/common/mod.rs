@@ -393,6 +393,14 @@ impl FakeEvents {
         let _ = self.tx.send(live);
         seq
     }
+
+    /// Broadcasts one live-only signal (never recorded, so `seq` stays 0),
+    /// like the real bus does for routine news.
+    pub fn signal(&self, event: &Event) {
+        let mut live = event.clone();
+        live.seq = 0;
+        let _ = self.tx.send(live);
+    }
 }
 
 #[async_trait::async_trait]
@@ -477,7 +485,9 @@ fn async_stream_unfold(
                     }
                     Phase::Live => match rx.recv().await {
                         Ok(event) => {
-                            if event.seq > after && seen.insert(event.seq) {
+                            // A signal (`seq == 0`) is live-only and has no
+                            // position to compare or remember: always forward.
+                            if event.seq == 0 || (event.seq > after && seen.insert(event.seq)) {
                                 return Some((event, (phase, backlog, rx, store, seen)));
                             }
                         }
