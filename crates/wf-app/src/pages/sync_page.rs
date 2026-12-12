@@ -25,13 +25,7 @@ pub(super) fn routes() -> Router<Arc<Pages>> {
 }
 
 async fn atsu_connect(State(pages): State<Arc<Pages>>, auth: SignedIn) -> Response {
-    let Some(atsu) = pages.atsu.as_ref() else {
-        return gone_wrong(
-            StatusCode::NOT_FOUND,
-            "atsu.moe sync is off",
-            "This instance has no atsu.moe client id configured.",
-        );
-    };
+    let atsu = pages.atsu.as_ref();
     let Principal::Session { token_hash, .. } = &auth.0.0 else {
         return gone_wrong(
             StatusCode::FORBIDDEN,
@@ -45,11 +39,11 @@ async fn atsu_connect(State(pages): State<Arc<Pages>>, auth: SignedIn) -> Respon
     {
         Ok(url) => Redirect::temporary(url.as_str()).into_response(),
         Err(err) => {
-            tracing::error!(error = %err, "the atsu.moe authorization could not start");
+            tracing::warn!(error = %err, "the atsu.moe authorization could not start");
             gone_wrong(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "atsu.moe could not be reached",
-                "The authorization could not start. The log says why.",
+                StatusCode::SERVICE_UNAVAILABLE,
+                "atsu.moe sync is off",
+                "No developer app is configured, or it has no way back to this server.",
             )
         }
     }
@@ -60,13 +54,7 @@ async fn atsu_callback(
     auth: SignedIn,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
-    let Some(atsu) = pages.atsu.as_ref() else {
-        return gone_wrong(
-            StatusCode::NOT_FOUND,
-            "atsu.moe sync is off",
-            "This instance has no atsu.moe client id configured.",
-        );
-    };
+    let atsu = pages.atsu.as_ref();
     let Principal::Session { token_hash, .. } = &auth.0.0 else {
         return gone_wrong(
             StatusCode::FORBIDDEN,

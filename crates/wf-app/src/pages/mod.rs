@@ -34,8 +34,9 @@ pub struct Pages {
     pub web: Arc<WebState>,
     /// The queue, for what a page asks to have done.
     pub sync: Sync,
-    /// atsu.moe sync, when the deployment configured it.
-    pub atsu: Option<Arc<Atsu>>,
+    /// atsu.moe sync: off until a developer app is configured, which the
+    /// sync page can do while the app runs.
+    pub atsu: Arc<Atsu>,
     /// Provider credentials with the vault that seals passwords; the admin
     /// page writes through it and never through the store alone.
     pub credentials: Arc<VaultCredentials>,
@@ -44,7 +45,7 @@ pub struct Pages {
 impl std::fmt::Debug for Pages {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Pages")
-            .field("atsu", &self.atsu.is_some())
+            .field("atsu", &self.atsu.is_configured())
             .finish_non_exhaustive()
     }
 }

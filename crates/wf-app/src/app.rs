@@ -60,7 +60,8 @@ pub struct App {
     pub pages: Arc<crate::pages::Pages>,
     /// Everything served: `/api/v2`, `/api/v1`, OPDS, the pages, the assets.
     pub router: axum::Router,
-    /// atsu.moe version watches, one per account on the unofficial path.
+    /// atsu.moe version watches, one per account on the unofficial path that
+    ///    has a session cookie to watch with.
     watches: Vec<ChurnWatch>,
 }
 
@@ -161,28 +162,26 @@ fn build_sync(
     fetcher: Arc<dyn Fetcher>,
     blobs: &Arc<BlobStore>,
     credentials: &Arc<VaultCredentials>,
-    atsu: Option<&Arc<Atsu>>,
+    atsu: &Arc<Atsu>,
 ) -> Sync {
     let source: Arc<dyn wf_sync::CredentialsSource> = credentials.clone();
     let builder = Sync::builder(store.clone(), registry.clone(), fetcher, Arc::clone(blobs))
         .credentials_source(source)
         .config(SyncConfig::new().workers(config.sync.workers));
-    match atsu {
-        Some(atsu) => builder.handler(
+    builder
+        .handler(
             SYNC_ACCOUNT,
             Arc::new(AccountSync::new(Arc::clone(atsu))) as Arc<dyn wf_sync::JobHandler>,
-        ),
-        None => builder,
-    }
-    .build()
+        )
+        .build()
 }
 
 /// The job kinds anything in this process enqueues, and whether the engine
 /// will run them. The runner fails a job that has no handler; that is a
 /// wiring mistake, and it is caught here instead.
-fn check_handlers(sync: &Sync, atsu: bool) -> Result<()> {
+fn check_handlers(sync: &Sync) -> Result<()> {
     use wf_web::ports::job_kinds;
-    let mut kinds = vec![
+    let kinds = vec![
         job_kinds::POLL_SOURCE,
         job_kinds::POLL_SWEEP,
         job_kinds::TRACK_SOURCE,
@@ -192,10 +191,8 @@ fn check_handlers(sync: &Sync, atsu: bool) -> Result<()> {
         job_kinds::APPLY_ARCHIVE_POLICY,
         wf_sync::job_kinds::REFRESH_COVER,
         wf_sync::job_kinds::GC,
+        SYNC_ACCOUNT,
     ];
-    if atsu {
-        kinds.push(SYNC_ACCOUNT);
-    }
     let orphaned: Vec<&str> = kinds
         .into_iter()
         .filter(|kind| !sync.handles(kind))
@@ -244,7 +241,7 @@ impl App {
         govern_hosts(&pipeline, &registry);
         let vault = Vault::open(&config.paths.secret_key)?;
         let credentials = Arc::new(VaultCredentials::new(store.clone(), vault.clone()));
-        let atsu = Atsu::open(&config, &vault, get)?.map(Arc::new);
+        let atsu = Arc::new(Atsu::open(&config, &store, &vault, get).await?);
         let sync = build_sync(
             &config,
             &store,
@@ -252,20 +249,15 @@ impl App {
             pipeline.clone(),
             &blobs,
             &credentials,
-            atsu.as_ref(),
+            &atsu,
         );
-        check_handlers(&sync, atsu.is_some())?;
-        let watches = match &atsu {
-            Some(atsu) => {
-                let accounts = store.sync().accounts().await?;
-                atsu.watch(
-                    &store,
-                    &accounts,
-                    Duration::from_secs(config.atsu.churn_interval_secs),
-                )?
-            }
-            None => Vec::new(),
-        };
+        check_handlers(&sync)?;
+        let accounts = store.sync().accounts().await?;
+        let watches = atsu.watch(
+            &store,
+            &accounts,
+            Duration::from_secs(config.atsu.churn_interval_secs),
+        );
         let search = SearchSettings {
             timeout: Duration::from_secs(config.search.timeout_secs),
             disabled: config.search.disabled.iter().cloned().collect(),
@@ -374,13 +366,11 @@ impl App {
             self.config.maintenance.gc_interval_secs,
             stop.child_token(),
         ));
-        let atsu = self.pages.atsu.as_ref().map(|atsu| {
-            tokio::spawn(atsu_cadence(
-                Arc::clone(atsu),
-                self.sync.clone(),
-                stop.child_token(),
-            ))
-        });
+        let atsu = tokio::spawn(atsu_cadence(
+            Arc::clone(&self.pages.atsu),
+            self.sync.clone(),
+            stop.child_token(),
+        ));
 
         let drain = stop.clone();
         let served = wf_web::serve(listener, self.router.clone(), drain.cancelled_owned()).await;
@@ -398,9 +388,9 @@ impl App {
         housekeeping
             .await
             .map_err(|join| Error::Storage(format!("the housekeeping task panicked: {join}")))?;
-        if let Some(task) = atsu {
-            let _ = task.await;
-        }
+        atsu.await.map_err(|join| {
+            Error::Storage(format!("the atsu.moe cadence task panicked: {join}"))
+        })?;
         for watch in self.watches {
             watch.shutdown().await;
         }

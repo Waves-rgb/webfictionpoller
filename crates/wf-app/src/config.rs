@@ -138,7 +138,8 @@ pub struct Search {
 }
 
 /// atsu.moe account sync. The client secret and the rich path's session
-/// cookie are not here: see [`crate::atsu::secrets`].
+/// cookie are read from the environment when the deployment provides them,
+/// and otherwise kept on the sync page: see [`crate::atsu`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "snake_case")]
 pub struct Atsu {
