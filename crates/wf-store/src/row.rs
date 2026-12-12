@@ -658,6 +658,22 @@ pub struct ChapterUpdate {
     pub page_count: Option<Option<i64>>,
 }
 
+/// One reading position observed elsewhere (another device or site) for
+/// `Progress::apply_remote`. Every row of one call must belong to one work.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RemoteProgress {
+    /// The local chapter the observation belongs to.
+    pub id: ChapterId,
+    /// Position inside the chapter (0..1).
+    pub progress: f64,
+    /// When the chapter was finished there; `None` while it is in progress.
+    pub read_at: Option<Timestamp>,
+    /// When the position was last moved there. Kept as the chapter's
+    /// `progress_at`, so later comparisons use the reading time rather than
+    /// the time of the sync that recorded it.
+    pub at: Timestamp,
+}
+
 /// A known chapter key of one source: `ch_key -> (id, published_at)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KnownChapter {
