@@ -134,7 +134,7 @@ async fn give_up_dead_letters_a_running_job_at_once() {
     let dead = t.store.jobs().get(id).await.unwrap().unwrap();
     assert_eq!(dead.state, crate::JobState::Dead);
     assert_eq!(dead.attempts, dead.max_attempts);
-    assert_eq!(dead.last_error, "chapter is gone");
+    assert_eq!(dead.last_error.as_deref(), Some("chapter is gone"));
     assert!(
         !t.store.jobs().give_up(id, "again", ts(124)).await.unwrap(),
         "a dead job is no longer running"
