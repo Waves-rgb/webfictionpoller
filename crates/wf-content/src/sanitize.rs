@@ -647,6 +647,30 @@ mod tests {
     }
 
     #[test]
+    fn scraper_agrees_on_visible_words() {
+        // Differential check: the byte-scanner text extraction must find the
+        // same words a real HTML5 parser (scraper) finds in sanitised output.
+        let c = clean(
+            "<h2>Title</h2><p>Some <em>emphasised</em> words and an              <img src=\"https://img.test/x.png\" alt=\"hidden\"> image.</p>             <blockquote cite=\"/src\">Quoted &amp; more</blockquote>",
+        );
+        let html = scraper::Html::parse_fragment(&c.html);
+        let parser_text: String = html
+            .tree
+            .nodes()
+            .filter_map(|n| match n.value() {
+                scraper::node::Node::Text(t) => Some(" ".to_owned() + t.text.as_ref()),
+                _ => None,
+            })
+            .collect();
+        let parser_words: Vec<&str> = parser_text.split_whitespace().collect();
+        let scanner_text = crate::text::extract_text(&c.html);
+        let scanner_words: Vec<&str> = scanner_text.split_whitespace().collect();
+        assert_eq!(scanner_words, parser_words);
+        // alt text does not leak into the visible word stream.
+        assert!(!scanner_words.contains(&"hidden"));
+    }
+
+    #[test]
     fn empty_and_whitespace_input() {
         let c = clean("");
         assert_eq!(c.html, "");
