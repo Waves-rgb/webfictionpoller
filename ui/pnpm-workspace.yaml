@@ -4,5 +4,3 @@
 allowBuilds:
   "@parcel/watcher": true
   esbuild: true
-minimumReleaseAgeExclude:
-  - lucide-static@1.90.0

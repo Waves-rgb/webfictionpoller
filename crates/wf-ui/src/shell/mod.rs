@@ -5,6 +5,6 @@ mod layout;
 mod nav;
 mod reader;
 
-pub use layout::{PageWidth, Shell, User, layout, page_title};
-pub use nav::{NavCounts, NavItem};
+pub use layout::{Shell, layout, page_title};
+pub use nav::{NavCounts, NavItem, bottombar, rail, theme_control, wordmark};
 pub use reader::{ReaderShell, reader_layout};

@@ -1,22 +1,20 @@
 //! Theme preference handling.
 //!
-//! The server reads the `wf_theme` cookie and stamps
-//! `<html data-theme="…">`; when the visitor never chose, no attribute is
-//! rendered and the stylesheet's `prefers-color-scheme` fallback decides
-//! (dark by design, light on light OS settings). The island runtime's
-//! `setTheme()` writes the same cookie and toggles the attribute live.
+//! The world ships two renditions of equal fidelity: night (warm charcoal,
+//! cream ink) and day (aged newsprint, black ink). The server reads the
+//! `wf_theme` cookie and stamps `<html data-theme="…">`; when the visitor
+//! never chose, no attribute is rendered and the stylesheet's
+//! `prefers-color-scheme` fallback decides (night on dark systems, day on
+//! light ones). The island runtime's `setTheme()` writes the same cookie and
+//! toggles the attribute live.
 
-/// The four designed themes.
+/// The two designed renditions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Theme {
-    /// Default: near-black, cool cast.
-    Dark,
-    /// Paper-white for bright environments.
-    Light,
-    /// Warm cream for long prose sessions.
-    Sepia,
-    /// Pure black for OLED panels.
-    Oled,
+    /// Warm charcoal ground, cream ink — reading in bed, low light.
+    Night,
+    /// Aged newsprint stock, black ink — a desk in daylight.
+    Day,
 }
 
 impl Theme {
@@ -24,33 +22,27 @@ impl Theme {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
-            Theme::Dark => "dark",
-            Theme::Light => "light",
-            Theme::Sepia => "sepia",
-            Theme::Oled => "oled",
+            Theme::Night => "night",
+            Theme::Day => "day",
         }
     }
 
-    /// Parses a cookie/attribute value; unknown values fall back to dark.
+    /// Parses a cookie/attribute value; unknown values fall back to night.
     #[must_use]
     pub fn parse(value: &str) -> Self {
         match value {
-            "light" => Theme::Light,
-            "sepia" => Theme::Sepia,
-            "oled" => Theme::Oled,
-            _ => Theme::Dark,
+            "day" => Theme::Day,
+            _ => Theme::Night,
         }
     }
 
     /// Approximate `theme-color`/`background-color` for PWA chrome, per
-    /// theme (matches the token palette in `ui/src/app.css`).
+    /// rendition (matches the token palette in `ui/src/app.css`).
     #[must_use]
     pub const fn chrome_color(self) -> &'static str {
         match self {
-            Theme::Dark => "#131418",
-            Theme::Light => "#f8f8fa",
-            Theme::Sepia => "#eddfc8",
-            Theme::Oled => "#000000",
+            Theme::Night => "#201e1a",
+            Theme::Day => "#e7e2d4",
         }
     }
 }
@@ -61,7 +53,7 @@ impl std::fmt::Display for Theme {
     }
 }
 
-/// The visitor's theme preference: an explicit theme or "follow the OS".
+/// The visitor's theme preference: an explicit rendition or "follow the OS".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThemePref {
     /// No choice recorded — CSS `prefers-color-scheme` decides.
@@ -111,11 +103,11 @@ impl ThemePref {
         }
     }
 
-    /// The concrete theme used for `theme-color` hints.
+    /// The concrete rendition used for `theme-color` hints.
     #[must_use]
     pub const fn resolved_for_chrome(self) -> Theme {
         match self {
-            ThemePref::Auto => Theme::Dark,
+            ThemePref::Auto => Theme::Night,
             ThemePref::Fixed(theme) => theme,
         }
     }
@@ -142,12 +134,12 @@ mod tests {
     #[test]
     fn parses_cookie_headers() {
         assert_eq!(
-            ThemePref::from_cookie_header(Some("session=abc; wf_theme=sepia; other=1")),
-            ThemePref::Fixed(Theme::Sepia)
+            ThemePref::from_cookie_header(Some("session=abc; wf_theme=day; other=1")),
+            ThemePref::Fixed(Theme::Day)
         );
         assert_eq!(
-            ThemePref::from_cookie_header(Some("wf_theme=oled")),
-            ThemePref::Fixed(Theme::Oled)
+            ThemePref::from_cookie_header(Some("wf_theme=night")),
+            ThemePref::Fixed(Theme::Night)
         );
         assert_eq!(
             ThemePref::from_cookie_header(Some("wf_theme=auto")),
@@ -158,25 +150,22 @@ mod tests {
     }
 
     #[test]
-    fn unknown_values_fall_back_to_dark() {
-        assert_eq!(Theme::parse("neon"), Theme::Dark);
-        assert_eq!(Theme::parse("dark"), Theme::Dark);
+    fn unknown_values_fall_back_to_night() {
+        assert_eq!(Theme::parse("sepia"), Theme::Night);
+        assert_eq!(Theme::parse("night"), Theme::Night);
     }
 
     #[test]
     fn auto_renders_no_attribute() {
         assert_eq!(ThemePref::Auto.data_theme_attr(), None);
-        assert_eq!(
-            ThemePref::Fixed(Theme::Light).data_theme_attr(),
-            Some("light")
-        );
+        assert_eq!(ThemePref::Fixed(Theme::Day).data_theme_attr(), Some("day"));
     }
 
     #[test]
     fn set_cookie_shape() {
         assert_eq!(
-            ThemePref::Fixed(Theme::Dark).set_cookie_value(),
-            "wf_theme=dark; Path=/; Max-Age=31536000; SameSite=Lax"
+            ThemePref::Fixed(Theme::Night).set_cookie_value(),
+            "wf_theme=night; Path=/; Max-Age=31536000; SameSite=Lax"
         );
     }
 }

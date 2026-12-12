@@ -8,8 +8,8 @@
  */
 'use strict';
 
-const SHELL_CACHE = 'wfp-shell-v1';
-const RUNTIME_CACHE = 'wfp-runtime-v1';
+const SHELL_CACHE = 'wfp-shell-v2';
+const RUNTIME_CACHE = 'wfp-runtime-v2';
 
 const PRECACHE_ALWAYS = ['/offline.html', '/assets/manifest.webmanifest', '/assets/icons/favicon.svg'];
 

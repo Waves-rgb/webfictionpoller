@@ -1,11 +1,13 @@
-//! Chrome-less reading shell: a slim top progress bar, the article column in
-//! Literata, and nothing else — no rail, no top bar, no bottom bar.
+//! Chrome-less reading shell: the article column in Archivo and nothing
+//! else — no rail, no bottom bar, no masthead. A thin plate-coloured
+//! progress bar and a floating control strip. Kept at a basic level in this
+//! wave; the readers are built later.
 
 use maud::{DOCTYPE, Markup, html};
 
 use crate::assets;
-use crate::components::rows::Progress;
 use crate::components::toast_region;
+use crate::glyphs::Glyph;
 use crate::theme::ThemePref;
 
 /// Everything the reader needs.
@@ -13,10 +15,9 @@ use crate::theme::ThemePref;
 pub struct ReaderShell<'a> {
     /// Chapter title (document `<title>` too).
     pub chapter_title: &'a str,
-    /// Work title shown in the progress meta.
+    /// Work title shown in the control strip.
     pub work_title: &'a str,
-    /// Position in the chapter, 0.0…1.0 (server-rendered initial; the
-    /// island updates it live).
+    /// Position in the chapter, 0.0…1.0 (shown as text by the controls).
     pub progress: f32,
     /// Previous/next chapter hrefs; `None` hides the control.
     pub prev_href: Option<&'a str>,
@@ -43,6 +44,7 @@ pub fn reader_layout(shell: ReaderShell<'_>) -> Markup {
         content,
     } = shell;
     let title = format!("{chapter_title} · {work_title}");
+    let pct = format!("{:.0}%", progress * 100.0);
     html! {
         (DOCTYPE)
         html lang="en" data-theme=[theme.data_theme_attr()] {
@@ -57,57 +59,82 @@ pub fn reader_layout(shell: ReaderShell<'_>) -> Markup {
                 link rel="icon" href="/assets/icons/favicon.svg" type="image/svg+xml";
                 link rel="stylesheet" href=(assets::css_url()) integrity=[assets::css_integrity()] crossorigin="anonymous";
                 link rel="preload" href=(assets::js_url()) as="script" crossorigin="anonymous";
-                link rel="preload" href=(assets::asset_url("fonts/literata-var-latin.woff2").unwrap_or_default())
+                link rel="preload" href=(assets::asset_url("fonts/archivo-var-latin.woff2").unwrap_or_default())
                     as="font" type="font/woff2" crossorigin;
                 script defer src=(assets::js_url()) integrity=[assets::js_integrity()] {}
             }
             body {
-                (Progress::reader(progress))
-                header.reader-top style="position:fixed;top:10px;left:0;right:0;z-index:49;display:flex;align-items:center;gap:6px;padding:0 14px;pointer-events:none" {
-                    a.icon-btn.icon-btn--bordered href=(exit_href)
-                        aria-label=(format!("Back to {work_title}"))
-                        data-tip="Back" style="pointer-events:auto" {
-                        (crate::icons::Icon::ChevronLeft.svg())
-                    }
-                    span.topbar__title style="font-size:var(--text-13);color:var(--fg-muted);pointer-events:none" {
-                        (work_title)
-                    }
-                    span style="flex:1" {}
-                    @if let Some(prev) = prev_href {
-                        a.icon-btn.icon-btn--bordered href=(prev) aria-label="Previous chapter" data-tip="Previous" style="pointer-events:auto" {
-                            (crate::icons::Icon::ChevronsLeft.svg())
+                div.reader-root {
+                    header.reader-top {
+                        a.icon-btn.icon-btn--boxed href=(exit_href)
+                            aria-label=(format!("Back to {work_title}"))
+                            data-dialog-close-none="true"
+                        {
+                            (Glyph::ChevronLeft)
                         }
-                    }
-                    @if let Some(next) = next_href {
-                        a.icon-btn.icon-btn--bordered href=(next) aria-label="Next chapter" data-tip="Next" style="pointer-events:auto" {
-                            (crate::icons::Icon::ChevronRight.svg())
-                        }
-                    }
-                }
-                article.reader-body {
-                    h1 style="font-size:1.35rem;line-height:1.4;margin:0 0 1.2em;letter-spacing:-0.01em" {
-                        (chapter_title)
-                    }
-                    div.prose-reading {
-                        (content)
-                    }
-                    nav.reader-end aria-label="Chapter navigation"
-                        style="display:flex;justify-content:space-between;gap:10px;margin-top:3em;padding-top:1.5em;border-top:1px solid var(--line)"
-                    {
+                        span.reader-top__title { (work_title) }
+                        span.reader-top__spacer {}
+                        span.reader-top__title { (pct) }
                         @if let Some(prev) = prev_href {
-                            a.btn.btn--secondary href=(prev) { "Previous" }
-                        } @else {
-                            span {}
+                            a.icon-btn.icon-btn--boxed href=(prev) aria-label="Previous chapter" {
+                                (Glyph::ChevronLeft)
+                            }
                         }
                         @if let Some(next) = next_href {
-                            a.btn.btn--primary href=(next) { "Next chapter" }
-                        } @else {
-                            a.btn.btn--secondary href=(exit_href) { "Back to work" }
+                            a.icon-btn.icon-btn--boxed href=(next) aria-label="Next chapter" {
+                                (Glyph::ChevronRight)
+                            }
+                        }
+                    }
+                    article.reader-body {
+                        h1 { (chapter_title) }
+                        div.prose-reading {
+                            (content)
+                        }
+                        nav.reader-end aria-label="Chapter navigation" {
+                            @if let Some(prev) = prev_href {
+                                a.btn.btn--secondary href=(prev) { "Previous" }
+                            } @else {
+                                span {}
+                            }
+                            @if let Some(next) = next_href {
+                                a.btn.btn--primary href=(next) { "Next chapter" }
+                            } @else {
+                                a.btn.btn--secondary href=(exit_href) { "Back to work" }
+                            }
                         }
                     }
                 }
                 (toast_region())
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reader_page_is_csp_clean() {
+        let html = reader_layout(ReaderShell {
+            chapter_title: "9.4 — Interlude",
+            work_title: "Sentinel",
+            progress: 0.34,
+            prev_href: Some("/reader-demo"),
+            next_href: None,
+            exit_href: "/inbox",
+            theme: ThemePref::Auto,
+            content: html! { p { "Rain walked across the roof." } },
+        })
+        .into_string();
+        assert!(html.contains("reader-body"));
+        assert!(html.contains("prose-reading"));
+        assert!(html.contains("aria-label=\"Back to Sentinel\""));
+        assert!(html.contains("34%"));
+        assert!(
+            !html.contains("style=\""),
+            "no inline style attributes: {html}"
+        );
     }
 }

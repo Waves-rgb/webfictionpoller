@@ -13,12 +13,11 @@
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
-    "@fontsource-variable/inter": "5.3.1",
-    "@fontsource-variable/literata": "5.3.1",
+    "@fontsource-variable/archivo": "5.3.1",
+    "@fontsource/archivo-black": "5.3.1",
     "@preact/signals": "2.12.0",
     "@tailwindcss/cli": "4.3.5",
     "esbuild": "0.28.2",
-    "lucide-static": "1.90.0",
     "preact": "11.3.0",
     "typescript": "7.0.2"
   }

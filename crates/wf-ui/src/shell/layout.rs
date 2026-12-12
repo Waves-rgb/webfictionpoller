@@ -1,40 +1,14 @@
-//! The full application shell: `<head>`, desktop rail, mobile bottom bar,
-//! account menu, toast region and the content column.
+//! The application shell: `<head>`, the desktop rail, the phone bottom bar,
+//! the skip link, the toast region and the content column. The masthead and
+//! toolbars belong to pages; the shell stays out of the way.
 
 use maud::{DOCTYPE, Markup, html};
 
 use crate::SITE_NAME;
 use crate::assets;
 use crate::components::toast_region;
-use crate::shell::nav::{NavCounts, NavItem, account_menu, bottombar, rail};
+use crate::shell::nav::{NavCounts, NavItem, bottombar, rail};
 use crate::theme::ThemePref;
-
-/// How wide the content column may get, per page type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum PageWidth {
-    /// Forms, settings.
-    Narrow,
-    /// Default listing pages.
-    #[default]
-    Regular,
-    /// Dense admin tables.
-    Wide,
-}
-
-impl PageWidth {
-    const CLASS: fn(Self) -> &'static str = |w| match w {
-        PageWidth::Narrow => "page--narrow",
-        PageWidth::Regular => "",
-        PageWidth::Wide => "page--wide",
-    };
-}
-
-/// The signed-in identity for the account menu.
-#[derive(Debug, Clone, Copy)]
-pub struct User<'a> {
-    pub name: &'a str,
-    pub is_admin: bool,
-}
 
 /// Everything the shell needs from the route handler.
 #[derive(Debug, Clone)]
@@ -45,39 +19,27 @@ pub struct Shell<'a> {
     pub active: Option<NavItem>,
     /// Theme preference from the `wf_theme` cookie.
     pub theme: ThemePref,
-    /// Signed-in user, if any.
-    pub user: Option<User<'a>>,
     /// Badge counts for the nav.
     pub counts: NavCounts,
     /// CSRF token for `<meta name="csrf-token">`.
     pub csrf: &'a str,
-    /// Content column width.
-    pub width: PageWidth,
     /// Page content.
     pub content: Markup,
-    /// Extra script bundle logical names (e.g. `["demo.js"]` on the
-    /// styleguide).
+    /// Extra script bundle logical names (e.g. `["demo.js"]` on pages with
+    /// page islands).
     pub extra_scripts: &'a [&'a str],
 }
 
 impl<'a> Shell<'a> {
-    /// Minimal shell: title, active nav, user, content — everything else
-    /// defaulted.
+    /// Minimal shell: title, active nav, content — everything else defaulted.
     #[must_use]
-    pub fn basic(
-        title: &'a str,
-        active: Option<NavItem>,
-        user: Option<User<'a>>,
-        content: Markup,
-    ) -> Self {
+    pub fn basic(title: &'a str, active: Option<NavItem>, content: Markup) -> Self {
         Self {
             title,
             active,
             theme: ThemePref::Auto,
-            user,
             counts: NavCounts::default(),
             csrf: "",
-            width: PageWidth::default(),
             content,
             extra_scripts: &[],
         }
@@ -97,10 +59,8 @@ pub fn layout(shell: Shell<'_>) -> Markup {
         title,
         active,
         theme,
-        user,
         counts,
         csrf,
-        width,
         content,
         extra_scripts,
     } = shell;
@@ -112,7 +72,7 @@ pub fn layout(shell: Shell<'_>) -> Markup {
                 meta charset="utf-8";
                 meta name="viewport" content="width=device-width, initial-scale=1";
                 title { (title) }
-                meta name="description" content="Track and read web fiction and comics.";
+                meta name="description" content="The current issue of everything you follow — web fiction and comics.";
                 meta name="csrf-token" content=(csrf);
                 meta name="theme-color" content=(theme.resolved_for_chrome().chrome_color());
                 meta property="og:site_name" content=(SITE_NAME);
@@ -125,18 +85,11 @@ pub fn layout(shell: Shell<'_>) -> Markup {
             }
             body {
                 a.skip-link href="#main" { "Skip to content" }
-                div.app-shell data-shell data-rail="expanded" {
-                    (rail(active, counts))
+                div.app-shell data-shell {
+                    (rail(active, counts, theme))
                     div.main-col {
-                        header.topbar {
-                            span.topbar__title { (title) }
-                            span.topbar__spacer {}
-                            (account_menu(user.as_ref()))
-                        }
                         main id="main" {
-                            div class=(format!("page {}", PageWidth::CLASS(width))) {
-                                (content)
-                            }
+                            (content)
                         }
                     }
                 }
@@ -147,7 +100,7 @@ pub fn layout(shell: Shell<'_>) -> Markup {
     }
 }
 
-/// Preloads the stylesheet, runtime script and the two fonts.
+/// Preloads the stylesheet, the runtime script and both faces of Archivo.
 #[must_use]
 fn asset_preloads() -> Markup {
     let css = assets::css_url();
@@ -155,9 +108,9 @@ fn asset_preloads() -> Markup {
     html! {
         link rel="stylesheet" href=(css) integrity=[assets::css_integrity()] crossorigin="anonymous";
         link rel="preload" href=(js) as="script" crossorigin="anonymous";
-        link rel="preload" href=(assets::asset_url("fonts/inter-var-latin.woff2").unwrap_or_default())
+        link rel="preload" href=(assets::asset_url("fonts/archivo-var-latin.woff2").unwrap_or_default())
             as="font" type="font/woff2" crossorigin;
-        link rel="preload" href=(assets::asset_url("fonts/literata-var-latin.woff2").unwrap_or_default())
+        link rel="preload" href=(assets::asset_url("fonts/archivo-black-latin.woff2").unwrap_or_default())
             as="font" type="font/woff2" crossorigin;
     }
 }
@@ -172,5 +125,73 @@ fn asset_scripts(extra: &[&str]) -> Markup {
                 script defer src=(url) {}
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::components::{FactSeg, Masthead, RowView, SourceLead};
+
+    #[test]
+    fn layout_has_shell_landmarks_and_no_inline_styles() {
+        let content = html! {
+            (Masthead {
+                issue_no: 1,
+                date_label: "Friday 11 December",
+                today_chapters: 0,
+                today_stories: 0,
+                week_chapters: 0,
+                week_stories: 0,
+            })
+        };
+        let html = layout(Shell {
+            title: "Inbox",
+            active: Some(NavItem::Inbox),
+            theme: ThemePref::Fixed(crate::theme::Theme::Night),
+            counts: NavCounts { inbox_unread: 3 },
+            csrf: "tok",
+            content,
+            extra_scripts: &["demo.js"],
+        })
+        .into_string();
+        assert!(html.contains("data-theme=\"night\""));
+        assert!(html.contains("<main id=\"main\">"));
+        assert!(html.contains("skip-link"));
+        assert!(html.contains("aria-label=\"Primary\""));
+        assert!(html.contains("data-island=\"toasts\""));
+        assert!(html.contains("demo."));
+        assert!(
+            !html.contains("style=\""),
+            "no inline style attributes: {html}"
+        );
+        assert!(html.contains("integrity="));
+    }
+
+    #[test]
+    fn page_title_composes() {
+        assert_eq!(page_title("Inbox"), "Inbox · webfictionpoller");
+    }
+
+    #[test]
+    fn page_content_survives_the_shell() {
+        let content = html! {
+            (RowView {
+                id: "r",
+                plate: "1",
+                title: "T",
+                reader_href: "/reader-demo",
+                source_href: "https://example.com",
+                lead: SourceLead::RoyalRoad,
+                source_label: "Royal Road",
+                facts: vec![FactSeg::Text("a".into())],
+                read: false,
+                pending: false,
+                resume: false,
+                failed: None,
+            })
+        };
+        let html = layout(Shell::basic("X", None, content)).into_string();
+        assert!(html.contains("data-row-id=\"r\""));
     }
 }

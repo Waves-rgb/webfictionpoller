@@ -1,11 +1,14 @@
-//! Overlays: dialogs, tabs, dropdown menus, tooltips, the toast region.
+//! Overlays: the dialog (destructive confirmations only), the small
+//! `<details>` menu, and the toast region. Overlays escape their container;
+//! the menu is native `<details>` so it works without JS.
 
 use maud::{Markup, Render, html};
 
 use crate::components::button::Button;
-use crate::icons::Icon;
+use crate::glyphs::Glyph;
 
 /// A `<dialog>`-based modal: focus-trapped and `aria-modal` by the platform.
+/// Reserved for destructive confirmations.
 ///
 /// Open it with a button carrying `data-dialog-open="{id}"` (the island
 /// runtime wires `showModal()`); close via the footer form or `data-dialog-close`.
@@ -30,6 +33,8 @@ impl<'a> Dialog<'a> {
         }
     }
 
+    /// Footer buttons; wrap in a `method="dialog"` form at the call site when
+    /// the default wiring is wanted.
     #[must_use]
     pub fn footer(mut self, footer: Markup) -> Self {
         self.footer = Some(footer);
@@ -56,7 +61,7 @@ impl Render for Dialog<'_> {
                 }
                 div.dialog__body { (self.body) }
                 div.dialog__footer {
-                    form style="display:contents" method="dialog" {
+                    form method="dialog" {
                         @if let Some(footer) = &self.footer {
                             (footer)
                         } @else {
@@ -75,57 +80,15 @@ pub fn dialog(id: &str, title: &str, body: Markup) -> Markup {
     Dialog::new(id, title, body).render()
 }
 
-/// Tabs (visual + roles; switching is an island concern later).
-#[derive(Debug, Clone)]
-pub struct Tabs<'a> {
-    items: &'a [(&'a str, bool)],
-    selects: bool,
-}
-
-impl<'a> Tabs<'a> {
-    /// `(label, active)` in display order.
-    #[must_use]
-    pub fn new(items: &'a [(&'a str, bool)]) -> Self {
-        Self {
-            items,
-            selects: false,
-        }
-    }
-
-    /// Adds badge counts: `label` should already contain markup.
-    #[must_use]
-    pub fn selects(mut self, on: bool) -> Self {
-        self.selects = on;
-        self
-    }
-}
-
-impl Render for Tabs<'_> {
-    fn render(&self) -> Markup {
-        html! {
-            div.tabs role="tablist" aria-label="Views" {
-                @for (label, active) in self.items {
-                    button.tab type="button" role="tab" aria-selected=(if *active { "true" } else { "false" })
-                        tabindex=(if *active { "0" } else { "-1" }) {
-                        (label)
-                    }
-                }
-                @if self.selects {
-                    span.faint style="align-self:center;padding:0 8px;font-size:var(--text-xs)" { "↓" }
-                }
-            }
-        }
-    }
-}
-
 /// One entry in a dropdown menu.
 #[derive(Debug, Clone)]
 pub struct MenuItem<'a> {
     label: &'a str,
-    icon: Option<Icon>,
-    shortcut: Option<&'a str>,
     danger: bool,
     href: Option<&'a str>,
+    action: Option<&'a str>,
+    theme: Option<&'a str>,
+    external: bool,
 }
 
 impl<'a> MenuItem<'a> {
@@ -133,35 +96,46 @@ impl<'a> MenuItem<'a> {
     pub fn new(label: &'a str) -> Self {
         Self {
             label,
-            icon: None,
-            shortcut: None,
             danger: false,
             href: None,
+            action: None,
+            theme: None,
+            external: false,
         }
-    }
-
-    #[must_use]
-    pub fn icon(mut self, icon: Icon) -> Self {
-        self.icon = Some(icon);
-        self
-    }
-
-    #[must_use]
-    pub fn shortcut(mut self, keys: &'a str) -> Self {
-        self.shortcut = Some(keys);
-        self
-    }
-
-    #[must_use]
-    pub fn danger(mut self, on: bool) -> Self {
-        self.danger = on;
-        self
     }
 
     /// Renders as a link instead of a button.
     #[must_use]
     pub fn href(mut self, href: &'a str) -> Self {
         self.href = Some(href);
+        self
+    }
+
+    /// Carries a data attribute the island listens for (`data-menu-action`).
+    #[must_use]
+    pub fn action(mut self, action: &'a str) -> Self {
+        self.action = Some(action);
+        self
+    }
+
+    /// Chooses a rendition without reload (`data-theme-choice`).
+    #[must_use]
+    pub fn theme(mut self, choice: &'a str) -> Self {
+        self.theme = Some(choice);
+        self
+    }
+
+    /// Destructive intent, in the failure colour.
+    #[must_use]
+    pub fn danger(mut self, on: bool) -> Self {
+        self.danger = on;
+        self
+    }
+
+    /// Opens in a new tab (external destinations).
+    #[must_use]
+    pub fn external(mut self, on: bool) -> Self {
+        self.external = on;
         self
     }
 }
@@ -175,22 +149,20 @@ impl Render for MenuItem<'_> {
         };
         if let Some(href) = self.href {
             html! {
-                a class=(class) href=(href) role="menuitem" {
-                    @if let Some(icon) = self.icon { (icon.svg()) }
+                a class=(class) role="menuitem" href=(href)
+                    target=[self.external.then_some("_blank")]
+                    rel=[self.external.then_some("noopener noreferrer")]
+                {
                     (self.label)
-                    @if let Some(keys) = self.shortcut {
-                        span.menu-item__kbd { (crate::components::controls::kbd(keys)) }
-                    }
                 }
             }
         } else {
             html! {
-                button class=(class) type="button" role="menuitem" {
-                    @if let Some(icon) = self.icon { (icon.svg()) }
+                button class=(class) type="button" role="menuitem"
+                    data-menu-action=[self.action]
+                    data-theme-choice=[self.theme]
+                {
                     (self.label)
-                    @if let Some(keys) = self.shortcut {
-                        span.menu-item__kbd { (crate::components::controls::kbd(keys)) }
-                    }
                 }
             }
         }
@@ -202,86 +174,82 @@ impl Render for MenuItem<'_> {
 #[derive(Debug, Clone)]
 pub struct Menu<'a> {
     label: &'a str,
-    icon: Option<Icon>,
+    glyph: Option<Glyph>,
+    text_trigger: bool,
     items: &'a [MenuItem<'a>],
-    header: Option<&'a str>,
-    custom: Option<Markup>,
-    right: bool,
+    align: MenuAlign,
+    boxed: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuAlign {
+    Right,
+    Left,
 }
 
 impl<'a> Menu<'a> {
-    /// Summary label (text button style) or `icon`-only trigger.
+    /// Glyph-trigger menu; `label` is the accessible name.
     #[must_use]
-    pub fn new(label: &'a str, items: &'a [MenuItem<'a>]) -> Self {
+    pub fn icon_trigger(glyph: Glyph, label: &'a str, items: &'a [MenuItem<'a>]) -> Self {
         Self {
             label,
-            icon: None,
+            glyph: Some(glyph),
+            text_trigger: false,
             items,
-            header: None,
-            custom: None,
-            right: false,
+            align: MenuAlign::Right,
+            boxed: false,
         }
     }
 
-    /// Icon-only trigger (label becomes the aria-label).
+    /// Text-trigger menu.
     #[must_use]
-    pub fn icon_trigger(icon: Icon, label: &'a str, items: &'a [MenuItem<'a>]) -> Self {
-        Self::new(label, items).icon(icon)
+    pub fn text_trigger(label: &'a str, items: &'a [MenuItem<'a>]) -> Self {
+        Self {
+            label,
+            glyph: None,
+            text_trigger: true,
+            items,
+            align: MenuAlign::Right,
+            boxed: false,
+        }
     }
 
-    /// Small heading above the items.
+    /// Panel alignment.
     #[must_use]
-    pub fn header(mut self, header: &'a str) -> Self {
-        self.header = Some(header);
+    pub fn align(mut self, align: MenuAlign) -> Self {
+        self.align = align;
         self
     }
 
-    /// Arbitrary markup (e.g. the theme switch row) above the items.
+    /// Gives the trigger a rule border.
     #[must_use]
-    pub fn with_custom(mut self, custom: Markup) -> Self {
-        self.custom = Some(custom);
-        self
-    }
-
-    /// Icon-only trigger shorthand on the builder.
-    #[must_use]
-    pub fn icon(mut self, icon: Icon) -> Self {
-        self.icon = Some(icon);
-        self
-    }
-
-    /// Align the panel to the right edge.
-    #[must_use]
-    pub fn right(mut self, on: bool) -> Self {
-        self.right = on;
+    pub fn boxed(mut self, on: bool) -> Self {
+        self.boxed = on;
         self
     }
 }
 
 impl Render for Menu<'_> {
     fn render(&self) -> Markup {
+        let align_class = match self.align {
+            MenuAlign::Right => "menu",
+            MenuAlign::Left => "menu menu--left",
+        };
+        let trigger_class = if self.boxed {
+            "icon-btn icon-btn--boxed"
+        } else {
+            "icon-btn"
+        };
         html! {
-            details data-menu style="position:relative" {
-                summary
-                    style="list-style:none;cursor:pointer;display:inline-flex"
-                    aria-haspopup="menu"
-                    aria-label=[self.icon.is_some().then_some(self.label)]
-                {
-                    @if let Some(icon) = self.icon {
-                        span.icon-btn style="width:40px;height:40px" data-tip=(self.label) {
-                            (icon.svg())
-                        }
-                    } @else {
-                        (Button::secondary(self.label).icon(Icon::ChevronDown))
+            details.menu-host data-menu {
+                summary aria-haspopup="menu" aria-label=(self.label) {
+                    @if let Some(glyph) = self.glyph {
+                        span class=(trigger_class) { (glyph) }
+                    } @else if self.text_trigger {
+                        span.btn.btn--quiet { (self.label) }
                     }
                 }
-                div.menu role="menu" style=(if self.right { "position:absolute;right:0;top:calc(100% + 6px);z-index:60" } else { "position:absolute;left:0;top:calc(100% + 6px);z-index:60" }) {
-                    @if let Some(header) = self.header {
-                        div.menu__label { (header) }
-                    }
-                    @if let Some(custom) = &self.custom {
-                        (custom)
-                    }
+                div class=(align_class) role="menu" {
                     @for item in self.items {
                         (item)
                     }
@@ -291,17 +259,7 @@ impl Render for Menu<'_> {
     }
 }
 
-/// CSS-only tooltip wrapper (hover and keyboard focus).
-#[must_use]
-pub fn tooltip(tip: &str, above: bool, inner: impl maud::Render) -> Markup {
-    html! {
-        span data-tip=(tip) data-tip-pos=[above.then_some("above")] {
-            (inner)
-        }
-    }
-}
-
-/// The always-present toast region: `aria-live="polite"` and mounted by the
+/// The always-present toast region: `aria-live="polite"`, mounted by the
 /// `toasts` island from the app bundle.
 #[must_use]
 pub fn toast_region() -> Markup {
@@ -324,47 +282,38 @@ mod tests {
     #[test]
     fn dialog_is_platform_modal() {
         let html = s(Dialog::new(
-            "confirm",
-            "Delete work?",
-            html! { p { "This cannot be undone." } },
+            "confirm-read-all",
+            "Mark 14 chapters read?",
+            html! { p { "You can undo for a few seconds." } },
         )
-        .trigger(Button::danger("Delete"))
+        .trigger(Button::primary("Mark all read"))
         .render());
-        assert!(html.contains("<dialog class=\"dialog\" id=\"confirm\""));
+        assert!(html.contains("<dialog class=\"dialog\" id=\"confirm-read-all\""));
         assert!(html.contains("aria-modal=\"true\""));
-        assert!(html.contains("aria-labelledby=\"confirm-title\""));
-        assert!(html.contains("id=\"confirm-title\""));
-        assert!(html.contains("data-dialog-open=\"confirm\""));
+        assert!(html.contains("aria-labelledby=\"confirm-read-all-title\""));
+        assert!(html.contains("data-dialog-open=\"confirm-read-all\""));
         assert!(html.contains("method=\"dialog\""));
-    }
-
-    #[test]
-    fn tabs_roles() {
-        let items = [("All", true), ("Unread", false)];
-        let html = s(Tabs::new(&items).render());
-        assert!(html.contains("role=\"tablist\""));
-        assert!(html.contains("aria-selected=\"true\""));
-        assert!(html.contains("aria-selected=\"false\""));
-        assert!(html.contains("tabindex=\"-1\""));
     }
 
     #[test]
     fn menu_details_with_items() {
         let items = [
-            MenuItem::new("Open").icon(Icon::BookOpen).shortcut("o"),
-            MenuItem::new("Delete").danger(true).icon(Icon::Trash),
-            MenuItem::new("Docs").href("/docs"),
+            MenuItem::new("Open at source")
+                .href("https://example.com")
+                .external(true),
+            MenuItem::new("Mark read").action("mark-read"),
+            MenuItem::new("Remove from inbox")
+                .danger(true)
+                .action("remove"),
         ];
-        let html = s(Menu::icon_trigger(Icon::Ellipsis, "More", &items)
-            .header("Actions")
-            .render());
-        assert!(html.contains("<details data-menu"));
+        let html = s(Menu::icon_trigger(Glyph::More, "More actions for Worm", &items).render());
+        assert!(html.contains("<details class=\"menu-host\" data-menu"));
         assert!(html.contains("aria-haspopup=\"menu\""));
-        assert!(html.contains("aria-label=\"More\""));
-        assert!(html.contains("menu__label\">Actions<"));
+        assert!(html.contains("aria-label=\"More actions for Worm\""));
+        assert!(html.contains("role=\"menu\""));
+        assert!(html.contains("target=\"_blank\""));
+        assert!(html.contains("data-menu-action=\"mark-read\""));
         assert!(html.contains("menu-item--danger"));
-        assert!(html.contains("href=\"/docs\""));
-        assert!(html.contains("<kbd"));
     }
 
     #[test]
@@ -374,5 +323,19 @@ mod tests {
         assert!(html.contains("data-island=\"toasts\""));
         assert!(html.contains("data-island-target=\"toasts\""));
         assert!(html.contains("type=\"application/json\""));
+    }
+
+    #[test]
+    fn menu_items_can_switch_renditions() {
+        let items = [
+            MenuItem::new("Auto").theme("auto"),
+            MenuItem::new("Night").theme("night"),
+            MenuItem::new("Day").theme("day"),
+        ];
+        let html = s(Menu::text_trigger("Theme", &items).render());
+        assert!(html.contains("data-theme-choice=\"night\""));
+        assert!(html.contains("data-theme-choice=\"day\""));
+        assert!(html.contains("data-theme-choice=\"auto\""));
+        assert!(html.contains("btn btn--quiet"));
     }
 }

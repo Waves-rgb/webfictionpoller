@@ -9,11 +9,12 @@
 //   app.<hash>.js          runtime bundle: framework-free core (mount, api,
 //                          sse, toasts, actions, shortcuts, theme, shell)
 //                          plus the vanilla toast-region island — every page
-//   demo.<hash>.js         styleguide-only bundle with the Preact + signals
-//                          demo islands (optimistic actions, SSE live feed)
+//   demo.<hash>.js         page bundle with the Preact + signals islands
+//                          (the Inbox roll and the styleguide demos)
 //   app.<hash>.css         Tailwind v4 compile of ui/src/app.css (minified)
-//   fonts/….<hash>.woff2   self-hosted variable fonts + OFL licences
-//   icons/*.svg            lucide icons (ISC) + brand marks
+//   fonts/….<hash>.woff2   self-hosted Archivo (variable) and Archivo Black,
+//                          latin subset, with their OFL licences
+//   icons/*.svg            the brand mark, maskable mark and favicon
 //   sw.js                  service worker (stable name, references assets.json)
 //   manifest.webmanifest   PWA manifest
 //   offline.html           offline fallback page
@@ -37,34 +38,22 @@ const ASSETS = join(ROOT, 'crates', 'wf-ui', 'assets');
 const PUBLIC = join(UI, 'public');
 const MODULES = join(UI, 'node_modules');
 
-/** lucide icons embedded for server-side rendering (stable file names). */
-const ICONS = [
-  'inbox', 'library', 'compass', 'refresh-cw', 'settings', 'search', 'book-open', 'book-marked',
-  'panels-top-left', 'user', 'sun', 'moon', 'palette', 'check', 'circle-check', 'x', 'circle-x',
-  'triangle-alert', 'info', 'chevron-down', 'chevron-left', 'chevron-right', 'chevrons-left',
-  'ellipsis', 'download', 'trash-2', 'plus', 'external-link', 'eye', 'undo-2', 'clock', 'star',
-  'loader-circle', 'wifi-off', 'cloud-download', 'hard-drive', 'key-round', 'activity', 'list',
-  'layout-grid', 'filter', 'arrow-right', 'bookmark', 'log-out', 'menu', 'rss', 'tag', 'history',
-  'shield-check', 'feather', 'sparkles', 'file-text', 'images', 'gauge', 'folder-open', 'play','sliders-horizontal',
-];
-
-/** Fonts: latin-subset variable woff2 from Fontsource (OFL, mirrors the
- * official rsms/inter and google/fonts releases). */
+/** Fonts: latin-subset woff2 from Fontsource (OFL, mirrors the
+ * official Omnibus-Type/archivo and google/fonts releases). */
 const FONTS = [
   {
-    logical: 'fonts/inter-var-latin.woff2',
-    src: join(MODULES, '@fontsource-variable', 'inter', 'files', 'inter-latin-wght-normal.woff2'),
+    logical: 'fonts/archivo-var-latin.woff2',
+    src: join(MODULES, '@fontsource-variable', 'archivo', 'files', 'archivo-latin-wght-normal.woff2'),
   },
   {
-    logical: 'fonts/literata-var-latin.woff2',
-    src: join(MODULES, '@fontsource-variable', 'literata', 'files', 'literata-latin-opsz-normal.woff2'),
+    logical: 'fonts/archivo-black-latin.woff2',
+    src: join(MODULES, '@fontsource', 'archivo-black', 'files', 'archivo-black-latin-400-normal.woff2'),
   },
 ];
 
 const FONT_LICENCES = [
-  { src: join(MODULES, '@fontsource-variable', 'inter', 'LICENSE'), dst: 'fonts/LICENSE-Inter-OFL.txt' },
-  { src: join(MODULES, '@fontsource-variable', 'literata', 'LICENSE'), dst: 'fonts/LICENSE-Literata-OFL.txt' },
-  { src: join(MODULES, 'lucide-static', 'LICENSE'), dst: 'icons/LICENSE-Lucide-ISC.txt' },
+  { src: join(MODULES, '@fontsource-variable', 'archivo', 'LICENSE'), dst: 'fonts/LICENSE-Archivo-OFL.txt' },
+  { src: join(MODULES, '@fontsource', 'archivo-black', 'LICENSE'), dst: 'fonts/LICENSE-ArchivoBlack-OFL.txt' },
 ];
 
 const PUBLIC_FILES = ['sw.js', 'manifest.webmanifest', 'offline.html'];
@@ -100,7 +89,7 @@ async function main() {
   mkdirSync(join(ASSETS, 'icons'), { recursive: true });
 
   // 1. TypeScript bundles (in memory): app.js = framework-free runtime +
-  //    toast island; demo.js = styleguide-only Preact demo islands.
+  //    toast island; demo.js = page islands (Inbox roll, styleguide demos).
   const jsBuffers = await esbuildBundles();
 
   // 2. Tailwind CSS via the official CLI.
@@ -129,14 +118,7 @@ async function main() {
   }
   const cssFinal = Buffer.from(cssText, 'utf8');
 
-  // 4. Icons.
-  for (const name of ICONS) {
-    const src = join(MODULES, 'lucide-static', 'icons', `${name}.svg`);
-    const svg = transformIcon(readFileSync(src, 'utf8'), name);
-    const buf = Buffer.from(svg, 'utf8');
-    writeFileSync(join(ASSETS, 'icons', `${name}.svg`), buf);
-    record(`icons/${name}.svg`, `icons/${name}.svg`, buf, { hashedName: false });
-  }
+  // 4. Brand icons (authored marks, stable names).
   for (const name of BRAND_ICONS) {
     const buf = readFileSync(join(PUBLIC, 'icons', name));
     writeFileSync(join(ASSETS, 'icons', name), buf);
@@ -241,19 +223,6 @@ function tailwindCss() {
   const buf = readFileSync(out);
   rmSync(out);
   return buf;
-}
-
-function transformIcon(svg, name) {
-  const body = svg
-    .replace(/<!--[\s\S]*?-->/g, '')
-    .replace(/<svg[^>]*>/, '')
-    .replace(/<\/svg>\s*$/, '')
-    .trim();
-  return (
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"` +
-    ` stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic" aria-hidden="true"` +
-    ` focusable="false" data-icon="${name}">${body}</svg>`
-  );
 }
 
 function hashedFilename(logical, buf) {

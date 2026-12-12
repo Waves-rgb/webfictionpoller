@@ -1,14 +1,14 @@
 {
   "name": "webfictionpoller",
   "short_name": "WFP",
-  "description": "Track and read web fiction and comics",
+  "description": "The current issue of everything you follow — web fiction and comics",
   "id": "/",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
   "orientation": "any",
-  "background_color": "#131418",
-  "theme_color": "#131418",
+  "background_color": "#201e1a",
+  "theme_color": "#201e1a",
   "categories": ["books", "entertainment", "news"],
   "icons": [
     {

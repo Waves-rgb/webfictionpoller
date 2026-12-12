@@ -1,16 +1,17 @@
-/** Styleguide entry: production runtime plus the Preact demo islands
- * (optimistic actions, SSE stream). Loaded by the styleguide page only.
+/** Page bundle: the production runtime plus the page islands — the Inbox
+ * roll and the styleguide demos. Loaded by pages that mount islands beyond
+ * the toast region.
  */
 
 import { boot } from './runtime/boot';
-import { demoActionsIsland } from './islands/demo-actions';
-import { demoSseIsland } from './islands/demo-sse';
+import { inboxIsland } from './islands/inbox';
+import { styleguideIsland } from './islands/styleguide';
 import { toastRegionIsland } from './islands/toast-region';
 
 boot({
   islands: [
     ['toasts', toastRegionIsland],
-    ['demo-actions', demoActionsIsland],
-    ['demo-sse', demoSseIsland],
+    ['inbox', inboxIsland],
+    ['styleguide', styleguideIsland],
   ],
 });

@@ -1,457 +1,676 @@
-//! The styleguide: every component in every state, in the real app shell, so
-//! themes, density and motion can be reviewed (and screenshotted) as one
-//! page. It also mounts the demo islands, which exercise the island runtime.
+//! The styleguide: every component in every state, both renditions, the
+//! Inbox in its states, and the demo islands that exercise the island
+//! runtime — one page, in the real shell, at 1440 and 390 alike. All data
+//! here is illustrative and labelled as such.
 
 use maud::{Markup, Render, html};
 
-use crate::components::{
-    Button, Card, ChapterRow, ChapterState, Chip, Cover, CoverImage, CoverSize, DataTable, Dialog,
-    EmptyState, Field, Menu, MenuItem, Progress, ProgressTone, Rating, SkeletonRow, SourceBadge,
-    Stat, StatusSelect, SyncState, SyncStatus, Tabs, TextInput, health_badge, island_mount, kbd,
-    library_status_badge, publish_badge, tooltip,
+use crate::components::button::{Button, ButtonSize, IconButton};
+use crate::components::field::{Checkbox, Select, SelectOption, TextInput, Toggle};
+use crate::components::inbox::{
+    DegradedLine, FactLine, FactSeg, Masthead, Plate, RowView, SourceLead, SourceSquare,
+    group_heading, skeleton_rows,
 };
-use crate::icons::Icon;
-use crate::shell::{Shell, User, layout};
-use wf_core::kinds::{LibraryStatus, PublishStatus, SourceHealth};
+use crate::components::island_mount;
+use crate::components::link::{link, link_ink, link_quiet, link_quiet_external};
+use crate::components::notice::{Notice, NoticeTone};
+use crate::components::overlay::Dialog;
+use crate::components::table::{DataTable, TableCell};
+use crate::components::tabs::{TabItem, Tabs};
+use crate::glyphs::Glyph;
+use crate::pages::inbox::{
+    InboxQuery, InboxState, InboxVm, demonstration_inbox, inbox_state_block,
+};
+use crate::shell::{Shell, layout};
+use crate::theme::ThemePref;
 
 /// The styleguide wrapped in the full application shell.
 #[must_use]
-pub fn styleguide_shell(
-    theme: crate::theme::ThemePref,
-    csrf: &str,
-    user: Option<User<'_>>,
-) -> Markup {
+pub fn styleguide_shell(theme: ThemePref, csrf: &str) -> Markup {
+    styleguide_shell_at(theme, csrf, now_unix())
+}
+
+/// [`styleguide_shell`] with an explicit clock.
+#[must_use]
+pub fn styleguide_shell_at(theme: ThemePref, csrf: &str, now: i64) -> Markup {
     layout(Shell {
         title: "Styleguide",
         active: None,
         theme,
-        user,
-        counts: crate::shell::NavCounts {
-            inbox_unread: 12,
-            sync_attention: true,
-        },
+        counts: crate::shell::NavCounts { inbox_unread: 19 },
         csrf,
-        width: crate::shell::PageWidth::Wide,
-        content: styleguide(),
+        content: styleguide(now),
         extra_scripts: &["demo.js"],
     })
 }
 
-/// The styleguide content (also usable standalone).
-#[must_use]
-#[allow(clippy::too_many_lines)] // a showcase page by definition
-pub fn styleguide() -> Markup {
-    html! {
-        header style="margin-bottom:28px" {
-            h1 style="font-size:var(--text-xl);letter-spacing:-0.02em" { "Styleguide" }
-            p.muted style="margin-top:4px;max-width:70ch" {
-                "Every component in every state. Switch themes with the account menu (top right) — the choice persists via cookie and applies server-side on the next render."
-            }
-        }
-
-        (section("theme", "Themes",
-            html! {
-                div.card--raised.card style="padding:16px" {
-                    div.row.row--wrap style="gap:8px" {
-                        (Button::secondary("").icon(Icon::Sun).theme_choice("light").tooltip("Light theme"))
-                        (Button::secondary("").icon(Icon::Moon).theme_choice("dark").tooltip("Dark theme (default)"))
-                        (Button::secondary("").icon(Icon::Feather).theme_choice("sepia").tooltip("Sepia theme"))
-                        (Button::secondary("").icon(Icon::Sparkles).theme_choice("oled").tooltip("OLED theme"))
-                        span.faint style="align-self:center" { "no-reload switching; the cookie wins on next load" }
-                    }
-                }
-                div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;margin-top:12px" {
-                    @for (label, var) in token_swatches() {
-                        div style="display:flex;flex-direction:column;gap:4px" {
-                            span.swatch style=(format!("background:{var}")) {}
-                            span.faint style="font-size:var(--text-xs)" { (label) }
-                        }
-                    }
-                }
-            }))
-
-        (section("type", "Typography",
-            html! {
-                div style="display:grid;grid-template-columns:1fr 1fr;gap:24px" {
-                    div.card.card__body style="padding:16px" {
-                        p.faint style="font-size:var(--text-xs);text-transform:uppercase;letter-spacing:0.07em;margin-bottom:10px" { "Inter Variable — UI" }
-                        p style="font-size:24px;font-weight:650;letter-spacing:-0.02em" { "Library 24/650" }
-                        p style="font-size:20px;font-weight:600" { "Section heading 20/600" }
-                        p style="font-size:16px;font-weight:500" { "Card title 16/500" }
-                        p style="font-size:15px" { "Body copy 15 — the quick brown fox jumps over the lazy dog." }
-                        p style="font-size:14px" { "UI base 14 — dense, calm, legible." }
-                        p style="font-size:13px" { "Secondary 13 — meta lines and captions." }
-                        p.faint style="font-size:12px" { "Labels 12 — uppercase micro type." }
-                        p.tnum style="font-size:14px;margin-top:10px" { "Tabular counts: 1 234 567 chapters · 12:34 · 99+" }
-                    }
-                    div.card.card__body style="padding:24px;font-family:var(--font-reading);font-size:16px;line-height:1.75" {
-                        p.faint style="font-family:var(--font-sans);font-size:var(--text-xs);text-transform:uppercase;letter-spacing:0.07em;margin-bottom:12px" { "Literata Variable — reading" }
-                        p style="margin-bottom:1em" { "The tower had fallen silent. Rain walked across the roof in long, patient rows, and the lamp guttered once, twice, then held." }
-                        p { em { "Emphasis stays italic." } " Strong holds its weight, " a style="color:var(--accent);text-decoration:underline" href="#" { "links carry the accent" } ", and measures cap at 68ch." }
-                    }
-                }
-            }))
-
-        (section("buttons", "Buttons",
-            html! {
-                div.stack style="gap:16px" {
-                    div.card.card__body style="padding:16px" {
-                        p.section-title { "Variants — default size" }
-                        div.row.row--wrap {
-                            (Button::primary("Add to library"))
-                            (Button::secondary("Sync now"))
-                            (Button::ghost("Cancel"))
-                            (Button::danger("Delete"))
-                            (Button::primary("").icon(Icon::Plus))
-                            (Button::secondary("Download").icon(Icon::Download))
-                        }
-                    }
-                    div.card.card__body style="padding:16px" {
-                        p.section-title { "Sizes & states" }
-                        div.row.row--wrap {
-                            (Button::primary("Small").size(crate::components::ButtonSize::Sm))
-                            (Button::primary("Medium"))
-                            (Button::primary("Large").size(crate::components::ButtonSize::Large))
-                            (Button::primary("Saving…").loading(true))
-                            (Button::secondary("Disabled").disabled(true))
-                            (Button::ghost("").icon_only(Icon::Trash, "Delete").tooltip("Delete"))
-                        }
-                    }
-                    div.card.card__body style="padding:16px" {
-                        p.section-title { "Icon buttons" }
-                        div.row {
-                            (crate::components::icon_button(Icon::BookOpen, "Read"))
-                            (crate::components::icon_button(Icon::Download, "Download"))
-                            (crate::components::icon_button(Icon::ExternalLink, "Open at source"))
-                            (crate::components::icon_button(Icon::Eye, "Mark unread"))
-                            (crate::components::icon_button(Icon::Ellipsis, "More"))
-                            (crate::components::icon_button(Icon::Trash, "Remove").tooltip("Remove from library"))
-                        }
-                    }
-                }
-            }))
-
-        (section("badges", "Badges, chips & status",
-            html! {
-                div.stack style="gap:16px" {
-                    div.card.card__body style="padding:16px" {
-                        p.section-title { "Unread counts" }
-                        div.row.row--wrap {
-                            (crate::components::unread_badge(1))
-                            (crate::components::unread_badge(12))
-                            (crate::components::unread_badge(99))
-                            (crate::components::unread_badge(240))
-                        }
-                    }
-                    div.card.card__body style="padding:16px" {
-                        p.section-title { "Reading status" }
-                        div.row.row--wrap {
-                            @for status in [LibraryStatus::Reading, LibraryStatus::CaughtUp, LibraryStatus::PlanToRead, LibraryStatus::OnHold, LibraryStatus::Dropped, LibraryStatus::Completed] {
-                                (library_status_badge(status))
-                            }
-                        }
-                    }
-                    div.card.card__body style="padding:16px" {
-                        p.section-title { "Publication & source health" }
-                        div.row.row--wrap {
-                            @for status in [PublishStatus::Ongoing, PublishStatus::Hiatus, PublishStatus::Completed, PublishStatus::Unknown] {
-                                (publish_badge(status))
-                            }
-                        }
-                        div.row.row--wrap style="margin-top:10px" {
-                            @for health in [SourceHealth::Ok, SourceHealth::Restricted, SourceHealth::Blocked, SourceHealth::RateLimited, SourceHealth::NotFound, SourceHealth::Gone, SourceHealth::Error] {
-                                (health_badge(health))
-                            }
-                        }
-                        div.row.row--wrap style="margin-top:10px" {
-                            (SourceBadge::new("royalroad", SourceHealth::Ok))
-                            (SourceBadge::new("spacebattle", SourceHealth::Blocked))
-                            (SourceBadge::new("fictionhunt", SourceHealth::RateLimited))
-                            (SourceBadge::new("dreamy", SourceHealth::Gone))
-                        }
-                    }
-                    div.card.card__body style="padding:16px" {
-                        p.section-title { "Chips & sync" }
-                        div.row.row--wrap {
-                            (Chip::new("comedy").icon(Icon::Tag))
-                            (Chip::new("slow burn"))
-                            (Chip::new("complete").icon(Icon::Check))
-                            (SyncStatus::new(SyncState::Idle))
-                            (SyncStatus::new(SyncState::Active))
-                            (SyncStatus::new(SyncState::Error).label("Rate limited"))
-                            (SyncStatus::new(SyncState::Offline).label("Offline — 3 queued"))
-                        }
-                    }
-                }
-            }))
-
-        (section("cards", "Cards, covers & stats",
-            html! {
-                div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px" {
-                    (Card::titled("Simple card", html! {
-                        p.muted { "Bordered surface, 12px radius, no shadows — elevation comes from lightness plus a hairline." }
-                    }))
-                    (Card::titled("With footer", html! { p.muted { "Footers carry meta rows and pagination." } })
-                        .with_actions(html! { (crate::components::icon_button(Icon::Ellipsis, "Card menu")) })
-                        .with_footer(html! {
-                            div.row style="justify-content:space-between;width:100%" {
-                                span.faint { "Updated 4m ago" }
-                                (Button::secondary("Open").size(crate::components::ButtonSize::Sm))
-                            }
-                        }))
-                    div.card style="padding:16px;display:flex;gap:16px" {
-                        div style="width:96px;flex:none" {
-                            (Cover::new(CoverImage::Image { src: "/assets/icons/icon.svg", alt: "Sample cover" }).size(CoverSize::Fill))
-                        }
-                        div style="min-width:0" {
-                            p style="font-weight:600" { "Covers" }
-                            p.faint style="font-size:var(--text-13);margin-top:4px" { "2:3, rounded, lazy-loaded with reserved space." }
-                            div style="display:flex;gap:8px;margin-top:10px" {
-                                (Cover::new(CoverImage::Placeholder { initial: 'W' }).size(CoverSize::Sm))
-                                (Cover::new(CoverImage::Skeleton).size(CoverSize::Sm))
-                            }
-                        }
-                    }
-                }
-                div.stat-grid style="margin-top:12px" {
-                    (Stat::new("Library", "128").hint("+3 this week").icon(Icon::Library))
-                    (Stat::new("Unread", "41").hint("12 in inbox").icon(Icon::Inbox))
-                    (Stat::new("Offline", "362 MB").hint("26 chapters").icon(Icon::HardDrive))
-                    (Stat::new("Sources", "6").hint("1 needs attention").icon(Icon::Rss))
-                }
-            }))
-
-        (section("progress", "Progress & skeletons",
-            html! {
-                div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px" {
-                    div.card.card__body style="padding:16px" {
-                        p.section-title { "Progress" }
-                        div.stack style="gap:14px" {
-                            (Progress::new(0.0).name("Not started"))
-                            (Progress::new(0.42).label("42 of 100 chapters").name("Reading"))
-                            (Progress::new(0.8).tone(ProgressTone::Unread).label("8 unread").name("Unread"))
-                            (Progress::new(1.0).tone(ProgressTone::Ok).label("Caught up").name("Complete"))
-                        }
-                    }
-                    div.card.card__body style="padding:16px" {
-                        p.section-title { "Skeletons" }
-                        (SkeletonRow::new(3).with_thumb(true))
-                    }
-                }
-            }))
-
-        (section("rows", "Chapter rows",
-            html! {
-                div.card style="overflow:hidden" {
-                    (ChapterRow::new(847, "Interlude — End of the Beginning", "#")
-                        .meta("Today · 08:41 · 4,212 words").state(ChapterState::Unread)
-                        .actions(html! {
-                            (crate::components::icon_button(Icon::Check, "Mark read"))
-                            (crate::components::icon_button(Icon::ExternalLink, "Open at source"))
-                            (crate::components::icon_button(Icon::Ellipsis, "More"))
-                        }))
-                    (ChapterRow::new(846, "Sentinel 9.3", "#")
-                        .meta("Yesterday · 19:02 · 11,870 words").state(ChapterState::Unread)
-                        .actions(html! { (crate::components::icon_button(Icon::Ellipsis, "More")) }))
-                    (ChapterRow::new(845, "Sentinel 9.2", "#")
-                        .meta("Mar 2 · 6,432 words").state(ChapterState::Read))
-                    (ChapterRow::new(844, "Sentinel 9.1", "#")
-                        .meta("Feb 28 · 9,001 words").state(ChapterState::Read))
-                    (ChapterRow::new(843, "Sentinel 8.6 — bonus", "#")
-                        .meta("fetching from source…").state(ChapterState::Fetching))
-                    (ChapterRow::new(842, "Sentinel 8.5", "#")
-                        .meta("Feb 21 · failed after 3 attempts").state(ChapterState::Failed))
-                }
-            }))
-
-        (section("works", "Work cards",
-            html! {
-                div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:12px" {
-                    (crate::components::WorkCard::new("Worm", "Wildbow", "#")
-                        .cover(CoverImage::Image { src: "/assets/icons/icon.svg", alt: "Worm cover" })
-                        .progress(0.62, "1,310 of 2,110 read")
-                        .unread(4)
-                        .status(LibraryStatus::Reading)
-                        .source(SourceBadge::new("parahumans", SourceHealth::Ok))
-                        .quick_actions(html! {
-                            (crate::components::icon_button(Icon::Refresh, "Sync"))
-                            (crate::components::icon_button(Icon::Download, "Archive"))
-                            (crate::components::icon_button(Icon::Ellipsis, "More"))
-                        }))
-                    (crate::components::WorkCard::new("Mother of Learning", " nobody103", "#")
-                        .cover(CoverImage::Placeholder { initial: 'M' })
-                        .progress(1.0, "Caught up — 2,031 chapters")
-                        .unread(0)
-                        .status(LibraryStatus::CaughtUp)
-                        .source(SourceBadge::new("royalroad", SourceHealth::Ok))
-                        .source(SourceBadge::new("fictionhunt", SourceHealth::Restricted)))
-                }
-            }))
-
-        (section("controls", "Forms & selects",
-            html! {
-                div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px" {
-                    div.card.card__body style="padding:16px" {
-                        p.section-title { "Fields" }
-                        div.stack style="gap:14px" {
-                            (Field::new("Search", TextInput::new("q", "Search the library…").search().icon(Icon::Search)).hint("Titles, authors, tags"))
-                            (Field::new("Source URL", TextInput::new("url", "https://…")))
-                            (Field::new("Reading status", StatusSelect::new("status", LibraryStatus::Reading)))
-                            (Field::new("Filter", crate::components::Select::new("filter", vec![("all".to_string(), "Everything".to_string()), ("offline".to_string(), "Available offline".to_string())]).current("all")))
-                            (Field::new("Disabled", TextInput::new("x", "Not editable").disabled(true)))
-                        }
-                    }
-                    div.card.card__body style="padding:16px" {
-                        p.section-title { "Rating (0–10, keyboard operable)" }
-                        div.stack style="gap:18px" {
-                            div {
-                                p.faint style="font-size:var(--text-13);margin-bottom:6px" { "Rated 7" }
-                                (Rating::new("sg-rating-a", Some(7)))
-                            }
-                            div {
-                                p.faint style="font-size:var(--text-13);margin-bottom:6px" { "Unrated" }
-                                (Rating::new("sg-rating-b", None))
-                            }
-                            div {
-                                p.faint style="font-size:var(--text-13);margin-bottom:6px" { "No readout (dense)" }
-                                (Rating::new("sg-rating-c", Some(9)).no_value())
-                            }
-                            div.row style="margin-top:6px" {
-                                span.faint style="font-size:var(--text-13)" { "Shortcuts:" }
-                                (kbd("j")) (kbd("k")) (kbd("n")) (kbd("?"))
-                            }
-                        }
-                    }
-                }
-            }))
-
-        (section("overlays", "Tabs, menus, dialogs, tooltips",
-            html! {
-                div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px" {
-                    div.card.card__body style="padding:16px" {
-                        p.section-title { "Tabs" }
-                        (Tabs::new(&[("All", true), ("Unread", false), ("Archive", false)]))
-                    }
-                    div.card.card__body style="padding:16px" {
-                        p.section-title { "Menus (details-based)" }
-                        (Menu::new("Work actions", &[
-                            MenuItem::new("Sync now").icon(Icon::Refresh).shortcut("s"),
-                            MenuItem::new("Mark all read").icon(Icon::Check),
-                            MenuItem::new("Open at source").icon(Icon::ExternalLink),
-                            MenuItem::new("Delete work").icon(Icon::Trash).danger(true),
-                        ]).header("Worm"))
-                    }
-                    div.card.card__body style="padding:16px" {
-                        p.section-title { "Dialog" }
-                        (Dialog::new("sg-confirm", "Remove this work?", html! {
-                            p.muted { "Removes tracking and local files. You can undo for 10 seconds afterwards." }
-                        }).trigger(Button::danger("Open confirm dialog")))
-                    }
-                    div.card.card__body style="padding:16px" {
-                        p.section-title { "Tooltips (hover / focus)" }
-                        div.row style="gap:10px" {
-                            (tooltip("Marks the chapter read", false, html! { (Button::secondary("Hover me")) }))
-                            (tooltip("Opens the reader", true, html! { (crate::components::icon_button(Icon::BookOpen, "Reader")) }))
-                        }
-                    }
-                }
-            }))
-
-        (section("empty", "Empty states",
-            html! {
-                div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px" {
-                    (EmptyState::new(Icon::Inbox, "Inbox zero")
-                        .hint("New chapters land here when your sources publish. You're all caught up.")
-                        .action(Button::secondary("Browse library")))
-                    (EmptyState::new(Icon::Search, "No results")
-                        .hint("Nothing matched that search. Check spelling or try another source."))
-                    (EmptyState::new(Icon::WifiOff, "You're offline")
-                        .hint("Downloaded chapters are still readable — open your library."))
-                }
-            }))
-
-        (section("table", "Data table",
-            html! {
-                (table_sample())
-            }))
-
-        (section("islands", "Islands (live)",
-            html! {
-                div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px" {
-                    div.card.card__body style="padding:16px" {
-                        p.section-title { "Optimistic action lifecycle" }
-                        (island_mount("demo-actions", r#"{"start":3}"#))
-                    }
-                    div.card.card__body style="padding:16px" {
-                        p.section-title { "SSE stream with reconnect" }
-                        (island_mount("demo-sse", r#"{"url":"/api/demo/events"}"#))
-                    }
-                }
-            }))
-    }
+fn now_unix() -> i64 {
+    crate::pages::inbox::now_unix()
 }
 
-fn section(id: &str, title: &str, body: impl maud::Render) -> Markup {
+fn section(title: &str, body: &Markup) -> Markup {
     html! {
-        section id=(id) style="margin-bottom:36px" {
-            h2.section-title { (title) }
+        section.sg-section {
+            h2.sg-h { (title) }
             (body)
         }
     }
 }
 
-fn token_swatches() -> Vec<(&'static str, &'static str)> {
-    vec![
-        ("canvas", "var(--canvas)"),
-        ("surface", "var(--surface)"),
-        ("raised", "var(--raised)"),
-        ("overlay", "var(--overlay)"),
-        ("line", "var(--line)"),
-        ("fg", "var(--fg)"),
-        ("fg-muted", "var(--fg-muted)"),
-        ("fg-faint", "var(--fg-faint)"),
-        ("accent", "var(--accent)"),
-        ("unread", "var(--unread)"),
-        ("ok", "var(--ok)"),
-        ("warn", "var(--warn)"),
-        ("danger", "var(--danger)"),
-        ("info", "var(--info)"),
-    ]
+fn swatch(class: &str, name: &str) -> Markup {
+    html! {
+        span.swatch {
+            span class=(format!("swatch__chip {class}")) aria-hidden="true" {}
+            span.swatch__name { (name) }
+        }
+    }
 }
 
-fn table_sample() -> Markup {
-    let rows: Vec<Markup> = vec![
-        html! { tr {
-            td { (SourceBadge::new("royalroad", SourceHealth::Ok)) }
-            td { "Worm · Mother of Learning · 12 more" }
-            td.num { "1,431" }
-            td.num { "3m ago" }
-            td { (SyncStatus::new(SyncState::Idle)) }
-        } },
-        html! { tr {
-            td { (SourceBadge::new("spacebattles", SourceHealth::Blocked)) }
-            td { "He Who Fights With Monsters" }
-            td.num { "812" }
-            td.num { "1h ago" }
-            td { (SyncStatus::new(SyncState::Error).label("Blocked")) }
-        } },
-        html! { tr {
-            td { (SourceBadge::new("fictionhunt", SourceHealth::RateLimited)) }
-            td { "Worth the Candle" }
-            td.num { "1,208" }
-            td.num { "22m ago" }
-            td { (SyncStatus::new(SyncState::Active)) }
-        } },
-        html! { tr {
-            td { (SourceBadge::new("dreamy", SourceHealth::Gone)) }
-            td { "The Wandering Inn (mirror)" }
-            td.num { "0" }
-            td.num { "—" }
-            td { (SyncStatus::new(SyncState::Offline).label("Paused")) }
-        } },
+/// The styleguide content.
+#[must_use]
+#[allow(clippy::too_many_lines)] // a showcase page by definition
+pub fn styleguide(now: i64) -> Markup {
+    let vm = demonstration_inbox(now);
+    html! {
+        div.page--pad {
+            header.sg-section {
+                h1.text-30 { "Styleguide" }
+                p.text-13.text-ink-2 {
+                    "Every component in every state, in both renditions, at 1440 and 390. "
+                    "All titles and numbers are demonstration data. Switch renditions with "
+                    "Auto, Night and Day below — no reload; the cookie wins on the next render."
+                }
+            }
+
+            (section("Renditions", &renditions()))
+            (section("Type", &type_specimen()))
+            (section("Buttons", &buttons()))
+            (section("Icon buttons", &icon_buttons()))
+            (section("Fields", &fields()))
+            (section("Text tabs", &tabs()))
+            (section("Links", &links()))
+            (section("Notices", &notices()))
+            (section("Toasts", &toasts()))
+            (section("Dialog (destructive confirmations only)", &dialogs()))
+            (section("Loading", &loading()))
+            (section("Empty states", &empties()))
+            (section("Table", &table()))
+            (section("Navigation", &navigation()))
+            (section("Plates", &plates()))
+            (section("Source squares", &squares()))
+            (section("Fact lines", &fact_lines()))
+            (section("Inbox rows", &inbox_rows()))
+            (section("Masthead and rules", &masthead_and_rules()))
+            (section(
+                "The Inbox in its states — default (with a degraded source and a hiatus row), loading, empty, all-read",
+                &inbox_states(&vm, now),
+            ))
+        }
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+fn renditions() -> Markup {
+    html! {
+        div.sg-col {
+            div.theme-row {
+                span.theme-row__label { "Theme" }
+                (Button::quiet("Auto").theme_choice("auto").pressed(true))
+                (Button::quiet("Night").theme_choice("night").pressed(false))
+                (Button::quiet("Day").theme_choice("day").pressed(false))
+            }
+            div class="flex flex-wrap gap-3" {
+                (swatch("swatch__chip--ground", "ground"))
+                (swatch("swatch__chip--rail", "rail"))
+                (swatch("swatch__chip--ink", "ink"))
+                (swatch("swatch__chip--ink2", "ink-2"))
+                (swatch("swatch__chip--plate", "plate"))
+                (swatch("swatch__chip--plate-ink", "plate-ink"))
+                (swatch("swatch__chip--blue", "blue"))
+                (swatch("swatch__chip--rule", "rule"))
+                (swatch("swatch__chip--fill", "fill"))
+                (swatch("swatch__chip--degraded", "degraded"))
+                (swatch("swatch__chip--failure", "failure"))
+            }
+            p.text-13.text-ink-2 {
+                "Night: warm charcoal, cream ink. Day: aged newsprint, black ink. "
+                "Both follow the system setting until the visitor chooses."
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+fn type_specimen() -> Markup {
+    html! {
+        div.sg-col {
+            p.font-display.text-40 { "No. 204" }
+            p.font-display.text-30 { "No. 204 — the phone's issue number" }
+            p.text-22 { "Today — group heading, 22 weight 700" }
+            p.text-17 { "Row title — Mother of Learning, 17 weight 600" }
+            p.text-15 { "Toolbar label and masthead meta — 15" }
+            p.text-13 { "Fact line and controls — nobody103 · Royal Road · 46 of 62 read" }
+            p.text-13 {
+                "Tabular numerals: 1,234,567 chapters · 12:34 · 99+ · 8 · 88"
+            }
+            p.font-display.text-17 { "webfictionpoller — the wordmark" }
+        }
+    }
+}
+
+fn buttons() -> Markup {
+    html! {
+        div.sg-col {
+            div.sg-row {
+                (Button::primary("Check now"))
+                (Button::secondary("Mark all read"))
+                (Button::quiet("Mark read"))
+                (Button::danger("Remove from library"))
+            }
+            div.sg-row {
+                (Button::primary("Check now").loading_label("Checking…").loading(true))
+                (Button::secondary("Syncing").loading_label("Syncing…").loading(true))
+                (Button::primary("Disabled").disabled(true))
+                (Button::secondary("Disabled").disabled(true))
+                (Button::quiet("Disabled").disabled(true))
+                (Button::danger("Disabled").disabled(true))
+            }
+            div.sg-row {
+                (Button::primary("Small").size(ButtonSize::Sm))
+                (Button::secondary("Small").size(ButtonSize::Sm))
+                (Button::quiet("Small").size(ButtonSize::Sm))
+                (Button::danger("Small").size(ButtonSize::Sm))
+            }
+            p.text-13.text-ink-2 {
+                "Loading swaps the label and sets aria-busy; this world has no spinners. "
+                "On phone widths every button clears 44px."
+            }
+        }
+    }
+}
+
+fn icon_buttons() -> Markup {
+    html! {
+        div.sg-col {
+            div.sg-row {
+                (IconButton::new(Glyph::More, "More actions for Mother of Learning"))
+                (IconButton::new(Glyph::More, "Boxed more").boxed(true))
+                (IconButton::new(Glyph::Close, "Dismiss notification").boxed(true))
+                (IconButton::new(Glyph::ChevronDown, "Chevron"))
+                (IconButton::new(Glyph::More, "Disabled").disabled(true))
+            }
+            p.text-13.text-ink-2 {
+                "The only glyphs in the world: close, more, chevrons. Authored strokes, "
+                "always labelled."
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+fn fields() -> Markup {
+    html! {
+        div.sg-col {
+            div.sg-row {
+                span.w-70 {
+                    (TextInput::new("sg-input", "q").placeholder("Search the inbox").aria_label("Search the inbox"))
+                }
+                span.w-70 {
+                    (TextInput::new("sg-input-value", "q2").value("Kaiju").aria_label("Search, filled"))
+                }
+                span.w-70 {
+                    (TextInput::new("sg-input-disabled", "q3").placeholder("Disabled").disabled(true).aria_label("Search, disabled"))
+                }
+            }
+            div.sg-row {
+                (Select::new("sg-select", "s1", vec![
+                    SelectOption::new("all", "All sources").selected(true),
+                    SelectOption::new("royalroad", "Royal Road"),
+                ]).aria_label("Source"))
+                (Select::new("sg-select-disabled", "s2", vec![
+                    SelectOption::new("all", "Disabled"),
+                ]).disabled(true).aria_label("Source, disabled"))
+            }
+            div.sg-row {
+                (Checkbox::new("sg-check", "c1", "Unread only").checked(true).large(true))
+                (Checkbox::new("sg-check-off", "c2", "Unchecked").large(true))
+                (Checkbox::new("sg-check-disabled", "c3", "Disabled").disabled(true).large(true))
+            }
+            div.sg-row {
+                span.checkbox for="sg-t1" {
+                    (Toggle::new("sg-t1", "Check automatically").checked(true))
+                    "Toggle on"
+                }
+                span.checkbox for="sg-t2" {
+                    (Toggle::new("sg-t2", "Check automatically"))
+                    "Toggle off"
+                }
+                span.checkbox for="sg-t3" {
+                    (Toggle::new("sg-t3", "Check automatically").disabled(true))
+                    "Toggle disabled"
+                }
+            }
+        }
+    }
+}
+
+fn tabs() -> Markup {
+    html! {
+        div.w-full {
+            (Tabs::new(vec![
+                TabItem::new("All").selected(true),
+                TabItem::new("Unread"),
+                TabItem::new("Finished"),
+                TabItem::new("Archived").disabled(true),
+            ]).aria_label("Library views"))
+        }
+    }
+}
+
+fn links() -> Markup {
+    html! {
+        div.sg-col.text-15 {
+            div { (link("/library", "A link in the link blue")) }
+            div { (link_ink("/library", "A link in ink, for running text")) }
+            div { (link_quiet("/inbox", "A quiet in-app action")) }
+            div { (link_quiet_external("https://www.royalroad.com", "Open at source")) }
+        }
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+fn notices() -> Markup {
+    html! {
+        div.sg-col.w-full {
+            (Notice::new(NoticeTone::Degraded, "Dreamy Translations is slow — 4 works are waiting on their next check.")
+                .role("status"))
+            (Notice::new(NoticeTone::Failure, "webfictionpoller could not reach the server — the chapter was not marked read.")
+                .role("alert")
+                .actions(Button::quiet("Retry").size(ButtonSize::Sm).render()))
+            (Notice::new(NoticeTone::Success, "Sync finished — 32 chapters checked, nothing new."))
+        }
+    }
+}
+
+fn toasts() -> Markup {
+    html! {
+        div.sg-col {
+            div.sg-row {
+                (Button::secondary("Toast: saved").data_menu_action("demo-toast-ok"))
+                (Button::secondary("Toast: saved, with Undo").data_menu_action("demo-toast-undo"))
+                (Button::danger("Toast: failed").data_menu_action("demo-toast-error"))
+            }
+            p.text-13.text-ink-2 {
+                "The toast region is the bordered slip at the foot of the screen; the state "
+                "colour is a 10px square, never a fill."
+            }
+        }
+    }
+}
+
+fn dialogs() -> Markup {
+    html! {
+        div.sg-col {
+            (Dialog::new(
+                "sg-confirm-remove",
+                "Remove Shadow Slave from the library?",
+                html! {
+                    p { "Its 1,096 tracked chapters and your progress leave with it. You can undo for a few seconds." }
+                },
+            )
+            .trigger(Button::danger("Remove work from library"))
+            .footer(html! {
+                button.btn.btn--secondary value="cancel" { "Keep the work" }
+                button.btn.btn--danger value="remove" data-menu-action="demo-toast-error" { "Remove" }
+            }))
+        }
+    }
+}
+
+fn loading() -> Markup {
+    html! {
+        div.w-full {
+            (skeleton_rows(4))
+            p.text-13.text-ink-2 {
+                "Skeletons are shaped like real rows — plate block, title bar, fact bar — and "
+                "breathe. No spinners."
+            }
+        }
+    }
+}
+
+fn empties() -> Markup {
+    html! {
+        div.sg-col.w-full {
+            (crate::components::EmptyState {
+                watched: 684,
+                next_check_min: 4,
+            })
+            div.empty role="status" {
+                p.empty__title { "No stories match." }
+                p.empty__hint { "The filters are narrowing the issue to nothing." }
+                div.empty__actions {
+                    (Button::secondary("Clear filters"))
+                }
+            }
+        }
+    }
+}
+
+fn table() -> Markup {
+    html! {
+        div.w-full {
+            (DataTable::new("Sources — engine health (illustrative)", &["Source", "Works", "New today", "Failures (24 h)"])
+                .numeric_column(1)
+                .numeric_column(2)
+                .numeric_column(3)
+                .row(vec![
+                    TableCell::text("Royal Road"),
+                    TableCell::numeric(214.to_string()),
+                    TableCell::numeric(9.to_string()),
+                    TableCell::numeric(0.to_string()),
+                ])
+                .row(vec![
+                    TableCell::text("SpaceBattles"),
+                    TableCell::numeric(136.to_string()),
+                    TableCell::numeric(4.to_string()),
+                    TableCell::numeric(1.to_string()),
+                ])
+                .row(vec![
+                    TableCell::text("Dreamy Translations"),
+                    TableCell::numeric(64.to_string()),
+                    TableCell::numeric(6.to_string()),
+                    TableCell::numeric(4.to_string()),
+                ]))
+        }
+    }
+}
+
+fn navigation() -> Markup {
+    let current = crate::shell::NavItem::Inbox;
+    html! {
+        div.sg-rail {
+            div.rail__wordmark { "webfictionpoller" }
+            nav.rail__nav aria-label="Sections sample" {
+                @for item in [
+                    crate::shell::NavItem::Inbox,
+                    crate::shell::NavItem::Library,
+                    crate::shell::NavItem::Discover,
+                    crate::shell::NavItem::Sync,
+                    crate::shell::NavItem::Admin,
+                ] {
+                    a.navitem href=(item.href())
+                        aria-current=[(item == current).then_some("page")]
+                        tabindex="-1"
+                    {
+                        (item.label())
+                    }
+                }
+            }
+            div.rail__foot {
+                span.rail__unread { "19 unread" }
+                div.theme-row {
+                    span.theme-row__label { "Theme" }
+                    (Button::quiet("Auto").size(ButtonSize::Sm).theme_choice("auto"))
+                    (Button::quiet("Night").size(ButtonSize::Sm).theme_choice("night"))
+                    (Button::quiet("Day").size(ButtonSize::Sm).theme_choice("day"))
+                }
+            }
+        }
+    }
+}
+
+fn plates() -> Markup {
+    html! {
+        div.sg-col {
+            div.sg-row {
+                (Plate {
+                    number: "47",
+                    href: "#",
+                    aria: "Open part 47 of Mother of Learning in the reader (specimen)",
+                    read: false,
+                })
+                (Plate {
+                    number: "103",
+                    href: "#",
+                    aria: "Read plate specimen",
+                    read: true,
+                })
+                (Plate {
+                    number: "12.3",
+                    href: "#",
+                    aria: "Pending plate specimen",
+                    read: true,
+                })
+            }
+            p.text-13.text-ink-2 {
+                "56 × 40 on desktop, 44 × 34 on the phone; the numeral is 24/700 (18 on the "
+                "phone). Read rows carry the outline. This is the signature move — one column "
+                "of red plates down the left edge of the list."
+            }
+        }
+    }
+}
+
+fn squares() -> Markup {
+    let leads = [
+        SourceLead::RoyalRoad,
+        SourceLead::SpaceBattles,
+        SourceLead::SufficientVelocity,
+        SourceLead::QuestionableQuesting,
+        SourceLead::ArchiveOfOurOwn,
+        SourceLead::FanFiction,
+        SourceLead::NovelDex,
+        SourceLead::Dreamy,
+        SourceLead::MangaDex,
+        SourceLead::AtsuMoe,
+        SourceLead::Custom(0),
+        SourceLead::Custom(1),
+        SourceLead::Custom(2),
+        SourceLead::Custom(3),
     ];
-    DataTable::new(&["Source", "Works", "Chapters", "Last poll", "Sync"], &rows)
-        .numeric_cols(&[2, 3])
-        .caption("Sources and their health")
-        .render()
+    html! {
+        div class="flex flex-wrap gap-5" {
+            @for lead in leads {
+                span class="flex items-center gap-2" {
+                    (SourceSquare(lead))
+                    span.text-13 { (lead.label()) }
+                }
+            }
+        }
+    }
+}
+
+fn fact_lines() -> Markup {
+    html! {
+        div.sg-col.w-full {
+            (FactLine { segments: vec![
+                FactSeg::Text("nobody103".into()),
+                FactSeg::Text("Royal Road".into()),
+                FactSeg::Text("46 of 62 read".into()),
+                FactSeg::Text("812,405 words".into()),
+                FactSeg::Text("updated 2 h ago".into()),
+                FactSeg::Text("+1 new".into()),
+            ] })
+            (FactLine { segments: vec![
+                FactSeg::Text("Naoya Matsumoto".into()),
+                FactSeg::Text("MangaDex".into()),
+                FactSeg::Text("chapter 47 read".into()),
+                FactSeg::Text("19 pages".into()),
+                FactSeg::Text("updated 6 h ago".into()),
+                FactSeg::Text("+3 new".into()),
+            ] })
+            (FactLine { segments: vec![
+                FactSeg::Text("Wildbow".into()),
+                FactSeg::Text("SpaceBattles".into()),
+                FactSeg::Lead("resume · 62% in".into()),
+                FactSeg::Text("1,680,000 words".into()),
+            ] })
+            (FactLine { segments: vec![
+                FactSeg::Text("ErraticErrata".into()),
+                FactSeg::Text("Royal Road".into()),
+                FactSeg::Hiatus,
+                FactSeg::Text("updated 3 weeks ago".into()),
+                FactSeg::Text("no new chapters".into()),
+            ] })
+        }
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+fn inbox_rows() -> Markup {
+    let base = RowView {
+        id: "sg-row",
+        plate: "47",
+        title: "Mother of Learning",
+        reader_href: "#",
+        source_href: "https://www.royalroad.com",
+        lead: SourceLead::RoyalRoad,
+        source_label: "Royal Road",
+        facts: vec![
+            FactSeg::Text("nobody103".into()),
+            FactSeg::Text("Royal Road".into()),
+            FactSeg::Text("46 of 62 read".into()),
+            FactSeg::Text("812,405 words".into()),
+            FactSeg::Text("updated 2 h ago".into()),
+            FactSeg::Text("+1 new".into()),
+        ],
+        read: false,
+        pending: false,
+        resume: false,
+        failed: None,
+    };
+    let overlong = RowView {
+        id: "sg-row-long",
+        plate: "1,204",
+        title: "The Medieval Heretic King Develops Way Too Well, Poses Assiduously, and Refuses Every Single Redemption Arc Offered to Him Across Four Separate Volumes",
+        reader_href: "#",
+        source_href: "https://noveldex.com",
+        lead: SourceLead::NovelDex,
+        source_label: "NovelDex",
+        facts: vec![
+            FactSeg::Text("KO".into()),
+            FactSeg::Text("NovelDex".into()),
+            FactSeg::Text("30 of 31 read".into()),
+            FactSeg::Text("96,400 words".into()),
+        ],
+        read: false,
+        pending: false,
+        resume: false,
+        failed: None,
+    };
+    let read = RowView {
+        id: "sg-row-read",
+        plate: "103",
+        title: "Harry Potter and the Methods of Rationality",
+        reader_href: "#",
+        source_href: "https://www.fanfiction.net",
+        lead: SourceLead::FanFiction,
+        source_label: "FanFiction.net",
+        facts: vec![
+            FactSeg::Text("Less Wrong".into()),
+            FactSeg::Text("FanFiction.net".into()),
+            FactSeg::Text("complete · 102 chapters".into()),
+        ],
+        read: true,
+        pending: false,
+        resume: false,
+        failed: None,
+    };
+    let pending = RowView {
+        id: "sg-row-pending",
+        plate: "27.4",
+        title: "Worm",
+        reader_href: "#",
+        source_href: "https://parahumans.wordpress.com",
+        lead: SourceLead::SpaceBattles,
+        source_label: "SpaceBattles",
+        facts: vec![
+            FactSeg::Text("Wildbow".into()),
+            FactSeg::Text("SpaceBattles".into()),
+            FactSeg::Text("62% in".into()),
+            FactSeg::Text("1,680,000 words".into()),
+        ],
+        read: false,
+        pending: true,
+        resume: false,
+        failed: None,
+    };
+    let failed = RowView {
+        id: "sg-row-failed",
+        plate: "214",
+        title: "The Gods Are Bastards",
+        reader_href: "#",
+        source_href: "https://questionablequesting.com",
+        lead: SourceLead::QuestionableQuesting,
+        source_label: "Questionable Questing",
+        facts: vec![
+            FactSeg::Text("Domovi".into()),
+            FactSeg::Text("Questionable Questing".into()),
+            FactSeg::Text("63% in".into()),
+            FactSeg::Text("1,120,000 words".into()),
+        ],
+        read: false,
+        pending: false,
+        resume: false,
+        failed: Some("The server refused the change — the chapter was not marked read."),
+    };
+    html! {
+        div.w-full {
+            (group_heading("Specimens — default, overlong title (wraps, never clips), read, pending, failed"))
+            (base)
+            (overlong)
+            (read)
+            (pending)
+            (failed)
+            p.text-13.text-ink-2 {
+                "\"Open at source\" and \"Mark read\" sit at the end of the fact line on "
+                "desktop, revealed by hover or focus; the phone gets a per-row menu instead. "
+                "The pending row is struck with an outlined plate; the failed row returns "
+                "with a notice that names the problem and offers Retry."
+            }
+            (DegradedLine { source: "Dreamy Translations", works_waiting: 4 })
+        }
+    }
+}
+
+fn masthead_and_rules() -> Markup {
+    html! {
+        div.w-full {
+            (Masthead {
+                issue_no: 204,
+                date_label: "Friday 11 December",
+                today_chapters: 14,
+                today_stories: 6,
+                week_chapters: 20,
+                week_stories: 10,
+            })
+            div.masthead__rule aria-hidden="true" {}
+        }
+    }
+}
+
+fn inbox_states(vm: &InboxVm, now: i64) -> Markup {
+    let query = InboxQuery::default();
+    html! {
+        div.sg-col.w-full {
+            div.sg-section {
+                h3.text-17 { "Default — arrivals, the degraded line, the hiatus row (live)" }
+                (inbox_state_block(vm, &query, InboxState::Default, true, true, now))
+            }
+            div.sg-section {
+                h3.text-17 { "Loading" }
+                (inbox_state_block(vm, &query, InboxState::Loading, false, false, now))
+            }
+            div.sg-section {
+                h3.text-17 { "Empty" }
+                (inbox_state_block(vm, &query, InboxState::Empty, false, false, now))
+            }
+            div.sg-section {
+                h3.text-17 { "All read" }
+                (inbox_state_block(vm, &query, InboxState::AllRead, false, false, now))
+            }
+            (island_mount("styleguide", "{}"))
+        }
+    }
 }

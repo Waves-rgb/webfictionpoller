@@ -1,12 +1,13 @@
 /** Theme switching without a reload: toggles `<html data-theme>` and writes
  * the `wf_theme` cookie the server reads on the next render. `auto` clears
- * the attribute so the `prefers-color-scheme` CSS fallback decides.
+ * the attribute so the `prefers-color-scheme` CSS fallback decides (night on
+ * dark systems, day on light ones).
  */
 
-export type ThemeName = 'dark' | 'light' | 'sepia' | 'oled';
+export type ThemeName = 'night' | 'day';
 export type ThemeChoice = ThemeName | 'auto';
 
-export const THEMES: readonly ThemeName[] = ['dark', 'light', 'sepia', 'oled'];
+export const THEMES: readonly ThemeName[] = ['night', 'day'];
 
 const COOKIE = 'wf_theme';
 const ONE_YEAR = 60 * 60 * 24 * 365;
@@ -34,7 +35,7 @@ export function setTheme(choice: ThemeChoice, persist = true): void {
   }
 }
 
-/** Click-delegated wiring for `[data-theme-choice="dark|light|sepia|oled|auto"]`. */
+/** Click-delegated wiring for `[data-theme-choice="night|day|auto"]`. */
 export function initThemeSwitcher(): void {
   document.addEventListener('click', (e) => {
     const target = (e.target as Element | null)?.closest<HTMLElement>('[data-theme-choice]');

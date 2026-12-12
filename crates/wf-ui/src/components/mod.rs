@@ -4,21 +4,25 @@
 //! [`maud::Render`], emitting accessible markup wired to the CSS component
 //! classes in `ui/src/app.css`. The styleguide page renders every state.
 
-pub mod badge;
 pub mod button;
-pub mod card;
-pub mod controls;
+pub mod field;
+pub mod inbox;
 pub mod island;
+pub mod link;
+pub mod notice;
 pub mod overlay;
-pub mod rows;
+pub mod table;
+pub mod tabs;
 
-pub use badge::{
-    Badge, BadgeTone, Chip, SourceBadge, SyncState, SyncStatus, health_badge, library_status_badge,
-    publish_badge, unread_badge,
+pub use button::{Button, ButtonSize, ButtonVariant, IconButton};
+pub use field::{Checkbox, Select, SelectOption, TextInput, Toggle};
+pub use inbox::{
+    DegradedLine, EmptyState, FactLine, FactSeg, Masthead, Plate, RowView, SourceLead,
+    SourceSquare, group_heading, skeleton_rows,
 };
-pub use button::{Button, ButtonSize, ButtonVariant, icon_button};
-pub use card::{Card, Cover, CoverImage, CoverSize, EmptyState, SkeletonRow, Stat};
-pub use controls::{Field, Rating, Select, StatusSelect, TextInput, kbd};
 pub use island::{island_data, island_mount};
-pub use overlay::{Dialog, Menu, MenuItem, Tabs, dialog, toast_region, tooltip};
-pub use rows::{ChapterRow, ChapterState, DataTable, Progress, ProgressTone, WorkCard};
+pub use link::{link, link_ink, link_quiet, link_quiet_external};
+pub use notice::{Notice, NoticeTone};
+pub use overlay::{Dialog, Menu, MenuAlign, MenuItem, dialog, toast_region};
+pub use table::{DataTable, TableCell};
+pub use tabs::{TabItem, Tabs};

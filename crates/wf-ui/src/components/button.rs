@@ -1,19 +1,23 @@
-//! Buttons.
+//! Buttons: flat rectangles in the paper's own voice.
+//!
+//! Primary fills with ink, secondary carries a rule border, quiet is type
+//! only, danger borrows the failure colour. Loading swaps the label (this
+//! world has no spinners); disabled drops to half ink.
 
 use maud::{Markup, Render, html};
 
-use crate::icons::Icon;
+use crate::glyphs::Glyph;
 
 /// Visual weight of a button.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ButtonVariant {
-    /// Filled accent — the one primary action per view.
+    /// Filled with ink — the one primary action per view.
     Primary,
-    /// Raised surface with a border — everything secondary.
+    /// Rule border on the fill ground — everything secondary.
     Secondary,
-    /// Transparent — toolbars and dense rows.
-    Ghost,
-    /// Destructive intent, confirmed by hover colour, not by default red.
+    /// Type only — toolbars, dense rows, low-stakes actions.
+    Quiet,
+    /// Destructive intent; carries the failure colour.
     Danger,
 }
 
@@ -21,47 +25,43 @@ impl ButtonVariant {
     const CLASS: fn(Self) -> &'static str = |v| match v {
         ButtonVariant::Primary => "btn--primary",
         ButtonVariant::Secondary => "btn--secondary",
-        ButtonVariant::Ghost => "btn--ghost",
+        ButtonVariant::Quiet => "btn--quiet",
         ButtonVariant::Danger => "btn--danger",
     };
 }
 
-/// Physical size; on coarse pointers even `Sm` keeps the 40px floor.
+/// Physical size; on phone widths every control clears 44px.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ButtonSize {
-    /// Dense tables and rows.
+    /// Dense rows and menus.
     Sm,
     /// Default.
     Medium,
-    /// Hero actions.
-    Large,
 }
 
 impl ButtonSize {
     const CLASS: fn(Self) -> &'static str = |s| match s {
         ButtonSize::Sm => "btn--sm",
         ButtonSize::Medium => "",
-        ButtonSize::Large => "btn--lg",
     };
 }
 
 /// A button. Accessible by construction: icon-only buttons require the
-/// `aria-label`, loading sets `aria-busy` and disables interaction.
+/// `aria-label`, loading sets `aria-busy` and blocks interaction.
 #[derive(Debug, Clone)]
 pub struct Button<'a> {
     label: &'a str,
+    loading_label: &'a str,
     variant: ButtonVariant,
     size: ButtonSize,
-    icon: Option<Icon>,
-    icon_only: bool,
     loading: bool,
     disabled: bool,
     submit: bool,
-    tooltip: Option<&'a str>,
     aria_label: Option<&'a str>,
     dialog_target: Option<&'a str>,
     theme_choice: Option<&'a str>,
-    action: Option<&'a str>,
+    menu_action: Option<&'a str>,
+    pressed: Option<bool>,
 }
 
 impl<'a> Button<'a> {
@@ -70,18 +70,17 @@ impl<'a> Button<'a> {
     pub fn new(label: &'a str) -> Self {
         Self {
             label,
+            loading_label: "",
             variant: ButtonVariant::Primary,
             size: ButtonSize::Medium,
-            icon: None,
-            icon_only: false,
             loading: false,
             disabled: false,
             submit: false,
-            tooltip: None,
             aria_label: None,
             dialog_target: None,
             theme_choice: None,
-            action: None,
+            menu_action: None,
+            pressed: None,
         }
     }
 
@@ -97,10 +96,10 @@ impl<'a> Button<'a> {
         Self::new(label).variant(ButtonVariant::Secondary)
     }
 
-    /// Ghost — for toolbars and dense rows.
+    /// Quiet — type only.
     #[must_use]
-    pub fn ghost(label: &'a str) -> Self {
-        Self::new(label).variant(ButtonVariant::Ghost)
+    pub fn quiet(label: &'a str) -> Self {
+        Self::new(label).variant(ButtonVariant::Quiet)
     }
 
     /// Dangerous action (still needs a confirm or undo downstream).
@@ -123,23 +122,15 @@ impl<'a> Button<'a> {
         self
     }
 
-    /// Prepends an icon.
+    /// Label shown while `loading` is on (e.g. "Checking…"). Required for a
+    /// truthful loading state; falls back to `label` when empty.
     #[must_use]
-    pub fn icon(mut self, icon: Icon) -> Self {
-        self.icon = Some(icon);
+    pub fn loading_label(mut self, label: &'a str) -> Self {
+        self.loading_label = label;
         self
     }
 
-    /// Icon-only button; `label` becomes the `aria-label` (required).
-    #[must_use]
-    pub fn icon_only(mut self, icon: Icon, label: &'a str) -> Self {
-        self.icon = Some(icon);
-        self.icon_only = true;
-        self.aria_label = Some(label);
-        self
-    }
-
-    /// Shows the spinner and blocks interaction.
+    /// Shows the loading state: `aria-busy`, non-interactive, swapped label.
     #[must_use]
     pub fn loading(mut self, on: bool) -> Self {
         self.loading = on;
@@ -150,13 +141,6 @@ impl<'a> Button<'a> {
     #[must_use]
     pub fn disabled(mut self, on: bool) -> Self {
         self.disabled = on;
-        self
-    }
-
-    /// CSS-only tooltip (also applied to icon-only buttons automatically).
-    #[must_use]
-    pub fn tooltip(mut self, tip: &'a str) -> Self {
-        self.tooltip = Some(tip);
         self
     }
 
@@ -174,26 +158,25 @@ impl<'a> Button<'a> {
         self
     }
 
-    /// Chooses a theme without reload (`data-theme-choice`).
+    /// Chooses a rendition without reload (`data-theme-choice`).
     #[must_use]
     pub fn theme_choice(mut self, choice: &'a str) -> Self {
         self.theme_choice = Some(choice);
         self
     }
 
-    /// Shell behaviour hook (`data-action`, e.g. `"toggle-rail"`).
+    /// Carries a `data-menu-action` hook the demo islands listen for.
     #[must_use]
-    pub fn action(mut self, action: &'a str) -> Self {
-        self.action = Some(action);
+    pub fn data_menu_action(mut self, action: &'a str) -> Self {
+        self.menu_action = Some(action);
         self
     }
 
-    fn tooltip_value(&self) -> Option<&'a str> {
-        if self.icon_only {
-            self.tooltip.or(self.aria_label)
-        } else {
-            self.tooltip
-        }
+    /// `aria-pressed` for toggle-shaped buttons (e.g. the theme control).
+    #[must_use]
+    pub fn pressed(mut self, pressed: bool) -> Self {
+        self.pressed = Some(pressed);
+        self
     }
 
     fn classes(&self) -> String {
@@ -211,89 +194,194 @@ impl<'a> Button<'a> {
 
 impl Render for Button<'_> {
     fn render(&self) -> Markup {
-        let class = self.classes();
+        let label = if self.loading && !self.loading_label.is_empty() {
+            self.loading_label
+        } else {
+            self.label
+        };
         html! {
-            button class=(class) type=(if self.submit { "submit" } else { "button" })
+            button class=(self.classes()) type=(if self.submit { "submit" } else { "button" })
                 aria-label=[self.aria_label] aria-busy=[self.loading.then_some("true")]
-                data-tip=[self.tooltip_value()] data-dialog-open=[self.dialog_target]
-                data-theme-choice=[self.theme_choice] data-action=[self.action]
-                disabled=[self.disabled.then_some("disabled")]
+                aria-pressed=[self.pressed.map(|p| if p { "true" } else { "false" })]
+                data-dialog-open=[self.dialog_target]
+                data-theme-choice=[self.theme_choice]
+                data-menu-action=[self.menu_action]
+                disabled=[(self.disabled || self.loading).then_some("disabled")]
             {
-                @if self.loading {
-                    (Icon::Loader.svg())
-                } @else if let Some(icon) = self.icon {
-                    (icon.svg())
-                }
-                @if !self.icon_only && !self.label.is_empty() {
-                    (self.label)
-                }
+                (label)
             }
         }
     }
 }
 
-/// Ghost icon-only button — the dense-row workhorse.
-#[must_use]
-pub fn icon_button(icon: Icon, label: &str) -> Button<'_> {
-    Button::ghost("")
-        .icon_only(icon, label)
-        .size(ButtonSize::Sm)
+/// A square quiet button hosting an authored glyph. `label` is the required
+/// accessible name; nothing visual depends on the glyph alone.
+#[derive(Debug, Clone)]
+pub struct IconButton<'a> {
+    glyph: Glyph,
+    label: &'a str,
+    boxed: bool,
+    loading: bool,
+    disabled: bool,
+    dialog_target: Option<&'a str>,
+    menu_target: bool,
 }
 
-/// A standalone spinner (inline with text, inside status lines).
+impl<'a> IconButton<'a> {
+    #[must_use]
+    pub fn new(glyph: Glyph, label: &'a str) -> Self {
+        Self {
+            glyph,
+            label,
+            boxed: false,
+            loading: false,
+            disabled: false,
+            dialog_target: None,
+            menu_target: false,
+        }
+    }
+
+    /// Adds the rule border (for icon buttons sitting on bare ground).
+    #[must_use]
+    pub fn boxed(mut self, on: bool) -> Self {
+        self.boxed = on;
+        self
+    }
+
+    #[must_use]
+    pub fn loading(mut self, on: bool) -> Self {
+        self.loading = on;
+        self
+    }
+
+    #[must_use]
+    pub fn disabled(mut self, on: bool) -> Self {
+        self.disabled = on;
+        self
+    }
+
+    /// Opens the `<dialog>` with this id on click.
+    #[must_use]
+    pub fn dialog_target(mut self, id: &'a str) -> Self {
+        self.dialog_target = Some(id);
+        self
+    }
+
+    /// Marks the button as a `<details>` menu trigger summary content.
+    #[must_use]
+    pub fn menu_trigger(mut self) -> Self {
+        self.menu_target = true;
+        self
+    }
+
+    fn classes(&self) -> String {
+        let mut classes = vec!["icon-btn"];
+        if self.boxed {
+            classes.push("icon-btn--boxed");
+        }
+        if self.loading {
+            classes.push("btn--loading");
+        }
+        classes.join(" ")
+    }
+}
+
+impl Render for IconButton<'_> {
+    fn render(&self) -> Markup {
+        html! {
+            button class=(self.classes()) type="button" aria-label=(self.label)
+                aria-busy=[self.loading.then_some("true")]
+                data-dialog-open=[self.dialog_target]
+                disabled=[(self.disabled || self.loading).then_some("disabled")]
+            {
+                (self.glyph)
+            }
+        }
+    }
+}
+
+/// A glyph-only trigger rendered as `<summary>` content (see [`crate::components::Menu`]).
 #[must_use]
-pub fn spinner() -> Markup {
-    html! { (Icon::Loader.svg()) }
+pub fn glyph(g: Glyph) -> Markup {
+    g.render()
+}
+
+/// Renders an arbitrary button-shaped anchor (a link that must look like a
+/// button). Links that are actions stay buttons; this is for navigation.
+#[must_use]
+pub fn button_link(href: &str, variant: ButtonVariant, label: &str) -> Markup {
+    let class = format!("btn {}", ButtonVariant::CLASS(variant));
+    html! {
+        a class=(class) href=(href) { (label) }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn string(m: Markup) -> String {
+    fn s(m: Markup) -> String {
         m.into_string()
     }
 
     #[test]
     fn primary_has_classes_and_label() {
-        let html = string(Button::primary("Save").render());
+        let html = s(Button::primary("Check now").render());
         assert!(html.contains("btn btn--primary"));
-        assert!(html.contains(">Save</button>"), "{html}");
+        assert!(html.contains(">Check now</button>"), "{html}");
         assert!(html.contains("type=\"button\""));
     }
 
     #[test]
-    fn icon_only_requires_aria_label() {
-        let html = string(icon_button(Icon::Trash, "Delete chapter").render());
-        assert!(html.contains("aria-label=\"Delete chapter\""));
-        assert!(html.contains("data-tip=\"Delete chapter\""));
-        assert!(html.contains("btn--ghost"));
-        assert!(!html.contains(">undefined"));
+    fn quiet_and_danger_variants() {
+        assert!(s(Button::quiet("Mark read").render()).contains("btn--quiet"));
+        assert!(s(Button::danger("Remove").render()).contains("btn--danger"));
     }
 
     #[test]
-    fn loading_sets_busy_and_spinner() {
-        let html = string(Button::primary("Save").loading(true).render());
+    fn loading_swaps_label_and_sets_busy() {
+        let html = s(Button::primary("Check now")
+            .loading_label("Checking…")
+            .loading(true)
+            .render());
         assert!(html.contains("aria-busy=\"true\""));
         assert!(html.contains("btn--loading"));
-        assert!(html.contains("data-icon=\"loader-circle\""));
+        assert!(html.contains(">Checking…</button>"));
+        assert!(!html.contains(">Check now<"));
+        assert!(html.contains("disabled"));
     }
 
     #[test]
     fn disabled_and_attrs() {
-        let html = string(
-            Button::secondary("Delete")
-                .disabled(true)
-                .dialog_target("confirm-delete")
-                .render(),
-        );
+        let html = s(Button::secondary("Delete")
+            .disabled(true)
+            .dialog_target("confirm-delete")
+            .render());
         assert!(html.contains("disabled"));
         assert!(html.contains("data-dialog-open=\"confirm-delete\""));
     }
 
     #[test]
+    fn theme_choice_and_pressed() {
+        let html = s(Button::quiet("Night")
+            .theme_choice("night")
+            .pressed(true)
+            .render());
+        assert!(html.contains("data-theme-choice=\"night\""));
+        assert!(html.contains("aria-pressed=\"true\""));
+    }
+
+    #[test]
+    fn icon_button_requires_label() {
+        let html = s(IconButton::new(Glyph::More, "More actions for Mother of Learning").render());
+        assert!(html.contains("aria-label=\"More actions for Mother of Learning\""));
+        assert!(html.contains("icon-btn"));
+        assert!(html.contains("<svg"));
+    }
+
+    #[test]
     fn submit_type() {
-        let html = string(Button::primary("Go").submit().render());
+        let html = s(Button::primary("Go").submit().render());
         assert!(html.contains("type=\"submit\""));
     }
 }

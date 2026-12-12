@@ -2,8 +2,8 @@
 //!
 //! `ui/esbuild.config.mjs` writes `assets/` (hashed app bundles, fonts,
 //! icons, service worker, manifest, offline page) plus `assets.json`, which
-//! maps logical names (`app.js`, `app.css`, `fonts/inter-var-latin.woff2`,
-//! `icons/inbox.svg`, …) to the hashed paths. The directory is embedded with
+//! maps logical names (`app.js`, `app.css`, `fonts/archivo-var-latin.woff2`,
+//! `icons/favicon.svg`, …) to the hashed paths. The directory is embedded with
 //! [`include_dir!`]; the manifest is parsed once, lazily.
 
 use std::collections::HashMap;
@@ -66,7 +66,7 @@ pub struct CompressedAsset {
 }
 
 /// Resolves a logical asset name (`app.js`, `app.css`,
-/// `fonts/inter-var-latin.woff2`, `icons/inbox.svg`, `sw.js`, …) to its
+/// `fonts/archivo-var-latin.woff2`, `icons/favicon.svg`, `sw.js`, …) to its
 /// hashed path, bytes and MIME type.
 #[must_use]
 pub fn asset_path(logical: &str) -> Option<Asset> {
@@ -240,12 +240,23 @@ mod tests {
 
     #[test]
     fn fonts_and_icons_are_embedded() {
-        let font = asset_path("fonts/inter-var-latin.woff2").expect("inter font");
-        assert_eq!(font.mime, "font/woff2");
-        assert!(font.bytes.len() > 40_000);
-        let icon = asset_path("icons/inbox.svg").expect("inbox icon");
-        assert_eq!(icon.mime, "image/svg+xml");
-        assert!(icon.bytes.starts_with(b"<svg"));
+        let variable = asset_path("fonts/archivo-var-latin.woff2").expect("archivo variable");
+        assert_eq!(variable.mime, "font/woff2");
+        assert!(variable.bytes.len() > 20_000);
+        let black = asset_path("fonts/archivo-black-latin.woff2").expect("archivo black");
+        assert_eq!(black.mime, "font/woff2");
+        assert!(black.bytes.len() > 10_000);
+        assert!(asset_path("fonts/LICENSE-Archivo-OFL.txt").is_some());
+        assert!(asset_path("fonts/LICENSE-ArchivoBlack-OFL.txt").is_some());
+    }
+
+    #[test]
+    fn brand_marks_are_embedded() {
+        let favicon = asset_path("icons/favicon.svg").expect("favicon");
+        assert_eq!(favicon.mime, "image/svg+xml");
+        assert!(favicon.bytes.starts_with(b"<svg"));
+        assert!(asset_path("icons/icon.svg").is_some());
+        assert!(asset_path("icons/icon-maskable.svg").is_some());
     }
 
     #[test]

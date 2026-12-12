@@ -2,353 +2,68 @@
  "version": 1,
  "hashAlgorithm": "sha256-10hex",
  "files": {
-  "fonts/inter-var-latin.woff2": {
-   "path": "fonts.inter-var-latin.3100e775e8.woff2",
-   "bytes": 48256,
-   "hash": "3100e775e8",
-   "brotli": "fonts.inter-var-latin.3100e775e8.woff2.br",
-   "zstd": "fonts.inter-var-latin.3100e775e8.woff2.zst"
+  "fonts/archivo-var-latin.woff2": {
+   "path": "fonts.archivo-var-latin.8f704806db.woff2",
+   "bytes": 34928,
+   "hash": "8f704806db",
+   "brotli": "fonts.archivo-var-latin.8f704806db.woff2.br",
+   "zstd": "fonts.archivo-var-latin.8f704806db.woff2.zst"
   },
-  "fonts/literata-var-latin.woff2": {
-   "path": "fonts.literata-var-latin.29de894c76.woff2",
-   "bytes": 110080,
-   "hash": "29de894c76",
-   "brotli": "fonts.literata-var-latin.29de894c76.woff2.br",
-   "zstd": "fonts.literata-var-latin.29de894c76.woff2.zst"
-  },
-  "icons/inbox.svg": {
-   "path": "icons/inbox.svg",
-   "bytes": 406,
-   "hash": "b989dcf45c"
-  },
-  "icons/library.svg": {
-   "path": "icons/library.svg",
-   "bytes": 325,
-   "hash": "1a20e52d19"
-  },
-  "icons/compass.svg": {
-   "path": "icons/compass.svg",
-   "bytes": 372,
-   "hash": "b35e74d310"
-  },
-  "icons/refresh-cw.svg": {
-   "path": "icons/refresh-cw.svg",
-   "bytes": 416,
-   "hash": "2082c8741c"
-  },
-  "icons/settings.svg": {
-   "path": "icons/settings.svg",
-   "bytes": 608,
-   "hash": "a77ee080d4"
-  },
-  "icons/search.svg": {
-   "path": "icons/search.svg",
-   "bytes": 295,
-   "hash": "b10ef5e331"
-  },
-  "icons/book-open.svg": {
-   "path": "icons/book-open.svg",
-   "bytes": 423,
-   "hash": "11e9385160"
-  },
-  "icons/book-marked.svg": {
-   "path": "icons/book-marked.svg",
-   "bytes": 448,
-   "hash": "a1b82851d1"
-  },
-  "icons/panels-top-left.svg": {
-   "path": "icons/panels-top-left.svg",
-   "bytes": 336,
-   "hash": "db93c9e114"
-  },
-  "icons/user.svg": {
-   "path": "icons/user.svg",
-   "bytes": 317,
-   "hash": "cc87cb13f4"
-  },
-  "icons/sun.svg": {
-   "path": "icons/sun.svg",
-   "bytes": 502,
-   "hash": "fdf8c755a5"
-  },
-  "icons/moon.svg": {
-   "path": "icons/moon.svg",
-   "bytes": 352,
-   "hash": "fb40e48017"
-  },
-  "icons/palette.svg": {
-   "path": "icons/palette.svg",
-   "bytes": 592,
-   "hash": "9ba4c56e2a"
-  },
-  "icons/check.svg": {
-   "path": "icons/check.svg",
-   "bytes": 258,
-   "hash": "f44e48b53b"
-  },
-  "icons/circle-check.svg": {
-   "path": "icons/circle-check.svg",
-   "bytes": 304,
-   "hash": "1c3eebe47f"
-  },
-  "icons/x.svg": {
-   "path": "icons/x.svg",
-   "bytes": 275,
-   "hash": "bf392f2945"
-  },
-  "icons/circle-x.svg": {
-   "path": "icons/circle-x.svg",
-   "bytes": 315,
-   "hash": "a8a1941b7d"
-  },
-  "icons/triangle-alert.svg": {
-   "path": "icons/triangle-alert.svg",
-   "bytes": 373,
-   "hash": "2bd9db2711"
-  },
-  "icons/info.svg": {
-   "path": "icons/info.svg",
-   "bytes": 312,
-   "hash": "3eef55d4b0"
-  },
-  "icons/chevron-down.svg": {
-   "path": "icons/chevron-down.svg",
-   "bytes": 262,
-   "hash": "a8574b7cd0"
-  },
-  "icons/chevron-left.svg": {
-   "path": "icons/chevron-left.svg",
-   "bytes": 264,
-   "hash": "63b92c76a3"
-  },
-  "icons/chevron-right.svg": {
-   "path": "icons/chevron-right.svg",
-   "bytes": 264,
-   "hash": "9630456735"
-  },
-  "icons/chevrons-left.svg": {
-   "path": "icons/chevrons-left.svg",
-   "bytes": 295,
-   "hash": "c7cac3ae68"
-  },
-  "icons/ellipsis.svg": {
-   "path": "icons/ellipsis.svg",
-   "bytes": 334,
-   "hash": "d570c4bd62"
-  },
-  "icons/download.svg": {
-   "path": "icons/download.svg",
-   "bytes": 340,
-   "hash": "be40f856dd"
-  },
-  "icons/trash-2.svg": {
-   "path": "icons/trash-2.svg",
-   "bytes": 410,
-   "hash": "edfbb45440"
-  },
-  "icons/plus.svg": {
-   "path": "icons/plus.svg",
-   "bytes": 274,
-   "hash": "73f220d642"
-  },
-  "icons/external-link.svg": {
-   "path": "icons/external-link.svg",
-   "bytes": 359,
-   "hash": "06d1bfcddb"
-  },
-  "icons/eye.svg": {
-   "path": "icons/eye.svg",
-   "bytes": 377,
-   "hash": "b1eaab0e99"
-  },
-  "icons/undo-2.svg": {
-   "path": "icons/undo-2.svg",
-   "bytes": 329,
-   "hash": "662f19894e"
-  },
-  "icons/clock.svg": {
-   "path": "icons/clock.svg",
-   "bytes": 290,
-   "hash": "0bb786bac8"
-  },
-  "icons/star.svg": {
-   "path": "icons/star.svg",
-   "bytes": 596,
-   "hash": "b17f2a4f9c"
-  },
-  "icons/loader-circle.svg": {
-   "path": "icons/loader-circle.svg",
-   "bytes": 278,
-   "hash": "8ed8c75728"
-  },
-  "icons/wifi-off.svg": {
-   "path": "icons/wifi-off.svg",
-   "bytes": 516,
-   "hash": "ae9cabe611"
-  },
-  "icons/cloud-download.svg": {
-   "path": "icons/cloud-download.svg",
-   "bytes": 362,
-   "hash": "c5c9b0c3f3"
-  },
-  "icons/hard-drive.svg": {
-   "path": "icons/hard-drive.svg",
-   "bytes": 483,
-   "hash": "7f3794eeca"
-  },
-  "icons/key-round.svg": {
-   "path": "icons/key-round.svg",
-   "bytes": 476,
-   "hash": "f511339aeb"
-  },
-  "icons/activity.svg": {
-   "path": "icons/activity.svg",
-   "bytes": 368,
-   "hash": "d6b7c6622d"
-  },
-  "icons/list.svg": {
-   "path": "icons/list.svg",
-   "bytes": 371,
-   "hash": "0a73a756c7"
-  },
-  "icons/layout-grid.svg": {
-   "path": "icons/layout-grid.svg",
-   "bytes": 441,
-   "hash": "eae57d1716"
-  },
-  "icons/filter.svg": {
-   "path": "icons/filter.svg",
-   "bytes": 390,
-   "hash": "d22dd87c3d"
-  },
-  "icons/arrow-right.svg": {
-   "path": "icons/arrow-right.svg",
-   "bytes": 286,
-   "hash": "d1122877a7"
-  },
-  "icons/bookmark.svg": {
-   "path": "icons/bookmark.svg",
-   "bytes": 364,
-   "hash": "718bd1ac9d"
-  },
-  "icons/log-out.svg": {
-   "path": "icons/log-out.svg",
-   "bytes": 338,
-   "hash": "0b3efa9415"
-  },
-  "icons/menu.svg": {
-   "path": "icons/menu.svg",
-   "bytes": 297,
-   "hash": "ab213796f3"
-  },
-  "icons/rss.svg": {
-   "path": "icons/rss.svg",
-   "bytes": 332,
-   "hash": "9cd6e41f69"
-  },
-  "icons/tag.svg": {
-   "path": "icons/tag.svg",
-   "bytes": 447,
-   "hash": "b81fc6eeb8"
-  },
-  "icons/history.svg": {
-   "path": "icons/history.svg",
-   "bytes": 345,
-   "hash": "d2291587f9"
-  },
-  "icons/shield-check.svg": {
-   "path": "icons/shield-check.svg",
-   "bytes": 441,
-   "hash": "e5038f7d51"
-  },
-  "icons/feather.svg": {
-   "path": "icons/feather.svg",
-   "bytes": 394,
-   "hash": "f484318f08"
-  },
-  "icons/sparkles.svg": {
-   "path": "icons/sparkles.svg",
-   "bytes": 589,
-   "hash": "5abd1fa34e"
-  },
-  "icons/file-text.svg": {
-   "path": "icons/file-text.svg",
-   "bytes": 467,
-   "hash": "1fba98b139"
-  },
-  "icons/images.svg": {
-   "path": "icons/images.svg",
-   "bytes": 465,
-   "hash": "176cc6705f"
-  },
-  "icons/gauge.svg": {
-   "path": "icons/gauge.svg",
-   "bytes": 297,
-   "hash": "3466e602bd"
-  },
-  "icons/folder-open.svg": {
-   "path": "icons/folder-open.svg",
-   "bytes": 426,
-   "hash": "0f5392287c"
-  },
-  "icons/play.svg": {
-   "path": "icons/play.svg",
-   "bytes": 324,
-   "hash": "21aab8786c"
-  },
-  "icons/sliders-horizontal.svg": {
-   "path": "icons/sliders-horizontal.svg",
-   "bytes": 454,
-   "hash": "251bad4a6f"
+  "fonts/archivo-black-latin.woff2": {
+   "path": "fonts.archivo-black-latin.25f33e61cf.woff2",
+   "bytes": 18604,
+   "hash": "25f33e61cf",
+   "brotli": "fonts.archivo-black-latin.25f33e61cf.woff2.br",
+   "zstd": "fonts.archivo-black-latin.25f33e61cf.woff2.zst"
   },
   "icons/icon.svg": {
    "path": "icons/icon.svg",
-   "bytes": 639,
-   "hash": "520770d45c"
+   "bytes": 320,
+   "hash": "d84abf0b53"
   },
   "icons/icon-maskable.svg": {
    "path": "icons/icon-maskable.svg",
-   "bytes": 630,
-   "hash": "e6bbb040b4"
+   "bytes": 320,
+   "hash": "62621d703b"
   },
   "icons/favicon.svg": {
    "path": "icons/favicon.svg",
-   "bytes": 633,
-   "hash": "676b3858d8"
+   "bytes": 319,
+   "hash": "8448e232fd"
   },
   "app.js": {
-   "path": "app.7f8142585c.js",
-   "bytes": 5978,
-   "hash": "7f8142585c",
-   "brotli": "app.7f8142585c.js.br",
-   "zstd": "app.7f8142585c.js.zst",
-   "integrity": "sha384-gJIpm1qV48v5VHT8fbrgF1eS2q6+mU6pAcueYs6mZDiV6e6rYysQq8zy2HsiBNpQ"
+   "path": "app.a64e56e7ed.js",
+   "bytes": 5719,
+   "hash": "a64e56e7ed",
+   "brotli": "app.a64e56e7ed.js.br",
+   "zstd": "app.a64e56e7ed.js.zst",
+   "integrity": "sha384-8qoWiAe5Upfwet3cz37FqDxJmzCWApgVqZyK6+yTmZkUjhf/bTqC61Eg1ziirM/f"
   },
   "demo.js": {
-   "path": "demo.8c11da73b0.js",
-   "bytes": 33399,
-   "hash": "8c11da73b0",
-   "brotli": "demo.8c11da73b0.js.br",
-   "zstd": "demo.8c11da73b0.js.zst",
-   "integrity": "sha384-Wv/yGHnWcGxmHcwQkVgzriOWkS1c0ELxaCEeJcLndMxN62uNhmvVVeeE9rRqOQaY"
+   "path": "demo.917a092e62.js",
+   "bytes": 45976,
+   "hash": "917a092e62",
+   "brotli": "demo.917a092e62.js.br",
+   "zstd": "demo.917a092e62.js.zst",
+   "integrity": "sha384-Quu3PhmZ9uBs77eACEzWIYvBHfoJJzCuBzR0dUfPMPVPnw8C1XGb7LmNRHQ2TgRj"
   },
   "app.css": {
-   "path": "app.52ad915a41.css",
-   "bytes": 38855,
-   "hash": "52ad915a41",
-   "brotli": "app.52ad915a41.css.br",
-   "zstd": "app.52ad915a41.css.zst",
-   "integrity": "sha384-Y4jrcCnOohQgKFKc+fqWopiC0pXicDkn0Kby9p21GLDtd5N/qpLnZLENsQ7Eu55B"
+   "path": "app.51a8bd37c8.css",
+   "bytes": 35881,
+   "hash": "51a8bd37c8",
+   "brotli": "app.51a8bd37c8.css.br",
+   "zstd": "app.51a8bd37c8.css.zst",
+   "integrity": "sha384-aJjzMb+aPdOizqQ0TAmI7hL8ZTMWxgcuddxRRDb2KeVa1q9VJkqnQK1azbl4mHvL"
   },
   "sw.js": {
    "path": "sw.js",
    "bytes": 3005,
-   "hash": "75e60c50d8"
+   "hash": "52e6990987"
   },
   "manifest.webmanifest": {
    "path": "manifest.webmanifest",
-   "bytes": 614,
-   "hash": "a9c94a3e72"
+   "bytes": 646,
+   "hash": "d760f797e7"
   },
   "offline.html": {
    "path": "offline.html",

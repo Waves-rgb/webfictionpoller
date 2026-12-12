@@ -1,13 +1,8 @@
-//! Visual preview of the wf-ui design system.
-//!
-//! ```sh
-//! cargo run -p wf-ui --example preview --locked
-//! ```
-//!
-//! Serves the styleguide (and a reader sample) on `127.0.0.1:4300` with the
-//! strict CSP the real app will use, plus the demo API endpoints the
-//! styleguide islands talk to. Append `?theme=sepia` (etc.) to a URL to set
-//! the theme cookie — handy for screenshots.
+//! Visual preview of the wf-ui world: the Inbox at `/` and `/inbox`, the
+//! styleguide, and a reader sample, on `127.0.0.1:4300` with the strict CSP
+//! the real app will use, plus the demo endpoints the islands talk to.
+//! Append `?theme=night|day|auto` to a URL to set the theme cookie — handy
+//! for screenshots. `?state=loading|empty|all-read` forces an `Inbox` state.
 
 use axum::extract::{Path, Query};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -16,25 +11,31 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use maud::Markup;
 use serde::Deserialize;
+use std::sync::Mutex;
 use wf_ui::CSP;
 use wf_ui::assets;
+use wf_ui::pages::{InboxQuery, inbox_shell};
 use wf_ui::shell::{ReaderShell, reader_layout};
 use wf_ui::theme::ThemePref;
 
 const BIND_ADDR: &str = "127.0.0.1:4300";
 
+/// The most recent demo arrival, delivered to the next (re)connection of
+/// the event stream. The `EventSource` reconnects after the replayed body
+/// completes, so this reaches the page within about a second of a check.
+static LAST_ARRIVAL: Mutex<Option<String>> = Mutex::new(None);
+
 #[tokio::main]
 async fn main() {
     let app = Router::new()
-        .route(
-            "/",
-            get(|| async { axum::response::Redirect::to("/styleguide") }),
-        )
+        .route("/", get(inbox_route))
+        .route("/inbox", get(inbox_route))
         .route("/styleguide", get(styleguide_route))
         .route("/reader-demo", get(reader_route))
         .route("/assets/{*path}", get(asset_route))
         .route("/api/demo/confirm", post(demo_confirm))
         .route("/api/demo/fail", get(demo_fail).post(demo_fail))
+        .route("/api/demo/check", post(demo_check))
         .route("/api/demo/events", get(demo_events))
         .layer(axum::middleware::from_fn(csp_middleware));
 
@@ -44,9 +45,10 @@ async fn main() {
             eprintln!("cannot bind {BIND_ADDR}: {e}");
             std::process::exit(1);
         });
-    println!("styleguide:  http://{BIND_ADDR}/styleguide");
-    println!("reader demo: http://{BIND_ADDR}/reader-demo");
-    println!("themes:      append ?theme=dark|light|sepia|oled (sets the cookie)");
+    println!("inbox:        http://{BIND_ADDR}/  (also /inbox; ?state=loading|empty|all-read)");
+    println!("styleguide:   http://{BIND_ADDR}/styleguide");
+    println!("reader demo:  http://{BIND_ADDR}/reader-demo");
+    println!("themes:       append ?theme=night|day|auto (sets the cookie)");
     if let Err(e) = axum::serve(listener, app).await {
         eprintln!("server error: {e}");
         std::process::exit(1);
@@ -56,13 +58,42 @@ async fn main() {
 #[derive(Debug, Deserialize)]
 struct PageQuery {
     theme: Option<String>,
+    q: Option<String>,
+    source: Option<String>,
+    unread: Option<String>,
+    sort: Option<String>,
+    state: Option<String>,
 }
 
 /// Resolves the effective theme: explicit `?theme=` (persisted via
 /// `Set-Cookie`) wins, else the `wf_theme` cookie, else auto.
+fn resolve_theme(query: &PageQuery, headers: &HeaderMap) -> (ThemePref, Option<HeaderValue>) {
+    if let Some(value) = query.theme.as_deref() {
+        let pref = ThemePref::from_value(value);
+        let cookie = pref.set_cookie_value().parse::<HeaderValue>().ok();
+        (pref, cookie)
+    } else {
+        let cookie_header = headers.get(header::COOKIE).and_then(|v| v.to_str().ok());
+        (ThemePref::from_cookie_header(cookie_header), None)
+    }
+}
+
+async fn inbox_route(Query(query): Query<PageQuery>, headers: HeaderMap) -> Response {
+    let (pref, cookie) = resolve_theme(&query, &headers);
+    let inbox_query = InboxQuery::from_params(
+        query.q.as_deref(),
+        query.source.as_deref(),
+        query.unread.as_deref(),
+        query.sort.as_deref(),
+        query.state.as_deref(),
+    );
+    let page = inbox_shell(pref, "preview-csrf-token", &inbox_query, true);
+    finish_page(page, cookie)
+}
+
 async fn styleguide_route(Query(query): Query<PageQuery>, headers: HeaderMap) -> Response {
     let (pref, cookie) = resolve_theme(&query, &headers);
-    let page = wf_ui::pages::styleguide_shell(pref, "preview-csrf-token", None);
+    let page = wf_ui::pages::styleguide_shell(pref, "preview-csrf-token");
     finish_page(page, cookie)
 }
 
@@ -74,7 +105,7 @@ async fn reader_route(Query(query): Query<PageQuery>, headers: HeaderMap) -> Res
         progress: 0.34,
         prev_href: Some("/reader-demo"),
         next_href: Some("/reader-demo"),
-        exit_href: "/styleguide",
+        exit_href: "/inbox",
         theme: pref,
         content: maud::html! {
             p { "The ferryman did not look up when she stepped aboard. That was the first wrong thing. The second was the river itself: it ran uphill for exactly one rod, then forgot itself and resumed, like a sentence someone had edited and never reread." }
@@ -92,17 +123,6 @@ log 9.4.3: no wind; rain ruled" }
         },
     });
     finish_page(page, cookie)
-}
-
-fn resolve_theme(query: &PageQuery, headers: &HeaderMap) -> (ThemePref, Option<HeaderValue>) {
-    if let Some(value) = query.theme.as_deref() {
-        let pref = ThemePref::from_value(value);
-        let cookie = pref.set_cookie_value().parse::<HeaderValue>().ok();
-        (pref, cookie)
-    } else {
-        let cookie_header = headers.get(header::COOKIE).and_then(|v| v.to_str().ok());
-        (ThemePref::from_cookie_header(cookie_header), None)
-    }
 }
 
 fn finish_page(page: Markup, cookie: Option<HeaderValue>) -> Response {
@@ -213,16 +233,54 @@ async fn demo_fail() -> Response {
         .into_response()
 }
 
-/// SSE fixture with no extra dependencies: a short replayed stream.
-///
-/// The body completes after three ticks, so the browser's `EventSource` — and
-/// our runtime client — reconnects automatically, resending `Last-Event-ID`
-/// (which the server echoes back as a comment). This is exactly the
-/// behaviour the island is built to demonstrate; a real deployment would
-/// keep the connection open.
+/// The primary action's demo: after a beat, a new chapter of Mother of
+/// Learning waits on the event stream for the client's next reconnect.
+async fn demo_check() -> Response {
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+        let now = u64::try_from(wf_ui::pages::inbox::now_unix()).unwrap_or(0);
+        let arrival = serde_json::json!({
+            "id": format!("arrival-{now}"),
+            "plate": "48",
+            "title": "Mother of Learning",
+            "lead": "royalroad",
+            "source": "Royal Road",
+            "facts": [
+                "nobody103",
+                "Royal Road",
+                "46 of 62 read",
+                "812,405 words",
+                "updated just now",
+                "+1 new"
+            ],
+            "hiatusAt": null,
+            "leadAt": null,
+            "unread": true,
+            "newParts": 1,
+            "readerHref": "/reader-demo",
+            "sourceHref": "https://www.royalroad.com/fiction/21320",
+            "resumePct": null,
+            "failOnRead": false,
+            "publishedAt": now
+        });
+        if let Ok(mut slot) = LAST_ARRIVAL.lock() {
+            *slot = Some(arrival.to_string());
+        }
+    });
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(serde_json::json!({ "ok": true })),
+    )
+        .into_response()
+}
+
+/// SSE fixture: the tick replay the demo islands expect, plus one pending
+/// arrival if a check ran since the last delivery. The body completes, so
+/// the browser's `EventSource` — and our runtime client — reconnects
+/// automatically, resending `Last-Event-ID`.
 async fn demo_events(Query(query): Query<std::collections::HashMap<String, String>>) -> Response {
     let replayed = query.get("last_event_id").cloned().unwrap_or_default();
-    let mut body = String::from("retry: 1500\n\n");
+    let mut body = String::from("retry: 1200\n\n");
     if !replayed.is_empty() {
         body.push_str(": replaying after last-event-id ");
         body.push_str(&replayed);
@@ -233,6 +291,14 @@ async fn demo_events(Query(query): Query<std::collections::HashMap<String, Strin
         body.push_str(&id.to_string());
         body.push_str("\nevent: tick\ndata: tick ");
         body.push_str(&id.to_string());
+        body.push_str("\n\n");
+    }
+    if let Ok(mut slot) = LAST_ARRIVAL.lock()
+        && let Some(arrival) = slot.take()
+    {
+        body.push_str("id: arrival\n");
+        body.push_str("event: arrival\ndata: ");
+        body.push_str(&arrival.replace('\n', " "));
         body.push_str("\n\n");
     }
     (

@@ -1,11 +1,12 @@
-//! Primary navigation: desktop rail (232px, collapsible) and the mobile
-//! bottom bar — same five destinations, one source of truth.
+//! Primary navigation: the 220px desktop rail and the phone bottom bar —
+//! the same five destinations, one source of truth. Navigation reads as
+//! navigation: plain text links, current in blue.
 
 use maud::{Markup, html};
 
 use crate::SITE_NAME;
-use crate::components::{Menu, MenuItem, unread_badge};
-use crate::icons::Icon;
+use crate::components::Button;
+use crate::theme::ThemePref;
 
 /// The five primary destinations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,18 +42,6 @@ impl NavItem {
             NavItem::Admin => "Admin",
         }
     }
-
-    /// Rail icon.
-    #[must_use]
-    pub const fn icon(self) -> Icon {
-        match self {
-            NavItem::Inbox => Icon::Inbox,
-            NavItem::Library => Icon::Library,
-            NavItem::Discover => Icon::Compass,
-            NavItem::Sync => Icon::Refresh,
-            NavItem::Admin => Icon::Settings,
-        }
-    }
 }
 
 const NAV_ORDER: [NavItem; 5] = [
@@ -63,123 +52,129 @@ const NAV_ORDER: [NavItem; 5] = [
     NavItem::Admin,
 ];
 
-/// Badge data the rail and bottom bar render.
+/// Counts the rail and bottom bar render.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NavCounts {
     /// Unread chapters in the inbox.
     pub inbox_unread: u32,
-    /// Sync state is degraded (dot on the Sync item).
-    pub sync_attention: bool,
 }
 
-/// The wordmark.
+/// The wordmark, set in Archivo Black.
 #[must_use]
 pub fn wordmark() -> Markup {
     html! {
-        div.rail__wordmark {
-            span.rail__wordmark-mark aria-hidden="true" {
-                (Icon::BookOpen.svg())
-            }
-            span.rail__label { (SITE_NAME) }
+        div.rail__wordmark { (SITE_NAME) }
+    }
+}
+
+/// The rendition control: Auto, Night, Day — `aria-pressed` marks the active
+/// choice and the island runtime updates it live on click.
+#[must_use]
+pub fn theme_control(pref: ThemePref) -> Markup {
+    let pressed = |choice: &str| -> bool {
+        match pref {
+            ThemePref::Auto => choice == "auto",
+            ThemePref::Fixed(theme) => choice == theme.as_str(),
+        }
+    };
+    html! {
+        div.theme-row {
+            span.theme-row__label { "Theme" }
+            (Button::quiet("Auto").size(crate::components::ButtonSize::Sm)
+                .theme_choice("auto").pressed(pressed("auto")))
+            (Button::quiet("Night").size(crate::components::ButtonSize::Sm)
+                .theme_choice("night").pressed(pressed("night")))
+            (Button::quiet("Day").size(crate::components::ButtonSize::Sm)
+                .theme_choice("day").pressed(pressed("day")))
         }
     }
 }
 
-/// Desktop rail with primary navigation and the collapse control.
+/// Desktop rail: wordmark, destinations, then the unread count and the
+/// rendition control at the foot.
 #[must_use]
-pub fn rail(active: Option<NavItem>, counts: NavCounts) -> Markup {
+pub fn rail(active: Option<NavItem>, counts: NavCounts, theme: ThemePref) -> Markup {
     html! {
         aside.rail aria-label="Primary" {
             (wordmark())
-            nav style="display:flex;flex-direction:column;gap:1px" aria-label="Sections" {
-                div.rail__heading { "Tracking" }
+            nav.rail__nav aria-label="Sections" {
                 @for item in NAV_ORDER {
-                    a.rail-link href=(item.href()) aria-current=[(Some(item) == active).then_some("page")] {
-                        (item.icon().svg())
-                        span.rail__label { (item.label()) }
-                        @if item == NavItem::Inbox && counts.inbox_unread > 0 {
-                            span.rail-link__badge { (unread_badge(counts.inbox_unread)) }
-                        }
-                        @if item == NavItem::Sync && counts.sync_attention {
-                            span.rail-link__badge {
-                                span.badge.badge--warn title="Needs attention" { span.badge__dot {} "!" }
-                            }
-                        }
+                    a.navitem href=(item.href())
+                        aria-current=[(Some(item) == active).then_some("page")]
+                    {
+                        (item.label())
                     }
                 }
             }
-            div.rail__spacer {}
-            button.icon-btn type="button" data-action="toggle-rail" aria-label="Collapse navigation"
-                data-tip="Collapse" {
-                (Icon::PanelLeft.svg())
-            }
-            div.rail__footer {
-                span.rail__footer-text { "v0.1.0" }
+            div.rail__foot {
+                span.rail__unread data-rail-unread {
+                    (format!("{} unread", counts.inbox_unread))
+                }
+                (theme_control(theme))
             }
         }
     }
 }
 
-/// Mobile bottom tab bar.
+/// Phone bottom bar.
 #[must_use]
 pub fn bottombar(active: Option<NavItem>, counts: NavCounts) -> Markup {
     html! {
         nav.bottombar aria-label="Primary" {
             @for item in NAV_ORDER {
-                a.bottombar__item href=(item.href()) aria-current=[(Some(item) == active).then_some("page")] {
-                    @if item == NavItem::Inbox && counts.inbox_unread > 0 {
-                        span.bottombar__badge { (unread_badge(counts.inbox_unread)) }
-                    }
-                    (item.icon().svg())
+                a.bottombar__item href=(item.href())
+                    aria-current=[(Some(item) == active).then_some("page")]
+                {
                     (item.label())
+                    @if item == NavItem::Inbox && counts.inbox_unread > 0 {
+                        span.bottombar__count data-rail-unread { (counts.inbox_unread) }
+                    }
                 }
             }
         }
     }
 }
 
-/// Top-right account menu (shared by both breakpoints), with the theme
-/// switcher inline.
-#[must_use]
-pub fn account_menu(user: Option<&crate::shell::User<'_>>) -> Markup {
-    let name = user.map_or("Account", |u| u.name);
-    let items = [
-        MenuItem::new("Settings")
-            .icon(Icon::Sliders)
-            .href("/settings"),
-        MenuItem::new("API tokens")
-            .icon(Icon::Key)
-            .href("/admin/tokens"),
-        MenuItem::new("Import / export")
-            .icon(Icon::ArrowRight)
-            .href("/admin/import"),
-        MenuItem::new("Log out")
-            .icon(Icon::LogOut)
-            .danger(true)
-            .href("/logout"),
-    ];
-    let theme_row = html! {
-        div.row style="gap:4px;padding:4px 10px 6px" {
-            (theme_button(Icon::Sun, "light", "Light theme"))
-            (theme_button(Icon::Moon, "dark", "Dark theme"))
-            (theme_button(Icon::Feather, "sepia", "Sepia theme"))
-            (theme_button(Icon::Sparkles, "oled", "OLED theme"))
-            span.faint style="font-size:var(--text-xs);margin-left:2px" { "Theme" }
-        }
-    };
-    html! {
-        (Menu::icon_trigger(Icon::User, "Account menu", &items)
-            .header(name)
-            .right(true)
-            .with_custom(theme_row))
-    }
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-#[must_use]
-fn theme_button(icon: Icon, choice: &'static str, label: &'static str) -> Markup {
-    html! {
-        button.icon-btn type="button" data-theme-choice=(choice) data-tip=(label) style="width:36px;height:36px" {
-            (icon.svg())
+    #[test]
+    fn rail_marks_current_and_counts() {
+        let html = rail(
+            Some(NavItem::Inbox),
+            NavCounts { inbox_unread: 20 },
+            ThemePref::Auto,
+        )
+        .into_string();
+        assert!(html.contains("class=\"rail\""));
+        assert!(html.contains("aria-current=\"page\""));
+        assert!(html.contains("20 unread"));
+        assert!(html.contains("data-theme-choice=\"night\""));
+        assert!(html.contains("data-theme-choice=\"day\""));
+        assert!(html.contains("data-theme-choice=\"auto\""));
+        assert!(!html.contains("<svg"), "navigation is text-only: {html}");
+    }
+
+    #[test]
+    fn bottombar_shows_five_destinations() {
+        let html = bottombar(None, NavCounts { inbox_unread: 0 }).into_string();
+        for item in NAV_ORDER {
+            assert!(html.contains(item.href()), "missing {}", item.href());
+        }
+        assert!(!html.contains("bottombar__count"), "no count when zero");
+    }
+
+    #[test]
+    fn theme_control_pressed_follows_pref() {
+        let html = theme_control(ThemePref::Fixed(crate::theme::Theme::Day)).into_string();
+        for chunk in html.split("<button").skip(1) {
+            let pressed_true = chunk.contains("aria-pressed=\"true\"");
+            if chunk.contains("data-theme-choice=\"day\"") {
+                assert!(pressed_true, "day must be pressed: {chunk}");
+            } else if chunk.contains("data-theme-choice=") {
+                assert!(!pressed_true, "only day is pressed: {chunk}");
+            }
         }
     }
 }
