@@ -1,0 +1,8 @@
+{
+  "telemetry": false,
+  "detector": {
+    "ignoreRules": [
+      "cream-palette"
+    ]
+  }
+}

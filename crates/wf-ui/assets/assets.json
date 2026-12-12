@@ -1,0 +1,74 @@
+{
+ "version": 1,
+ "hashAlgorithm": "sha256-10hex",
+ "files": {
+  "fonts/archivo-var-latin.woff2": {
+   "path": "fonts.archivo-var-latin.8f704806db.woff2",
+   "bytes": 34928,
+   "hash": "8f704806db",
+   "brotli": "fonts.archivo-var-latin.8f704806db.woff2.br",
+   "zstd": "fonts.archivo-var-latin.8f704806db.woff2.zst"
+  },
+  "fonts/archivo-black-latin.woff2": {
+   "path": "fonts.archivo-black-latin.25f33e61cf.woff2",
+   "bytes": 18604,
+   "hash": "25f33e61cf",
+   "brotli": "fonts.archivo-black-latin.25f33e61cf.woff2.br",
+   "zstd": "fonts.archivo-black-latin.25f33e61cf.woff2.zst"
+  },
+  "icons/icon.svg": {
+   "path": "icons/icon.svg",
+   "bytes": 320,
+   "hash": "d84abf0b53"
+  },
+  "icons/icon-maskable.svg": {
+   "path": "icons/icon-maskable.svg",
+   "bytes": 320,
+   "hash": "62621d703b"
+  },
+  "icons/favicon.svg": {
+   "path": "icons/favicon.svg",
+   "bytes": 319,
+   "hash": "8448e232fd"
+  },
+  "app.js": {
+   "path": "app.b711405f25.js",
+   "bytes": 7546,
+   "hash": "b711405f25",
+   "brotli": "app.b711405f25.js.br",
+   "zstd": "app.b711405f25.js.zst",
+   "integrity": "sha384-fh2VU7UVJnUgKq1Zo/xhIL8Ycl7liAyfTIkR1jIFC2/P/Lpa1pGIkp4E8n+WBt+n"
+  },
+  "demo.js": {
+   "path": "demo.31e5df1e02.js",
+   "bytes": 50755,
+   "hash": "31e5df1e02",
+   "brotli": "demo.31e5df1e02.js.br",
+   "zstd": "demo.31e5df1e02.js.zst",
+   "integrity": "sha384-b+Yz0L8L67dZS6PUFy2CaxyJvbk7kMMAycGddRTxEafQ8fK3jCmJBa4jy2kafu2J"
+  },
+  "app.css": {
+   "path": "app.e29e6d0ebd.css",
+   "bytes": 37683,
+   "hash": "e29e6d0ebd",
+   "brotli": "app.e29e6d0ebd.css.br",
+   "zstd": "app.e29e6d0ebd.css.zst",
+   "integrity": "sha384-kTVk/Kt+psTwKNECGA0nIiEyt78Xgq9ayRj4b8kjnu6Yb2VmJmwYOovA0Qt4Ndwc"
+  },
+  "sw.js": {
+   "path": "sw.js",
+   "bytes": 3005,
+   "hash": "52e6990987"
+  },
+  "manifest.webmanifest": {
+   "path": "manifest.webmanifest",
+   "bytes": 646,
+   "hash": "d760f797e7"
+  },
+  "offline.html": {
+   "path": "offline.html",
+   "bytes": 1914,
+   "hash": "3f01302233"
+  }
+ }
+}

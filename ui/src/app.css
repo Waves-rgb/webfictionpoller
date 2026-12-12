@@ -1,0 +1,2186 @@
+/* wf-ui — the Weekly Issue world.
+ *
+ * The interface is the current issue of a magazine that contains only what
+ * the owner follows: Archivo everywhere (Archivo Black for the wordmark and
+ * the issue number), a warm charcoal night and an aged-newsprint day, one
+ * loud red reserved for part-number plates, flat rectangles (radius ≤ 2px),
+ * no shadows, no gradients, no cards, no pills.
+ *
+ * Layers:
+ *   tokens     night and day renditions under [data-theme], with a
+ *              prefers-color-scheme fallback when no choice is recorded
+ *   theme      Tailwind `@theme` mapping so layout utilities resolve to the
+ *              semantic variables and follow the active rendition
+ *   base       element defaults, focus, selection, caret, scrollbars
+ *   components the component vocabulary consumed by the maud templates
+ */
+
+@import "tailwindcss";
+
+@source "../../crates/wf-ui/src";
+@source "./src";
+
+/* ------------------------------------------------------------------ tokens */
+
+:root,
+[data-theme="night"] {
+  --ground: #201e1a;
+  --rail: #181613;
+  --ink: #efe8d6;
+  --ink-2: #b3ab97;
+  --plate: #e5484d;
+  --plate-ink: #141210;
+  --blue: #5b8def;
+  --rule: #3a352d;
+  --rule-faint: #2b2823;
+  --fill: #1a1815;
+  --degraded: #e2b34a;
+  --failure: #e5697a;
+  --scrim: rgb(12 11 9 / 0.62);
+  --wash: rgb(239 232 214 / 0.055);
+  --wash-strong: rgb(239 232 214 / 0.1);
+  --plate-hover: #d63e44;
+  color-scheme: dark;
+}
+
+[data-theme="day"] {
+  --ground: #e7e2d4;
+  --rail: #dcd6c5;
+  --ink: #17150f;
+  --ink-2: #55503f;
+  --plate: #c8102e;
+  --plate-ink: #f6f1e4;
+  --blue: #1d46c8;
+  --rule: #b5ae9c;
+  --rule-faint: #cfc9b8;
+  --fill: #ded8c6;
+  --degraded: #7a5f0d;
+  --failure: #a13346;
+  --scrim: rgb(23 21 15 / 0.4);
+  --wash: rgb(23 21 15 / 0.05);
+  --wash-strong: rgb(23 21 15 / 0.09);
+  --plate-hover: #b40e29;
+  color-scheme: light;
+}
+
+/* Server renders no data-theme when the visitor never chose one: night is
+ * the designed default, day follows a light OS setting. */
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme]) {
+    --ground: #e7e2d4;
+    --rail: #dcd6c5;
+    --ink: #17150f;
+    --ink-2: #55503f;
+    --plate: #c8102e;
+    --plate-ink: #f6f1e4;
+    --blue: #1d46c8;
+    --rule: #b5ae9c;
+    --rule-faint: #cfc9b8;
+    --fill: #ded8c6;
+    --degraded: #7a5f0d;
+    --failure: #a13346;
+    --scrim: rgb(23 21 15 / 0.4);
+    --wash: rgb(23 21 15 / 0.05);
+    --wash-strong: rgb(23 21 15 / 0.09);
+    --plate-hover: #b40e29;
+    color-scheme: light;
+  }
+}
+
+/* Source lead colours: one per built-in source, fixed across renditions,
+ * each at least 3:1 against both grounds. Custom providers draw from a
+ * fixed four-colour cycle. */
+:root {
+  --lead-royalroad: #3b6fd4;
+  --lead-spacebattles: #3f8f4f;
+  --lead-sufficientvelocity: #297f90;
+  --lead-questionablequesting: #8a5fc2;
+  --lead-archiveofourown: #b25963;
+  --lead-fanfiction: #5a6f8a;
+  --lead-noveldex: #a8651c;
+  --lead-dreamy: #b0578a;
+  --lead-mangadex: #b05a2a;
+  --lead-atsumoe: #7f7516;
+  --lead-cycle-1: #467e6c;
+  --lead-cycle-2: #8568a3;
+  --lead-cycle-3: #617e28;
+  --lead-cycle-4: #976d23;
+}
+
+/* ------------------------------------------------------------------- theme */
+
+@theme inline {
+  --color-ground: var(--ground);
+  --color-rail: var(--rail);
+  --color-ink: var(--ink);
+  --color-ink-2: var(--ink-2);
+  --color-plate: var(--plate);
+  --color-plate-ink: var(--plate-ink);
+  --color-blue: var(--blue);
+  --color-rule: var(--rule);
+  --color-rule-faint: var(--rule-faint);
+  --color-fill: var(--fill);
+  --color-degraded: var(--degraded);
+  --color-failure: var(--failure);
+
+  --font-sans: "Archivo Variable", Archivo, ui-sans-serif, system-ui, "Segoe UI",
+    Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-display: "Archivo Black", "Archivo Variable", Archivo, ui-sans-serif,
+    system-ui, sans-serif;
+
+  /* The Weekly Issue scale: 13 / 15 / 17 / 22 / 30 / 40. Line height never
+   * below 1.3. */
+  --text-13: 0.8125rem;
+  --text-13--line-height: 1.125rem;
+  --text-15: 0.9375rem;
+  --text-15--line-height: 1.3rem;
+  --text-17: 1.0625rem;
+  --text-17--line-height: 1.4rem;
+  --text-22: 1.375rem;
+  --text-22--line-height: 1.8rem;
+  --text-30: 1.875rem;
+  --text-30--line-height: 2.45rem;
+  --text-40: 2.5rem;
+  --text-40--line-height: 3.25rem;
+
+  --radius-ctl: 2px;
+}
+
+@keyframes file-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes breathe {
+  from {
+    opacity: 0.6;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes dialog-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* -------------------------------------------------------------------- base */
+
+@layer base {
+  @font-face {
+    font-family: "Archivo Variable";
+    src: url("/assets/fonts/archivo-var-latin.woff2") format("woff2");
+    font-weight: 100 900;
+    font-style: normal;
+    font-display: swap;
+  }
+
+  @font-face {
+    font-family: "Archivo Black";
+    src: url("/assets/fonts/archivo-black-latin.woff2") format("woff2");
+    font-weight: 400;
+    font-style: normal;
+    font-display: swap;
+  }
+
+  html {
+    font-family: var(--font-sans);
+    font-size: 16px;
+    -webkit-text-size-adjust: 100%;
+    scrollbar-color: var(--rule) transparent;
+    scrollbar-width: thin;
+  }
+
+  body {
+    background: var(--ground);
+    color: var(--ink);
+    font-size: var(--text-15);
+    line-height: 1.4;
+    font-variant-numeric: tabular-nums;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  ::selection {
+    background: var(--ink);
+    color: var(--ground);
+  }
+
+  input,
+  textarea,
+  select {
+    caret-color: var(--ink);
+  }
+
+  /* Focus is always visible: a 2px ink outline with an offset. */
+  :focus-visible {
+    outline: 2px solid var(--ink);
+    outline-offset: 2px;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    font-weight: 700;
+    line-height: 1.3;
+    text-wrap: balance;
+  }
+
+  p {
+    text-wrap: pretty;
+  }
+
+  button,
+  select,
+  input {
+    font: inherit;
+    color: inherit;
+  }
+
+  a {
+    color: inherit;
+    text-decoration: none;
+  }
+
+  img,
+  svg {
+    max-width: 100%;
+  }
+
+  summary {
+    list-style: none;
+    cursor: pointer;
+  }
+
+  summary::-webkit-details-marker {
+    display: none;
+  }
+}
+
+/* ------------------------------------------------------------- components */
+
+@layer components {
+  /* -- shell ---------------------------------------------------------------- */
+
+  .app-shell {
+    display: grid;
+    grid-template-columns: 1fr;
+    min-height: 100dvh;
+  }
+
+  @media (width >= 64rem) {
+    .app-shell {
+      grid-template-columns: 220px 1fr;
+    }
+  }
+
+  .rail {
+    position: sticky;
+    top: 0;
+    display: none;
+    flex-direction: column;
+    height: 100dvh;
+    width: 220px;
+    padding: 24px 18px 22px;
+    background: var(--rail);
+    border-right: 1px solid var(--rule);
+  }
+
+  @media (width >= 64rem) {
+    .rail {
+      display: flex;
+    }
+  }
+
+  .rail__wordmark {
+    font-family: var(--font-display);
+    font-weight: 400;
+    font-size: 17px;
+    line-height: 1.3;
+    letter-spacing: -0.02em;
+    white-space: nowrap;
+    color: var(--ink);
+  }
+
+  .rail__nav {
+    margin-top: 38px;
+    display: flex;
+    flex-direction: column;
+    gap: 13px;
+    font-size: var(--text-15);
+    font-weight: 500;
+  }
+
+  .navitem {
+    color: var(--ink-2);
+    transition: color 120ms ease-out;
+  }
+
+  .navitem:hover {
+    color: var(--ink);
+  }
+
+  .navitem[aria-current="page"] {
+    color: var(--blue);
+    font-weight: 600;
+  }
+
+  .rail__foot {
+    margin-top: auto;
+    padding-top: 14px;
+    border-top: 1px solid var(--rule);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .rail__unread {
+    font-size: var(--text-13);
+    color: var(--ink-2);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .theme-row {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .theme-row__label {
+    font-size: var(--text-13);
+    color: var(--ink-2);
+    margin-right: auto;
+  }
+
+  .main-col {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  /* -- mobile bottom bar ----------------------------------------------------- */
+
+  /* The bottom bar's height, with the home-indicator inset. */
+  :root {
+    --bottombar-h: calc(56px + env(safe-area-inset-bottom));
+  }
+
+  .bottombar {
+    position: fixed;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    z-index: 40;
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    min-height: var(--bottombar-h);
+    padding-bottom: env(safe-area-inset-bottom);
+    border-top: 1px solid var(--rule);
+    background: var(--rail);
+  }
+
+  @media (width >= 64rem) {
+    .bottombar {
+      display: none;
+    }
+  }
+
+  .bottombar__item {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 56px;
+    font-size: var(--text-13);
+    font-weight: 500;
+    color: var(--ink-2);
+  }
+
+  .bottombar__item[aria-current="page"] {
+    color: var(--blue);
+    font-weight: 600;
+  }
+
+  .bottombar__count {
+    margin-left: 6px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .phone-only {
+    display: revert;
+  }
+
+  @media (width >= 64rem) {
+    .phone-only {
+      display: none;
+    }
+  }
+
+  .desktop-only {
+    display: none;
+  }
+
+  @media (width >= 64rem) {
+    .desktop-only {
+      display: revert;
+    }
+  }
+
+  .skip-link {
+    position: fixed;
+    top: -100px;
+    left: 12px;
+    z-index: 100;
+    padding: 10px 14px;
+    background: var(--ink);
+    color: var(--ground);
+    font-size: var(--text-13);
+    font-weight: 600;
+  }
+
+  .skip-link:focus-visible {
+    top: 12px;
+  }
+
+  /* -- page column ------------------------------------------------------------ */
+
+  .page {
+    min-width: 0;
+  }
+
+  .page--pad {
+    padding: 28px 28px 72px;
+  }
+
+  @media (width < 64rem) {
+    .page--pad {
+      padding: 18px 16px calc(88px + env(safe-area-inset-bottom));
+    }
+  }
+
+  /* -- buttons ------------------------------------------------------------------
+   *
+   * Flat rectangles, radius 2px, no shadows. Loading swaps the label (no
+   * spinners in this world); disabled drops to half ink.
+   */
+
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    min-height: 36px;
+    padding: 0 18px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-ctl);
+    background: transparent;
+    font-size: var(--text-13);
+    font-weight: 600;
+    line-height: 1.3;
+    white-space: nowrap;
+    cursor: pointer;
+    user-select: none;
+    transition: background-color 120ms ease-out, border-color 120ms ease-out,
+      color 120ms ease-out;
+  }
+
+  @media (width < 64rem) {
+    .btn {
+      min-height: 44px;
+    }
+  }
+
+  .btn:active:not(:disabled) {
+    transform: translateY(1px);
+  }
+
+  .btn:disabled {
+    opacity: 0.7;
+    cursor: not-allowed;
+  }
+
+  .btn--primary {
+    background: var(--ink);
+    border-color: var(--ink);
+    color: var(--ground);
+  }
+
+  .btn--primary:hover:not(:disabled) {
+    background: color-mix(in oklab, var(--ink) 86%, var(--ground));
+    border-color: color-mix(in oklab, var(--ink) 86%, var(--ground));
+  }
+
+  .btn--secondary {
+    border-color: var(--rule);
+    color: var(--ink);
+    background: var(--fill);
+  }
+
+  .btn--secondary:hover:not(:disabled) {
+    border-color: var(--ink);
+  }
+
+  .btn--quiet {
+    color: var(--ink-2);
+    padding: 0 10px;
+  }
+
+  .btn--quiet:hover:not(:disabled) {
+    color: var(--ink);
+    background: var(--wash);
+  }
+
+  .btn--danger {
+    color: var(--failure);
+    border-color: color-mix(in oklab, var(--failure) 55%, transparent);
+  }
+
+  .btn--danger:hover:not(:disabled) {
+    border-color: var(--failure);
+    background: color-mix(in oklab, var(--failure) 12%, transparent);
+  }
+
+  .btn--sm {
+    min-height: 28px;
+    padding: 0 10px;
+  }
+
+  @media (width < 64rem) {
+    .btn--sm {
+      min-height: 44px;
+    }
+  }
+
+  .btn--loading {
+    pointer-events: none;
+    opacity: 0.7;
+  }
+
+  /* Square button hosting an authored glyph (close, more, …). */
+  .icon-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 36px;
+    height: 36px;
+    flex: none;
+    border: 1px solid transparent;
+    border-radius: var(--radius-ctl);
+    background: transparent;
+    color: var(--ink-2);
+    cursor: pointer;
+    transition: background-color 120ms ease-out, color 120ms ease-out,
+      border-color 120ms ease-out;
+  }
+
+  .icon-btn:hover:not(:disabled) {
+    color: var(--ink);
+    background: var(--wash);
+  }
+
+  .icon-btn:active:not(:disabled) {
+    transform: translateY(1px);
+  }
+
+  .icon-btn:disabled {
+    opacity: 0.7;
+    cursor: not-allowed;
+  }
+
+  .icon-btn--boxed {
+    border-color: var(--rule);
+  }
+
+  .icon-btn--boxed:hover:not(:disabled) {
+    border-color: var(--ink);
+  }
+
+  @media (width < 64rem) {
+    .icon-btn {
+      width: 44px;
+      height: 44px;
+    }
+  }
+
+  .glyph {
+    width: 16px;
+    height: 16px;
+    flex: none;
+  }
+
+  /* A menu named in text says so with the select's chevron after its name. */
+  .btn--menu {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .glyph--caret {
+    width: 10px;
+    height: 10px;
+    flex: none;
+  }
+
+  /* -- fields -------------------------------------------------------------------
+   *
+   * Standard web controls: 1px rule border, fill ground, 2px radius.
+   */
+
+  .input {
+    display: block;
+    width: 100%;
+    height: 36px;
+    padding: 0 12px;
+    border: 1px solid var(--rule);
+    border-radius: var(--radius-ctl);
+    background: var(--fill);
+    color: var(--ink);
+    font-size: var(--text-13);
+  }
+
+  @media (width < 64rem) {
+    .input {
+      height: 44px;
+    }
+  }
+
+  .input::placeholder {
+    color: var(--ink-2);
+    opacity: 1;
+  }
+
+  .input:hover {
+    border-color: var(--ink-2);
+  }
+
+  .input:disabled {
+    opacity: 0.7;
+    cursor: not-allowed;
+  }
+
+  .select-wrap {
+    position: relative;
+    display: inline-flex;
+  }
+
+  .select {
+    appearance: none;
+    display: block;
+    height: 36px;
+    padding: 0 30px 0 12px;
+    border: 1px solid var(--rule);
+    border-radius: var(--radius-ctl);
+    background: var(--fill);
+    color: var(--ink);
+    font-size: var(--text-13);
+    cursor: pointer;
+  }
+
+  @media (width < 64rem) {
+    .select {
+      height: 44px;
+    }
+  }
+
+  .select:hover {
+    border-color: var(--ink-2);
+  }
+
+  .select:disabled {
+    opacity: 0.7;
+    cursor: not-allowed;
+  }
+
+  .select__glyph {
+    position: absolute;
+    right: 10px;
+    top: 50%;
+    translate: 0 -50%;
+    width: 10px;
+    height: 10px;
+    color: var(--ink-2);
+    pointer-events: none;
+  }
+
+  .select option {
+    background: var(--fill);
+    color: var(--ink);
+  }
+
+  .checkbox {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    cursor: pointer;
+    color: var(--ink);
+    font-size: var(--text-13);
+  }
+
+  .checkbox:hover {
+    color: var(--ink);
+  }
+
+  @media (width < 64rem) {
+    .checkbox {
+      min-height: 44px;
+    }
+  }
+
+  .checkbox__box {
+    width: 15px;
+    height: 15px;
+    margin: 0;
+    accent-color: var(--blue);
+    cursor: pointer;
+  }
+
+  .checkbox:has(.checkbox__box:disabled) {
+    opacity: 0.7;
+    cursor: not-allowed;
+  }
+
+  .checkbox--lg {
+    font-size: var(--text-15);
+  }
+
+  /* Flat rectangular toggle (radius 2px, square knob — this world has no
+   * pills). Native semantics: role="switch". */
+  .toggle {
+    position: relative;
+    display: inline-block;
+    width: 42px;
+    height: 24px;
+    flex: none;
+    border: 1px solid var(--rule);
+    border-radius: var(--radius-ctl);
+    background: var(--fill);
+    cursor: pointer;
+    padding: 0;
+    transition: background-color 120ms ease-out, border-color 120ms ease-out;
+  }
+
+  .toggle:hover {
+    border-color: var(--ink-2);
+  }
+
+  .toggle__knob {
+    position: absolute;
+    top: 3px;
+    left: 3px;
+    width: 16px;
+    height: 16px;
+    background: var(--ink-2);
+    transition: left 140ms ease-out, background-color 140ms ease-out;
+  }
+
+  .toggle[aria-checked="true"] {
+    border-color: var(--ink);
+    background: var(--wash-strong);
+  }
+
+  .toggle[aria-checked="true"] .toggle__knob {
+    left: 21px;
+    background: var(--blue);
+  }
+
+  .toggle:disabled {
+    opacity: 0.7;
+    cursor: not-allowed;
+  }
+
+  /* -- text tabs ------------------------------------------------------------------
+   *
+   * Selected tab carries a 2px ink underline; blue stays reserved for links
+   * and current navigation.
+   */
+
+  .tabs {
+    display: flex;
+    gap: 18px;
+    border-bottom: 1px solid var(--rule);
+  }
+
+  .tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 36px;
+    padding: 0 2px;
+    border-bottom: 2px solid transparent;
+    font-size: var(--text-13);
+    font-weight: 600;
+    color: var(--ink-2);
+    cursor: pointer;
+    transition: color 120ms ease-out, border-color 120ms ease-out;
+  }
+
+  .tab:hover {
+    color: var(--ink);
+  }
+
+  .tab[aria-selected="true"] {
+    color: var(--ink);
+    border-bottom-color: var(--ink);
+  }
+
+  .tab:disabled {
+    opacity: 0.7;
+    cursor: not-allowed;
+  }
+
+  @media (width < 64rem) {
+    .tab {
+      min-height: 44px;
+    }
+  }
+
+  /* -- links --------------------------------------------------------------------- */
+
+  .link {
+    color: var(--blue);
+    text-decoration: underline;
+    text-decoration-color: color-mix(in oklab, var(--blue) 45%, transparent);
+    text-underline-offset: 2px;
+    transition: text-decoration-color 120ms ease-out;
+  }
+
+  .link:hover {
+    text-decoration-color: var(--blue);
+  }
+
+  /* Body link in ink — used inside running text where blue is too loud. */
+  .link--ink {
+    color: var(--ink);
+    text-decoration-color: color-mix(in oklab, var(--ink) 40%, transparent);
+  }
+
+  .link--ink:hover {
+    text-decoration-color: var(--ink);
+  }
+
+  /* A quiet action that reads as a link (row actions, "Open at source"). */
+  .link--quiet {
+    color: var(--ink-2);
+    text-decoration: underline;
+    text-decoration-color: transparent;
+    text-underline-offset: 2px;
+    transition: color 120ms ease-out, text-decoration-color 120ms ease-out;
+  }
+
+  .link--quiet:hover {
+    color: var(--blue);
+    text-decoration-color: color-mix(in oklab, var(--blue) 45%, transparent);
+  }
+
+  /* -- notices ---------------------------------------------------------------------
+   *
+   * Boxed notices for inline results; the state colour appears as a 10px
+   * solid square and in the text colour, nowhere as a fill.
+   */
+
+  .notice {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 10px 14px;
+    border: 1px solid var(--rule);
+    border-radius: var(--radius-ctl);
+    font-size: var(--text-13);
+    color: var(--ink);
+  }
+
+  .notice__sq {
+    width: 10px;
+    height: 10px;
+    flex: none;
+    margin-top: 4px;
+    background: var(--ink-2);
+  }
+
+  .notice--degraded {
+    color: var(--degraded);
+    border-color: color-mix(in oklab, var(--degraded) 45%, transparent);
+  }
+
+  .notice--degraded .notice__sq {
+    background: var(--degraded);
+  }
+
+  .notice--failure {
+    color: var(--failure);
+    border-color: color-mix(in oklab, var(--failure) 45%, transparent);
+  }
+
+  .notice--failure .notice__sq {
+    background: var(--failure);
+  }
+
+  .notice--success .notice__sq {
+    background: var(--blue);
+  }
+
+  .notice__body {
+    min-width: 0;
+  }
+
+  .notice__actions {
+    display: flex;
+    gap: 10px;
+    margin-top: 6px;
+  }
+
+  /* -- toast -----------------------------------------------------------------------
+   *
+   * A bordered slip of paper rising from the foot of the screen; the undo
+   * button is a quiet text button.
+   */
+
+  .toast-region {
+    position: fixed;
+    right: 16px;
+    bottom: calc(16px + env(safe-area-inset-bottom));
+    z-index: 80;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    width: min(360px, calc(100vw - 32px));
+    pointer-events: none;
+  }
+
+  @media (width < 64rem) {
+    .toast-region {
+      bottom: calc(72px + env(safe-area-inset-bottom));
+    }
+  }
+
+  .toast {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 12px 12px 12px 14px;
+    border: 1px solid var(--ink);
+    border-radius: var(--radius-ctl);
+    background: var(--ground);
+    color: var(--ink);
+    pointer-events: auto;
+    animation: toast-in 160ms ease-out both;
+  }
+
+  .toast__sq {
+    width: 10px;
+    height: 10px;
+    flex: none;
+    margin-top: 4px;
+    background: var(--ink-2);
+  }
+
+  .toast--ok .toast__sq {
+    background: var(--blue);
+  }
+
+  .toast--error .toast__sq {
+    background: var(--failure);
+  }
+
+  .toast__body {
+    min-width: 0;
+    flex: 1;
+  }
+
+  .toast__title {
+    font-size: var(--text-13);
+    font-weight: 600;
+    color: var(--ink);
+  }
+
+  .toast__detail {
+    margin-top: 2px;
+    font-size: var(--text-13);
+    color: var(--ink-2);
+    overflow-wrap: anywhere;
+  }
+
+  .toast__actions {
+    display: flex;
+    gap: 6px;
+    margin-top: 8px;
+  }
+
+  .toast__undo {
+    min-height: 28px;
+    padding: 0 10px;
+    border: 1px solid var(--rule);
+    border-radius: var(--radius-ctl);
+    background: transparent;
+    color: var(--ink);
+    font-size: var(--text-13);
+    font-weight: 600;
+    cursor: pointer;
+    transition: border-color 120ms ease-out, background-color 120ms ease-out;
+  }
+
+  .toast__undo:hover {
+    border-color: var(--ink);
+    background: var(--wash);
+  }
+
+  .toast__dismiss {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    color: var(--ink-2);
+    cursor: pointer;
+    border-radius: var(--radius-ctl);
+    transition: color 120ms ease-out, background-color 120ms ease-out;
+  }
+
+  .toast__dismiss:hover {
+    color: var(--ink);
+    background: var(--wash);
+  }
+
+  @media (width < 64rem) {
+    .toast__dismiss {
+      width: 44px;
+      height: 44px;
+      margin: -8px -4px -8px 0;
+    }
+  }
+
+  /* -- dialog (destructive confirmations only) -------------------------------------- */
+
+  .dialog {
+    width: min(440px, calc(100vw - 32px));
+    padding: 0;
+    border: 1px solid var(--ink);
+    border-radius: var(--radius-ctl);
+    background: var(--ground);
+    color: var(--ink);
+  }
+
+  /* The reset clears the margin the user-agent style centres a dialog
+   * with; without it the dialog sits in the corner of the viewport. */
+  .dialog[open] {
+    margin: auto;
+    animation: dialog-in 160ms ease-out both;
+  }
+
+  .dialog::backdrop {
+    background: var(--scrim);
+  }
+
+  .dialog__header {
+    padding: 18px 18px 0;
+  }
+
+  .dialog__title {
+    font-size: var(--text-17);
+    font-weight: 700;
+    line-height: 1.3;
+  }
+
+  .dialog__body {
+    padding: 10px 18px 18px;
+    font-size: var(--text-13);
+    color: var(--ink-2);
+  }
+
+  .dialog__footer {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    padding: 14px 18px;
+    border-top: 1px solid var(--rule);
+  }
+
+  /* -- skeleton rows ------------------------------------------------------------------
+   *
+   * Loading shapes echo real rows: a plate block, a title bar, a fact bar.
+   * A slow opacity breathe — no spinners, no shimmer gradients.
+   */
+
+  .srow-wrap {
+    display: grid;
+    grid-template-rows: 1fr;
+    border-bottom: 1px solid var(--rule-faint);
+  }
+
+  .srow {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    height: 48px;
+    overflow: hidden;
+    animation: breathe 1.4s ease-in-out infinite alternate;
+  }
+
+  .srow__plate {
+    width: 56px;
+    height: 40px;
+    flex: none;
+    border-radius: var(--radius-ctl);
+    background: var(--fill);
+  }
+
+  .srow__col {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+
+  .srow__bar {
+    height: 10px;
+    border-radius: var(--radius-ctl);
+    background: var(--fill);
+  }
+
+  .srow__bar--title {
+    width: 42%;
+  }
+
+  .srow__bar--fact {
+    width: 27%;
+  }
+
+  @media (width < 64rem) {
+    .srow {
+      height: 44px;
+    }
+
+    .srow__plate {
+      width: 44px;
+      height: 34px;
+    }
+  }
+
+  /* -- empty state -------------------------------------------------------------------- */
+
+  .empty {
+    padding: 72px 24px;
+    text-align: center;
+  }
+
+  .empty__title {
+    font-size: var(--text-22);
+    font-weight: 700;
+    line-height: 1.3;
+    color: var(--ink);
+  }
+
+  .empty__hint {
+    margin-top: 6px;
+    font-size: var(--text-13);
+    color: var(--ink-2);
+  }
+
+  .empty__actions {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 16px;
+    margin-top: 18px;
+  }
+
+  /* -- plain table (admin screens later) ----------------------------------------------- */
+
+  .table-wrap {
+    overflow: auto;
+  }
+
+  .table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: var(--text-13);
+  }
+
+  .table th {
+    padding: 8px 12px;
+    border-bottom: 3px solid var(--ink);
+    text-align: left;
+    font-weight: 700;
+    color: var(--ink);
+    white-space: nowrap;
+  }
+
+  .table td {
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--rule-faint);
+    color: var(--ink);
+  }
+
+  .table tbody tr:hover td {
+    background: var(--wash);
+  }
+
+  .table .num {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* -- the plate -------------------------------------------------------------------------
+   *
+   * The signature move: the next part's number on a solid red plate, aligned
+   * in one column down the left edge of the list. Read rows show the outline.
+   */
+
+  .plate {
+    display: grid;
+    place-items: center;
+    width: 56px;
+    height: 40px;
+    flex: none;
+    border: 1px solid var(--plate);
+    border-radius: var(--radius-ctl);
+    background: var(--plate);
+    color: var(--plate-ink);
+    font-size: 24px;
+    font-weight: 700;
+    line-height: 1.3;
+    font-variant-numeric: tabular-nums;
+    text-decoration: none;
+    transition: background-color 120ms ease-out;
+  }
+
+  .plate:hover:not(.plate--read) {
+    background: var(--plate-hover);
+    border-color: var(--plate-hover);
+  }
+
+  .plate--read {
+    background: transparent;
+    border-color: var(--plate);
+    color: var(--ink-2);
+  }
+
+  .plate--read:hover {
+    background: var(--wash);
+  }
+
+  .plate--long {
+    font-size: 17px;
+    letter-spacing: -0.01em;
+  }
+
+  @media (width < 64rem) {
+    .plate {
+      width: 44px;
+      height: 34px;
+      font-size: 18px;
+    }
+
+    .plate--long {
+      font-size: 13px;
+    }
+  }
+
+  /* -- source square ---------------------------------------------------------------- */
+
+  .sq {
+    display: inline-block;
+    width: 10px;
+    height: 10px;
+    flex: none;
+    background: var(--sq, var(--ink-2));
+  }
+
+  .sq[data-lead="royalroad"] {
+    --sq: var(--lead-royalroad);
+  }
+
+  .sq[data-lead="spacebattles"] {
+    --sq: var(--lead-spacebattles);
+  }
+
+  .sq[data-lead="sufficientvelocity"] {
+    --sq: var(--lead-sufficientvelocity);
+  }
+
+  .sq[data-lead="questionablequesting"] {
+    --sq: var(--lead-questionablequesting);
+  }
+
+  .sq[data-lead="archiveofourown"] {
+    --sq: var(--lead-archiveofourown);
+  }
+
+  .sq[data-lead="fanfiction"] {
+    --sq: var(--lead-fanfiction);
+  }
+
+  .sq[data-lead="noveldex"] {
+    --sq: var(--lead-noveldex);
+  }
+
+  .sq[data-lead="dreamy"] {
+    --sq: var(--lead-dreamy);
+  }
+
+  .sq[data-lead="mangadex"] {
+    --sq: var(--lead-mangadex);
+  }
+
+  .sq[data-lead="atsumoe"] {
+    --sq: var(--lead-atsumoe);
+  }
+
+  .sq[data-lead="custom-1"] {
+    --sq: var(--lead-cycle-1);
+  }
+
+  .sq[data-lead="custom-2"] {
+    --sq: var(--lead-cycle-2);
+  }
+
+  .sq[data-lead="custom-3"] {
+    --sq: var(--lead-cycle-3);
+  }
+
+  .sq[data-lead="custom-4"] {
+    --sq: var(--lead-cycle-4);
+  }
+
+  /* -- masthead ----------------------------------------------------------------------- */
+
+  .masthead {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 6px 18px;
+    padding: 24px 28px 16px;
+  }
+
+  @media (width < 64rem) {
+    .masthead {
+      padding: 16px 16px 12px;
+    }
+  }
+
+  .masthead__no {
+    font-family: var(--font-display);
+    font-weight: 400;
+    font-size: var(--text-40);
+    line-height: 1.3;
+    letter-spacing: -0.01em;
+    color: var(--ink);
+    white-space: nowrap;
+  }
+
+  @media (width < 64rem) {
+    .masthead__no {
+      font-size: var(--text-30);
+    }
+  }
+
+  .masthead__meta {
+    font-size: var(--text-15);
+    color: var(--ink-2);
+    line-height: 1.3;
+    /* On the phone the line folds in two; folded evenly it keeps the
+     * totals in one piece. */
+    text-wrap: balance;
+  }
+
+  /* A figure the issue has not counted yet: a dash in its place, breathing
+   * like the loading rows under it. Never a zero. */
+  .masthead__pending {
+    animation: breathe 1.4s ease-in-out infinite alternate;
+  }
+
+  .masthead__rule {
+    height: 7px;
+    border-top: 3px solid var(--ink);
+    border-bottom: 1px solid var(--ink);
+  }
+
+  /* -- toolbar -------------------------------------------------------------------------- */
+
+  .toolbar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 12px;
+    padding: 14px 28px;
+    font-size: var(--text-15);
+  }
+
+  /* On the phone the toolbar is a grid of three rows: the search; the source
+   * filter, the unread switch and the rendition; the sort and the actions. */
+  @media (width < 64rem) {
+    .toolbar {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto auto;
+      column-gap: 8px;
+      padding: 12px 16px;
+    }
+
+    .toolbar__search {
+      grid-column: 1 / -1;
+      grid-row: 1;
+    }
+
+    .toolbar__source {
+      grid-column: 1;
+      grid-row: 2;
+    }
+
+    .toolbar__unread {
+      grid-column: 2;
+      grid-row: 2;
+    }
+
+    .toolbar__theme {
+      grid-column: 3;
+      grid-row: 2;
+    }
+
+    .toolbar__sort {
+      grid-column: 1;
+      grid-row: 3;
+      justify-self: start;
+    }
+
+    .toolbar__spacer {
+      display: none;
+    }
+
+    .toolbar__mark {
+      grid-column: 2;
+      grid-row: 3;
+    }
+
+    .toolbar__check {
+      grid-column: 3;
+      grid-row: 3;
+    }
+
+    /* The source filter fills its cell, and gives text back when the cell
+     * is narrower than the longest source name. */
+    .toolbar__source .select-wrap {
+      display: flex;
+      width: 100%;
+    }
+
+    .toolbar__source .select {
+      width: 100%;
+      min-width: 0;
+      text-overflow: ellipsis;
+    }
+  }
+
+  /* Under 24rem the columns close up, so the source filter keeps room for
+   * its longest default label ("All sources"). */
+  @media (width < 24rem) {
+    .toolbar {
+      column-gap: 4px;
+    }
+  }
+
+  /* Under 22.5rem the source filter cannot keep that room beside the
+   * unread switch and the rendition: the controls pair up on four rows
+   * instead, the primary action still last. */
+  @media (width < 22.5rem) {
+    .toolbar {
+      grid-template-columns: minmax(0, 1fr) auto;
+    }
+
+    .toolbar__sort {
+      grid-column: 2;
+      grid-row: 2;
+    }
+
+    .toolbar__unread {
+      grid-column: 1;
+      grid-row: 3;
+      justify-self: start;
+    }
+
+    .toolbar__theme {
+      grid-column: 2;
+      grid-row: 3;
+    }
+
+    .toolbar__mark {
+      grid-column: 1;
+      grid-row: 4;
+      justify-self: start;
+    }
+
+    .toolbar__check {
+      grid-column: 2;
+      grid-row: 4;
+    }
+  }
+
+  .toolbar__search {
+    width: 280px;
+  }
+
+  @media (width < 64rem) {
+    .toolbar__search {
+      width: 100%;
+    }
+  }
+
+  .toolbar__spacer {
+    flex: 1;
+  }
+
+  /* -- degraded source line ---------------------------------------------------------- */
+
+  .srcline {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 0 28px 12px;
+    font-size: var(--text-13);
+    color: var(--degraded);
+  }
+
+  @media (width < 64rem) {
+    .srcline {
+      padding: 0 16px 10px;
+    }
+  }
+
+  .srcline__retry {
+    color: var(--degraded);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    font-weight: 600;
+  }
+
+  .srcline__retry:hover {
+    text-decoration-color: var(--degraded);
+  }
+
+  /* -- the roll (groups and rows) -------------------------------------------------------- */
+
+  .roll {
+    padding: 4px 28px 48px;
+  }
+
+  @media (width < 64rem) {
+    .roll {
+      padding: 2px 16px calc(72px + env(safe-area-inset-bottom));
+    }
+  }
+
+  .grp-h {
+    font-size: var(--text-22);
+    font-weight: 700;
+    line-height: 1.3;
+    color: var(--ink);
+    margin: 22px 0 8px;
+  }
+
+  .roll .grp-h:first-child {
+    margin-top: 14px;
+  }
+
+  .grp-h__aside {
+    font-weight: 400;
+    font-size: var(--text-13);
+    color: var(--ink-2);
+    margin-left: 12px;
+  }
+
+  /* The wrapper exists so a confirmed read can file the row out: the grid
+   * track collapses to 0fr, the clip hides the overflow. */
+  .irow-wrap {
+    display: grid;
+    grid-template-rows: 1fr;
+    opacity: 1;
+    transition: grid-template-rows 180ms ease-out, opacity 180ms ease-out;
+  }
+
+  .irow-wrap--out {
+    grid-template-rows: 0fr;
+    opacity: 0;
+  }
+
+  .irow-wrap--in .irow {
+    animation: file-in 200ms ease-out both;
+  }
+
+  /* Only a row filing out clips its content. At any other time the clip
+   * would cut off the row's own menu, which opens over the rows below. */
+  .irow-clip {
+    min-height: 0;
+  }
+
+  .irow-wrap--out .irow-clip {
+    overflow: hidden;
+  }
+
+  .irow {
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    align-items: center;
+    gap: 16px;
+    min-height: 48px;
+    padding: 4px 0;
+    border-bottom: 1px solid var(--rule-faint);
+  }
+
+  /* On the phone the row has two columns, and its menu sits over the first
+   * title line at the trailing corner: the fact line keeps the whole width
+   * of the row and holds to two lines. */
+  @media (width < 64rem) {
+    .irow {
+      --irow-pt: 5px;
+      position: relative;
+      grid-template-columns: auto 1fr;
+      gap: 12px;
+      min-height: 44px;
+      padding: var(--irow-pt) 0;
+    }
+
+    .irow__title {
+      padding-right: 52px;
+    }
+  }
+
+  .irow__col {
+    min-width: 0;
+  }
+
+  .irow__title {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    font-size: var(--text-17);
+    font-weight: 600;
+    line-height: 1.3;
+    color: var(--ink);
+    min-width: 0;
+  }
+
+  .irow__title-link {
+    overflow-wrap: anywhere;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+  }
+
+  .irow__title-link:hover {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    text-decoration-thickness: 1px;
+  }
+
+  .irow--read .irow__title {
+    color: var(--ink-2);
+    font-weight: 500;
+  }
+
+  .irow--pending .irow__title {
+    text-decoration: line-through;
+    text-decoration-thickness: 1px;
+    color: var(--ink-2);
+  }
+
+  .fact {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 4px 0;
+    margin-top: 2px;
+    font-size: var(--text-13);
+    line-height: 1.3;
+    color: var(--ink-2);
+    min-width: 0;
+  }
+
+  .irow--read .fact,
+  .irow--pending .fact {
+    color: var(--ink-2);
+  }
+
+  /* A wrapping flex line breaks only between its items, so a separator that
+   * is an item on its own can start a row (`· updated 2 h ago`). In the
+   * lines that wrap (the fact line, a degraded source line) each item
+   * carries the separator that follows it. */
+  .dotted__item {
+    display: flex;
+    align-items: baseline;
+  }
+
+  .fact__sep {
+    padding: 0 6px;
+  }
+
+  /* The size of a part is the first fact the phone does without, so a fact
+   * line holds to two lines. It takes its separator with it. */
+  @media (width < 64rem) {
+    .fact__minor {
+      display: none;
+    }
+  }
+
+  /* Desktop row actions appear at the end of the fact line while the row is
+   * hovered or focused; the phone gets a per-row menu instead. */
+  .irow__actions {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 12px;
+    white-space: nowrap;
+  }
+
+  @media (width < 64rem) {
+    .irow__actions {
+      display: none;
+    }
+  }
+
+  .irow:not(:hover):not(:focus-within) .irow__actions {
+    opacity: 0;
+    visibility: hidden;
+  }
+
+  .irow__actions {
+    opacity: 1;
+    visibility: visible;
+    transition: opacity 120ms ease-out;
+  }
+
+  .irow__menu {
+    display: none;
+  }
+
+  @media (width < 64rem) {
+    /* The 44px button, centred on the first title line. */
+    .irow__menu {
+      display: block;
+      position: absolute;
+      top: calc(var(--irow-pt) + var(--text-17) * 1.3 / 2 - 22px);
+      right: 0;
+    }
+  }
+
+  /* -- hiatus box ------------------------------------------------------------------------ */
+
+  .hiatus {
+    display: inline-block;
+    border: 1px solid var(--ink);
+    border-radius: var(--radius-ctl);
+    padding: 1px 7px;
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--ink);
+    background: transparent;
+    white-space: nowrap;
+  }
+
+  /* -- resume row -------------------------------------------------------------------------- */
+
+  .irow--resume .irow__title {
+    font-weight: 600;
+  }
+
+  .irow--resume .fact__lead {
+    color: var(--ink);
+    font-weight: 600;
+  }
+
+  /* -- menu (per-row and small dropdowns, native details) ------------------------------------ */
+
+  .menu-host {
+    position: relative;
+  }
+
+  .menu {
+    position: absolute;
+    top: calc(100% + 6px);
+    right: 0;
+    z-index: 60;
+    min-width: 200px;
+    padding: 6px;
+    border: 1px solid var(--ink);
+    border-radius: var(--radius-ctl);
+    background: var(--ground);
+    color: var(--ink);
+  }
+
+  .menu--left {
+    right: auto;
+    left: 0;
+  }
+
+  /* Room for the bottom bar when a menu scrolls into view, and a pixel of
+   * slack: a scroll offset lands on a device pixel, not exactly on the bar. */
+  @media (width < 64rem) {
+    .menu {
+      scroll-margin-bottom: calc(var(--bottombar-h) + 1px);
+    }
+  }
+
+  .menu-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 40px;
+    width: 100%;
+    padding: 0 10px;
+    border-radius: var(--radius-ctl);
+    font-size: var(--text-13);
+    color: var(--ink);
+    cursor: pointer;
+    text-align: left;
+    transition: background-color 120ms ease-out, color 120ms ease-out;
+  }
+
+  .menu-item:hover,
+  .menu-item:focus-visible {
+    background: var(--wash-strong);
+    outline-offset: -2px;
+  }
+
+  .menu-item--danger {
+    color: var(--failure);
+  }
+
+  .menu-item--danger:hover {
+    background: color-mix(in oklab, var(--failure) 10%, transparent);
+  }
+
+  /* -- styleguide navigation specimen --------------------------------------------------- */
+
+  .sg-rail {
+    display: flex;
+    flex-direction: column;
+    width: 220px;
+    padding: 24px 18px 22px;
+    background: var(--rail);
+    border: 1px solid var(--rule);
+  }
+
+  .sg-rail .rail__nav {
+    margin-top: 38px;
+  }
+
+  .sg-rail .rail__foot {
+    margin-top: 24px;
+  }
+
+  /* -- preview note (preview-only, not part of the design) ----------------------------- */
+
+  .preview-note {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 8px 16px;
+    border-bottom: 1px solid var(--rule);
+    background: var(--fill);
+    font-size: var(--text-13);
+    color: var(--ink-2);
+  }
+
+  /* -- styleguide helpers ---------------------------------------------------------------- */
+
+  .sg-section {
+    margin-top: 36px;
+  }
+
+  .sg-h {
+    font-size: var(--text-22);
+    font-weight: 700;
+    line-height: 1.3;
+    margin: 0 0 12px;
+    text-wrap: balance;
+  }
+
+  .sg-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 12px;
+  }
+
+  .sg-col {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 12px;
+  }
+
+
+  .sg-label {
+    font-size: var(--text-13);
+    color: var(--ink-2);
+  }
+
+  .sg-prose {
+    max-width: 58ch;
+    font-size: var(--text-13);
+    color: var(--ink-2);
+  }
+
+  .swatch__chip--ground { background: var(--ground); }
+  .swatch__chip--rail { background: var(--rail); }
+  .swatch__chip--ink { background: var(--ink); }
+  .swatch__chip--ink2 { background: var(--ink-2); }
+  .swatch__chip--plate { background: var(--plate); }
+  .swatch__chip--plate-ink { background: var(--plate-ink); }
+  .swatch__chip--blue { background: var(--blue); }
+  .swatch__chip--rule { background: var(--rule); }
+  .swatch__chip--fill { background: var(--fill); }
+  .swatch__chip--degraded { background: var(--degraded); }
+  .swatch__chip--failure { background: var(--failure); }
+
+  .swatch {
+    display: inline-flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .swatch__chip {
+    width: 64px;
+    height: 28px;
+    border: 1px solid var(--rule);
+    border-radius: var(--radius-ctl);
+  }
+
+  .swatch__name {
+    font-size: 12px;
+    color: var(--ink-2);
+    line-height: 1.3;
+  }
+
+  /* -- reader ---------------------------------------------------------------------------- */
+
+  .reader-root {
+    display: flex;
+    flex-direction: column;
+    min-height: 100dvh;
+  }
+
+  .reader-bar {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    z-index: 50;
+    height: 3px;
+  }
+
+  .reader-bar__fill {
+    height: 100%;
+    background: var(--plate);
+  }
+
+  .reader-top {
+    position: fixed;
+    top: 10px;
+    left: 0;
+    right: 0;
+    z-index: 49;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 14px;
+    pointer-events: none;
+  }
+
+  .reader-top__title {
+    font-size: var(--text-13);
+    color: var(--ink-2);
+  }
+
+  .reader-top__spacer {
+    flex: 1;
+  }
+
+  .reader-top .icon-btn {
+    pointer-events: auto;
+  }
+
+  .reader-body {
+    flex: 1;
+    width: 100%;
+    max-width: 68ch;
+    margin-inline: auto;
+    padding: 56px 20px 96px;
+    font-size: var(--text-17);
+    line-height: 1.65;
+  }
+
+  .reader-body h1 {
+    font-size: var(--text-22);
+    font-weight: 700;
+    margin: 0 0 1.2em;
+  }
+
+  .reader-end {
+    display: flex;
+    justify-content: space-between;
+    gap: 10px;
+    margin-top: 3em;
+    padding-top: 1.5em;
+    border-top: 1px solid var(--rule);
+  }
+
+  /* Server-sanitised chapter prose. */
+  .prose-reading {
+    color: var(--ink);
+  }
+
+  .prose-reading p {
+    margin: 0 0 1.15em;
+  }
+
+  .prose-reading h1,
+  .prose-reading h2,
+  .prose-reading h3,
+  .prose-reading h4 {
+    margin: 1.8em 0 0.7em;
+    font-weight: 700;
+    line-height: 1.3;
+  }
+
+  .prose-reading h1 {
+    font-size: 1.4em;
+  }
+
+  .prose-reading h2 {
+    font-size: 1.2em;
+  }
+
+  .prose-reading h3 {
+    font-size: 1.1em;
+  }
+
+  .prose-reading em {
+    font-style: italic;
+  }
+
+  .prose-reading strong {
+    font-weight: 700;
+  }
+
+  .prose-reading a {
+    color: var(--blue);
+    text-decoration: underline;
+    text-decoration-color: color-mix(in oklab, var(--blue) 45%, transparent);
+    text-underline-offset: 2px;
+  }
+
+  .prose-reading blockquote {
+    margin: 1.3em 0;
+    padding: 2px 0 2px 16px;
+    border-left: 2px solid var(--rule);
+    color: var(--ink-2);
+  }
+
+  .prose-reading hr {
+    margin: 2em auto;
+    width: 25%;
+    border: none;
+    border-top: 1px solid var(--rule);
+  }
+
+  .prose-reading img {
+    margin: 1.2em auto;
+  }
+
+  .prose-reading code {
+    padding: 1px 5px;
+    border-radius: var(--radius-ctl);
+    background: var(--fill);
+    font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    font-size: 0.88em;
+  }
+
+  .prose-reading pre {
+    margin: 1.3em 0;
+    padding: 14px 16px;
+    overflow-x: auto;
+    border: 1px solid var(--rule);
+    border-radius: var(--radius-ctl);
+    background: var(--fill);
+    font-size: 0.85em;
+    line-height: 1.55;
+  }
+
+  .prose-reading pre code {
+    padding: 0;
+    background: none;
+  }
+
+  .prose-reading table {
+    margin: 1.3em 0;
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.92em;
+  }
+
+  .prose-reading th,
+  .prose-reading td {
+    padding: 6px 10px;
+    border: 1px solid var(--rule);
+    text-align: left;
+  }
+
+  .prose-reading th {
+    background: var(--fill);
+    font-weight: 700;
+  }
+
+  .prose-reading ul,
+  .prose-reading ol {
+    margin: 0 0 1.15em;
+    padding-left: 1.5em;
+  }
+
+  .prose-reading li {
+    margin-bottom: 0.4em;
+  }
+}
+
+/* --------------------------------------------------------------- a11y motion */
+
+/* Motion conveys state and nothing else; under reduced motion every state
+ * change is instant while colour feedback stays. */
+@media (prefers-reduced-motion: reduce) {
+  .irow-wrap,
+  .toggle__knob,
+  .srow,
+  .masthead__pending,
+  .toast,
+  .dialog[open],
+  .irow-wrap--in .irow {
+    animation: none !important;
+    transition: none !important;
+  }
+}

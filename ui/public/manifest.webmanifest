@@ -1,0 +1,27 @@
+{
+  "name": "webfictionpoller",
+  "short_name": "WFP",
+  "description": "The current issue of everything you follow — web fiction and comics",
+  "id": "/",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#201e1a",
+  "theme_color": "#201e1a",
+  "categories": ["books", "entertainment", "news"],
+  "icons": [
+    {
+      "src": "/assets/icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "/assets/icons/icon-maskable.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "maskable"
+    }
+  ]
+}
