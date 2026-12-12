@@ -77,6 +77,11 @@ pub struct EntityReport {
     pub written: u64,
     /// Rows already present on the target (the idempotent no-op case).
     pub already_present: u64,
+    /// Legacy rows that named something an earlier row had already brought:
+    /// the legacy app stored one chapter under several addresses (a forum
+    /// post as `posts/N/` and again as `threads/…#post-N`). They are the same
+    /// chapter on the target, so they were not lost — they were merged.
+    pub merged_duplicates: u64,
     /// Rows carried only partially, via the legacy settings channel.
     pub carried_partially: u64,
     /// Rows that could not be carried at all, with reasons.
@@ -159,6 +164,12 @@ impl ImportReport {
     #[must_use]
     pub fn total_already_present(&self) -> u64 {
         self.entities.values().map(|e| e.already_present).sum()
+    }
+
+    /// Total legacy rows merged into a chapter another row had brought.
+    #[must_use]
+    pub fn total_merged_duplicates(&self) -> u64 {
+        self.entities.values().map(|e| e.merged_duplicates).sum()
     }
 
     /// Total unmapped rows.

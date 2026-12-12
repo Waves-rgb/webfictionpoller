@@ -37,6 +37,9 @@ const TOKEN_UPGRADE: &str = "UPDATE api_tokens SET token_hash = ?, legacy_bcrypt
 
 const TOKEN_TOUCH_USED: &str = "UPDATE api_tokens SET last_used_at = ? WHERE id = ?";
 
+const TOKEN_SET_STAMPS: &str = "UPDATE api_tokens SET last_used_at = ?, revoked_at = ? \
+    WHERE id = ?";
+
 crate::repo! {
     group Tokens;
 
@@ -104,6 +107,25 @@ crate::repo! {
             .await
             .map_err(sql_err)?;
         Ok(res.rows_affected() > 0)
+    }
+
+    /// Restores the exact stamps of a token carried over from the legacy
+    /// app: when it was last used and when, if ever, it was revoked.
+    /// `issue` cannot set them.
+    async fn set_stamps(
+        pool: &Pool,
+        id: i64,
+        last_used_at: Option<Timestamp>,
+        revoked_at: Option<Timestamp>,
+    ) -> Result<()> {
+        q(TOKEN_SET_STAMPS)
+            .bind(last_used_at.map(Timestamp::as_micros))
+            .bind(revoked_at.map(Timestamp::as_micros))
+            .bind(id)
+            .execute(pool)
+            .await
+            .map_err(sql_err)?;
+        Ok(())
     }
 
     /// Stamps usage (throttled by the caller).

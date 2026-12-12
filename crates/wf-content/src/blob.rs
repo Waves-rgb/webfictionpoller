@@ -262,6 +262,13 @@ impl BlobStore {
         self.write_plan(plan)
     }
 
+    /// The content-addressed key [`BlobStore::put`] would store `bytes`
+    /// under, without storing anything — what a dry run compares a stored
+    /// key against.
+    pub fn key_of(kind: BlobKind, bytes: &[u8]) -> Result<String> {
+        Ok(hash_of(&encode_stored(kind, bytes)?))
+    }
+
     /// Reads and decodes a blob. `Ok(None)` when the key is unknown.
     pub fn get(&self, key: &str) -> Result<Option<Vec<u8>>> {
         Self::validate_key(key)?;

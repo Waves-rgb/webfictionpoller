@@ -581,6 +581,23 @@ pub struct PollOutcome {
     pub poll_interval_ms: i64,
 }
 
+/// A source's poll bookkeeping as the legacy app recorded it, restored by
+/// `sources.apply_import_state`. When the source is next polled is not part
+/// of it: that is the new instance's decision.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportSourceState {
+    /// Health as the legacy failure count classifies it.
+    pub health: SourceHealth,
+    /// The last error message, if it failed.
+    pub last_error: String,
+    /// When it last listed successfully.
+    pub last_ok_at: Option<Timestamp>,
+    /// When it was last tried, successfully or not.
+    pub last_polled_at: Option<Timestamp>,
+    /// Failures in a row.
+    pub consecutive_failures: i64,
+}
+
 // ---------------------------------------------------------------------------
 // chapters
 // ---------------------------------------------------------------------------

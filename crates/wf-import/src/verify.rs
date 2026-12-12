@@ -4,11 +4,18 @@
 //! Checks, per the carry-over checklist:
 //! - per-entity counts (works, chapters, users, tokens, settings, provider
 //!   configs, comic chapters, comic pages);
-//! - every (work, chapter URL) pair, for text and comics;
-//! - every read flag;
+//! - every (work, chapter) pair, for text and comics. Text chapters are
+//!   matched by the key the engine derives from their URL, so legacy rows
+//!   that named one chapter under two addresses (as the legacy app stored
+//!   forum posts and Royal Road chapters) are checked against the one
+//!   target chapter they became, and the target's address must be one of
+//!   theirs;
+//! - every read flag — a chapter stored under several rows is read only
+//!   when every row was;
 //! - per-work unread, read and chapter counters (the maintained library
-//!   counters);
-//! - every reading-progress record (text scroll and comic page fraction);
+//!   counters, against distinct chapters);
+//! - every reading-progress record: which chapter the owner was in, and the
+//!   legacy pixel offset carried in that chapter's extras;
 //! - every token (found by its verbatim hash; label, device id, expiry);
 //! - every setting (mapped key, equal value);
 //! - every user (username present, hash identical — never printed);
@@ -17,15 +24,16 @@
 //! Never prints secret material: hash and cookie mismatches are reported as
 //! "differs", without the value.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use wf_content::blob::BlobStore;
 use wf_core::Result;
 use wf_core::ids::WorkId;
+use wf_engine::Registry;
 use wf_store::Chapter;
 use wf_store::{KeyVal, LibraryQuery, LibrarySort, ProgressOrigin, Store};
 
-use crate::exec::entity;
+use crate::exec::{derived_key, entity};
 use crate::legacy::{
     LEGACY_KIND_COMIC_SERIES, LEGACY_KIND_SERIES, LegacyChapterImage, LegacyComicChapter, LegacyDb,
     LegacySnapshot,
@@ -38,6 +46,9 @@ type LegacyKey = (&'static str, i64);
 
 /// How close two imported progress fractions must be to count as equal.
 const PROGRESS_EPSILON: f64 = 1e-9;
+
+/// The extras key the import carries a legacy reader's pixel offset under.
+const LEGACY_SCROLL_PX: &str = "legacy_scroll_px";
 
 /// `f64::From<i64>` does not exist; casts keep the fractions exact for the
 /// magnitudes involved (page counts are small).
@@ -97,12 +108,14 @@ impl Verification {
 /// `blobs` is optional; when given, page and content blobs are additionally
 /// checked for existence on disk. `options` must carry the same
 /// `legacy_blob_root` the import ran with, so file-backed pages resolve the
-/// same way.
+/// same way, and `registry` the engines the import ran with (chapters are
+/// matched by key).
 pub async fn verify(
     store: &Store,
     blobs: Option<&BlobStore>,
     legacy: &LegacyDb,
     options: &Options,
+    registry: &Registry,
 ) -> Result<Verification> {
     let snapshot = crate::legacy::read_snapshot(legacy).await?;
     let mut verification = Verification::default();
@@ -112,7 +125,7 @@ pub async fn verify(
     verify_provider_configs(store, &snapshot, &mut verification).await?;
     verify_settings(store, &snapshot, &mut verification).await?;
     let works = load_works(store).await?;
-    verify_text(store, blobs, &snapshot, &works, &mut verification).await?;
+    verify_text(store, blobs, &snapshot, &works, registry, &mut verification).await?;
     verify_comics(store, blobs, options, &snapshot, &works, &mut verification).await?;
     Ok(verification)
 }
@@ -247,16 +260,41 @@ fn images_of(
         .clone()
 }
 
-/// Verifies the text domain: one check per legacy `series`.
+/// One legacy chapter as the verification sees it: every legacy row that
+/// names it, under whichever address, keyed the way the import keyed it.
+struct LegacyChapterGroup<'a> {
+    /// The engine-derived key every row denotes.
+    key: String,
+    /// The first row's id, for reports.
+    first_id: i64,
+    /// Every legacy row carrying this chapter.
+    rows: Vec<i64>,
+    /// Every address the legacy rows gave it.
+    urls: Vec<&'a str>,
+    /// Read only when every row carrying it was read (the import's rule).
+    all_read: bool,
+    /// Any of its rows had an archived body.
+    had_body: bool,
+}
+
+/// Verifies the text domain: one check per legacy chapter of each `series`.
+// One cohesive reconciliation; splitting it would scatter the mismatch
+// bookkeeping across artificial helpers.
 #[allow(clippy::too_many_lines)]
 async fn verify_text(
     store: &Store,
     blobs: Option<&BlobStore>,
     snapshot: &LegacySnapshot,
     works: &HashMap<LegacyKey, WorkView>,
+    registry: &Registry,
     verification: &mut Verification,
 ) -> Result<()> {
     let mut image_cache: HashMap<i64, Vec<LegacyChapterImage>> = HashMap::new();
+    let with_body: HashSet<i64> = snapshot
+        .chapter_bodies
+        .iter()
+        .map(|b| b.chapter_id)
+        .collect();
     for series in &snapshot.series {
         let Some(view) = works.get(&(LEGACY_KIND_SERIES, series.id)) else {
             verification.fail(
@@ -279,56 +317,91 @@ async fn verify_text(
         }
         verification.bump("works");
 
-        // Chapter URL index of the work (all its sources).
-        let mut by_url: HashMap<&str, &Chapter> = HashMap::new();
-        for chapter in &view.chapters {
-            if let Some(url) = chapter.url.as_deref() {
-                by_url.insert(url, chapter);
+        // The work's chapters, by the key every poll computes.
+        let by_key: HashMap<&str, &Chapter> = view
+            .chapters
+            .iter()
+            .map(|chapter| (chapter.ch_key.as_str(), chapter))
+            .collect();
+
+        // Every legacy chapter of the series, grouped by key: rows the
+        // legacy app stored under two addresses are one chapter.
+        let mut chapters: Vec<LegacyChapterGroup> = Vec::new();
+        let mut index: HashMap<String, usize> = HashMap::new();
+        let mut key_of_row: HashMap<i64, String> = HashMap::new();
+        for row in snapshot.chapters_of(series.id) {
+            let key =
+                derived_key(registry, &row.url).unwrap_or_else(|| format!("legacy:{}", row.id));
+            verification.bump("chapter_rows");
+            key_of_row.insert(row.id, key.clone());
+            if let Some(&at) = index.get(&key) {
+                let chapter = &mut chapters[at];
+                chapter.rows.push(row.id);
+                chapter.urls.push(row.url.as_str());
+                chapter.all_read &= row.is_read;
+                chapter.had_body |= with_body.contains(&row.id);
+                verification.bump("merged_duplicates");
+                continue;
             }
+            index.insert(key.clone(), chapters.len());
+            chapters.push(LegacyChapterGroup {
+                key,
+                first_id: row.id,
+                rows: vec![row.id],
+                urls: vec![row.url.as_str()],
+                all_read: row.is_read,
+                had_body: with_body.contains(&row.id),
+            });
         }
 
-        // Counts and read flags (per-chapter, then the maintained counters).
-        let mut unread = 0_i64;
+        // Presence, address, read flags and archived content per chapter.
         let mut read = 0_i64;
-        for chapter in snapshot.chapters_of(series.id) {
+        let mut unread = 0_i64;
+        for chapter in &chapters {
             verification.bump("chapter_pairs");
-            let Some(target) = by_url.get(chapter.url.as_str()) else {
+            let Some(target) = by_key.get(chapter.key.as_str()) else {
                 verification.fail(
                     entity::CHAPTERS,
-                    chapter.id,
-                    format!("chapter URL missing under its work: {}", chapter.url),
+                    chapter.first_id,
+                    format!("chapter missing under its work: {}", chapter.urls[0]),
                 );
                 continue;
             };
-            verification.bump("read_flags");
-            let target_read = target.read_at.is_some();
-            if target_read != chapter.is_read {
+            let target_url = target.url.as_deref().unwrap_or("");
+            if !chapter.urls.contains(&target_url) {
                 verification.fail(
                     entity::CHAPTERS,
-                    chapter.id,
+                    chapter.first_id,
                     format!(
-                        "read flag differs: legacy {}, target {}",
-                        chapter.is_read, target_read
+                        "chapter address is {target_url}, which no legacy row carried ({})",
+                        chapter.urls[0]
                     ),
                 );
             }
-            if chapter.is_read {
+            verification.bump("read_flags");
+            let target_read = target.read_at.is_some();
+            if target_read != chapter.all_read {
+                verification.fail(
+                    entity::CHAPTERS,
+                    chapter.first_id,
+                    format!(
+                        "read flag differs: legacy {}, target {}",
+                        chapter.all_read, target_read
+                    ),
+                );
+            }
+            if chapter.all_read {
                 read += 1;
             } else {
                 unread += 1;
             }
-            // Archived content must be attached.
-            let had_body = snapshot
-                .chapter_bodies
-                .iter()
-                .any(|b| b.chapter_id == chapter.id);
-            if had_body {
+            if chapter.had_body {
                 verification.bump("content");
                 match target.content_key.as_deref() {
                     None => {
                         verification.fail(
                             entity::CHAPTER_CONTENT,
-                            chapter.id,
+                            chapter.first_id,
                             "legacy content was not attached to the target chapter",
                         );
                     }
@@ -338,7 +411,7 @@ async fn verify_text(
                         {
                             verification.fail(
                                 entity::CHAPTER_CONTENT,
-                                chapter.id,
+                                chapter.first_id,
                                 "content blob missing from the blob store",
                             );
                         }
@@ -347,7 +420,8 @@ async fn verify_text(
             }
         }
 
-        // The maintained library counters (unique sources only).
+        // The maintained library counters (unique sources only), against
+        // distinct chapters.
         if url_is_unique(snapshot, &series.source_url) {
             verification.bump("work_counts");
             let counts = [
@@ -355,7 +429,7 @@ async fn verify_text(
                 (view.read_count, read, "read_count"),
                 (
                     view.chapter_count,
-                    i64::try_from(snapshot.chapters_of(series.id).len()).unwrap_or(i64::MAX),
+                    i64::try_from(chapters.len()).unwrap_or(i64::MAX),
                     "chapter_count",
                 ),
             ];
@@ -370,7 +444,8 @@ async fn verify_text(
             }
         }
 
-        // Reading progress: one row per series.
+        // Reading progress: one row per series, naming the chapter the
+        // owner was in.
         if snapshot.layout.has_reading_progress
             && let Some(progress) = snapshot
                 .reading_progress
@@ -378,12 +453,11 @@ async fn verify_text(
                 .find(|p| p.series_id == series.id)
         {
             verification.bump("progress_records");
-            let legacy_chapter = snapshot
-                .chapters
+            let found = chapters
                 .iter()
-                .find(|c| c.id == progress.chapter_id);
-            let target = legacy_chapter.and_then(|c| by_url.get(c.url.as_str()));
-            match target {
+                .find(|c| c.rows.contains(&progress.chapter_id))
+                .and_then(|group| by_key.get(group.key.as_str()).map(|t| (group, *t)));
+            match found {
                 None => {
                     verification.fail(
                         entity::READING_PROGRESS,
@@ -391,17 +465,37 @@ async fn verify_text(
                         "progress chapter missing under its work",
                     );
                 }
-                Some(chapter) => {
-                    let expected = progress.scroll_position.clamp(0.0, 1.0);
+                Some((group, chapter)) => {
+                    // The legacy offset was pixels: carried as such, and
+                    // never turned into a fraction.
+                    let carried = match (
+                        chapter.extras.get(LEGACY_SCROLL_PX),
+                        (progress.scroll_position > 0.0).then_some(progress.scroll_position),
+                    ) {
+                        (None, None) => true,
+                        (Some(value), Some(px)) => value
+                            .as_f64()
+                            .is_some_and(|v| (v - px).abs() <= PROGRESS_EPSILON),
+                        _ => false,
+                    };
+                    let fraction_kept = chapter.progress.abs() <= PROGRESS_EPSILON;
+                    // A read progress chapter carries the legacy timestamp
+                    // as the time it was read.
+                    let stamped = progress.updated_at.is_none()
+                        || !group.all_read
+                        || chapter.read_at == progress.updated_at;
                     if chapter.progress_origin != Some(ProgressOrigin::Legacy)
-                        || (chapter.progress - expected).abs() > PROGRESS_EPSILON
+                        || !carried
+                        || !fraction_kept
+                        || !stamped
                     {
                         verification.fail(
                             entity::READING_PROGRESS,
                             progress.chapter_id,
                             format!(
-                                "chapter progress is {}, expected the legacy scroll {}",
-                                chapter.progress, expected
+                                "chapter does not hold the legacy position (origin {:?}, \
+                                 progress {}, offset carried: {carried}, read stamp kept: {stamped})",
+                                chapter.progress_origin, chapter.progress
                             ),
                         );
                     }
@@ -409,12 +503,12 @@ async fn verify_text(
                     match library {
                         Some(row)
                             if row.current_chapter_id == Some(chapter.id)
-                                && (row.current_progress - expected).abs() <= PROGRESS_EPSILON => {}
+                                && row.current_progress.abs() <= PROGRESS_EPSILON => {}
                         _ => {
                             verification.fail(
                                 entity::READING_PROGRESS,
                                 series.id,
-                                "library current chapter/progress does not match the legacy row",
+                                "library does not point at the legacy progress chapter",
                             );
                         }
                     }
@@ -422,13 +516,17 @@ async fn verify_text(
             }
         }
 
-        // Inline images.
-        for chapter in snapshot.chapters_of(series.id) {
-            let images = images_of(snapshot, &mut image_cache, chapter.id);
+        // Inline images, per legacy row (a merged chapter's images all live
+        // on the one target chapter).
+        for row in snapshot.chapters_of(series.id) {
+            let images = images_of(snapshot, &mut image_cache, row.id);
             if images.is_empty() {
                 continue;
             }
-            let Some(target) = by_url.get(chapter.url.as_str()) else {
+            let Some(target) = key_of_row
+                .get(&row.id)
+                .and_then(|key| by_key.get(key.as_str()))
+            else {
                 continue;
             };
             let pages = store.pages().list(target.id).await?;
@@ -786,9 +884,9 @@ async fn verify_settings(
 ) -> Result<()> {
     for (key, value) in &snapshot.settings {
         verification.bump("settings");
-        let mapped = crate::exec::mapped_setting_key(key);
+        let (mapped, mapped_value) = crate::exec::mapped_setting(key, value);
         match store.settings().get(&mapped).await? {
-            Some(existing) if existing == *value => {}
+            Some(existing) if existing == mapped_value => {}
             Some(_) => {
                 verification.fail(
                     entity::SETTINGS,

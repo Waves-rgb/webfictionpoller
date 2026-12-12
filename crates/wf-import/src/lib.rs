@@ -12,8 +12,8 @@
 //! # Guarantees
 //!
 //! - **Lossless by construction** — every legacy row is either carried or
-//!   reported: the report counts rows read, written, already present and
-//!   unmapped (with reasons), and warnings cover unrecognised URLs,
+//!   reported: the report counts rows read, written, already present, merged
+//!   and unmapped (with reasons), and warnings cover unrecognised URLs,
 //!   duplicate source URLs, decompress failures and missing page bytes.
 //!   Legacy columns with no new-model slot (statuses beyond the documented
 //!   mapping, comic artist/genres, chapter previews) are carried verbatim
@@ -21,8 +21,9 @@
 //! - **Idempotent** — importing twice against the same target changes
 //!   nothing the second time; every write is preceded by an equality check.
 //! - **Verifiable** — [`verify`] re-reads the legacy database and
-//!   reconciles counts, every (work, chapter URL) pair, every read flag,
-//!   per-work unread counters, every progress record and every token.
+//!   reconciles counts, every (work, chapter) pair by the engine's key,
+//!   every read flag, per-work unread counters, every progress record and
+//!   every token.
 //! - **Fast** — legacy reads are keyset-batched, chapters go through the
 //!   store's batched upsert, and the heavy content work (decompress,
 //!   sanitise, hash) is the only per-chapter cost.
@@ -45,7 +46,8 @@
 //!     ..Default::default()
 //! };
 //! let report = wf_import::import(&target, &blobs, &legacy, &options, &engines.registry).await?;
-//! let verification = wf_import::verify(&target, Some(&blobs), &legacy, &options).await?;
+//! let verification =
+//!     wf_import::verify(&target, Some(&blobs), &legacy, &options, &engines.registry).await?;
 //! assert!(verification.is_clean(), "{:?}", verification.mismatches);
 //! # Ok(())
 //! # }
@@ -57,15 +59,15 @@
 //! `schema_migrations` ledgers are excluded by design, as the checklist
 //! prescribes.
 //!
-//! # Store-surface notes
+//! # Read state and duplicates
 //!
-//! Two legacy field groups have no `wf-store` facade setter yet and are
-//! applied with targeted idempotent UPDATEs through the store's public
-//! handle: source health bookkeeping (`sources.health`, `last_error`,
-//! `last_ok_at`, `last_polled_at`, `consecutive_failures`) and exact token
-//! stamps (`api_tokens.last_used_at`, `api_tokens.revoked_at`). If `wf-store`
-//! gains import setters, these can move behind the facade.
-
+//! A chapter the legacy app stored under several rows (the same post or
+//! chapter behind two addresses) is one chapter here, and it counts as read
+//! only when every row carrying it was read: a row left unread is the one
+//! the owner still has queued. The legacy reading position was a pixel
+//! offset, not a fraction; it is kept in the chapter's extras as
+//! `legacy_scroll_px`, and the fraction stays `0` until the reader is there.
+//!
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 pub mod exec;
@@ -81,7 +83,7 @@ use wf_core::Result;
 use wf_engine::Registry;
 use wf_store::Store;
 
-pub use exec::mapped_setting_key;
+pub use exec::{mapped_setting, mapped_setting_key, parse_go_duration};
 pub use legacy::LegacyDb;
 pub use options::Options;
 pub use report::{EntityReport, ImportReport, Unmapped, Warning, WarningKind};
@@ -123,11 +125,17 @@ pub async fn import(
 /// Re-reads the legacy database and reconciles it against the target,
 /// reporting every mismatch. Run after (or between) imports; on a clean
 /// import the result is empty.
+///
+/// `registry` must be the one the import ran with: chapters are reconciled
+/// by the key the engine derives from their URL, so legacy rows that named
+/// the same chapter under two addresses are checked against the one target
+/// chapter they became.
 pub async fn verify(
     target: &Store,
     blobs: Option<&BlobStore>,
     legacy: &LegacyDb,
     options: &Options,
+    registry: &Registry,
 ) -> Result<Verification> {
-    verify::verify(target, blobs, legacy, options).await
+    verify::verify(target, blobs, legacy, options, registry).await
 }

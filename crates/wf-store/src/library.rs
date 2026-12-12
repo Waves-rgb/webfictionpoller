@@ -40,6 +40,9 @@ const LIBRARY_SET_RATING: &str = "UPDATE library SET rating = ?, updated_at = ? 
 
 const LIBRARY_SET_NOTES: &str = "UPDATE library SET notes = ?, updated_at = ? WHERE work_id = ?";
 
+const LIBRARY_SET_LAST_READ: &str =
+    "UPDATE library SET last_read_at = ?, updated_at = ? WHERE work_id = ?";
+
 const LIBRARY_SET_PINNED: &str = "UPDATE library SET pinned = ?, updated_at = ? WHERE work_id = ?";
 
 const LIBRARY_SET_ARCHIVE_POLICY: &str =
@@ -192,6 +195,25 @@ crate::repo! {
     async fn set_rating(pool: &Pool, work_id: WorkId, rating: f64, now: Timestamp) -> Result<()> {
         q(LIBRARY_SET_RATING)
             .bind(rating)
+            .bind(now.as_micros())
+            .bind(work_id.0)
+            .execute(pool)
+            .await
+            .map_err(sql_err)?;
+        Ok(())
+    }
+
+    /// Sets when the owner last read the work — or `None` when that is
+    /// unknown, which sorts the work after everything dated. Reading in this
+    /// app only ever moves the date forward; this is for carrying state in.
+    async fn set_last_read_at(
+        pool: &Pool,
+        work_id: WorkId,
+        at: Option<Timestamp>,
+        now: Timestamp,
+    ) -> Result<()> {
+        q(LIBRARY_SET_LAST_READ)
+            .bind(at.map(Timestamp::as_micros))
             .bind(now.as_micros())
             .bind(work_id.0)
             .execute(pool)

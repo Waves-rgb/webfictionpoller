@@ -4,8 +4,9 @@
 
 use super::common::{BASE, test_store, tracked, ts, uniq, work};
 use wf_core::ids::{SourceId, UserId};
+use wf_core::kinds::SourceHealth;
 
-use crate::{Kind, NewApiToken, NewJob, NewSource, NewUser, PublishStatus};
+use crate::{ImportSourceState, Kind, NewApiToken, NewJob, NewSource, NewUser, PublishStatus};
 
 #[tokio::test]
 async fn only_one_first_user_ever() {
@@ -117,6 +118,74 @@ async fn legacy_tokens_are_listed_and_upgraded_in_place() {
             .await
             .unwrap()
     );
+}
+
+#[tokio::test]
+async fn import_setters_restore_bookkeeping_and_stamps() {
+    let t = test_store().await;
+    let (_, source) = tracked(&t.store, "legacy home", Kind::Text).await;
+    let before = t.store.sources().get(source).await.unwrap().unwrap();
+
+    // A legacy source that failed twice, last fine at +1h, last tried +2h.
+    t.store
+        .sources()
+        .apply_import_state(
+            source,
+            &ImportSourceState {
+                health: SourceHealth::Error,
+                last_error: "429 Too Many Requests".to_owned(),
+                last_ok_at: Some(ts(3_600)),
+                last_polled_at: Some(ts(7_200)),
+                consecutive_failures: 2,
+            },
+            ts(7_200),
+        )
+        .await
+        .unwrap();
+    let after = t.store.sources().get(source).await.unwrap().unwrap();
+    assert_eq!(after.health, SourceHealth::Error);
+    assert_eq!(after.last_error, "429 Too Many Requests");
+    assert_eq!(after.last_ok_at, Some(ts(3_600)));
+    assert_eq!(after.last_polled_at, Some(ts(7_200)));
+    assert_eq!(after.consecutive_failures, 2);
+    // Scheduling is the new instance's business, not the legacy app's.
+    assert_eq!(after.next_poll_at, before.next_poll_at);
+    assert_eq!(after.enabled, before.enabled);
+
+    // A legacy token's stamps come back exactly.
+    let owner = NewUser {
+        username: uniq("stamped-owner"),
+        password_hash: "argon2id$x".to_owned(),
+    };
+    let user_id = t.store.users().create(&owner, ts(0)).await.unwrap();
+    let hash = uniq("sha256-stamped");
+    let id = t
+        .store
+        .tokens()
+        .issue(
+            &NewApiToken {
+                user_id,
+                token_hash: hash.clone(),
+                prefix: "wfp_".to_owned(),
+                label: "ereader".to_owned(),
+                device_id: "kobo".to_owned(),
+                legacy_bcrypt: None,
+                expires_at: Some(ts(90_000)),
+            },
+            ts(5),
+        )
+        .await
+        .unwrap();
+    t.store
+        .tokens()
+        .set_stamps(id, Some(ts(500)), Some(ts(600)))
+        .await
+        .unwrap();
+    let token = t.store.tokens().by_hash(&hash).await.unwrap().unwrap();
+    assert_eq!(token.last_used_at, Some(ts(500)));
+    assert_eq!(token.revoked_at, Some(ts(600)));
+    assert_eq!(token.created_at, ts(5));
+    assert_eq!(token.expires_at, Some(ts(90_000)));
 }
 
 #[tokio::test]

@@ -29,7 +29,7 @@ pub const LEGACY_KIND_SERIES: &str = "series";
 pub const LEGACY_KIND_COMIC_SERIES: &str = "comic_series";
 
 /// Where the legacy database lives.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum LegacyDb {
     /// Path to a legacy SQLite file.
     Sqlite(std::path::PathBuf),
@@ -53,7 +53,7 @@ impl LegacyDb {
 /// Migration-era columns are optional: a very old install predates
 /// `series.summary`, `chapters.content_html`, `api_tokens`, the comic tables
 /// and friends. Everything the mapping needs to adapt to is a flag here.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct LegacyLayout {
     /// `series_sources` exists (multi-source failover; otherwise the primary
     /// source is synthesised from `series.provider_name`/`source_url`).
@@ -98,7 +98,7 @@ pub struct LegacyLayout {
 // ---------------------------------------------------------------------------
 
 /// A legacy `users` row.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct LegacyUser {
     pub id: i64,
     pub username: String,
@@ -107,7 +107,7 @@ pub struct LegacyUser {
 }
 
 /// A legacy `series` row (text fiction).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct LegacySeries {
     pub id: i64,
     pub title: String,
@@ -123,7 +123,7 @@ pub struct LegacySeries {
 }
 
 /// A legacy `chapters` row, without the content body.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct LegacyChapter {
     pub id: i64,
     pub series_id: i64,
@@ -138,7 +138,7 @@ pub struct LegacyChapter {
 }
 
 /// An archived chapter body (`content_html`), read in a second pass.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct LegacyChapterBody {
     pub chapter_id: i64,
     pub bytes: Vec<u8>,
@@ -148,7 +148,7 @@ pub struct LegacyChapterBody {
 
 /// A legacy `series_sources` row (one hosting location of a series, with
 /// failover health).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct LegacySeriesSource {
     pub id: i64,
     pub series_id: i64,
@@ -165,7 +165,7 @@ pub struct LegacySeriesSource {
 }
 
 /// A legacy `chapter_images` row (an inline image of a text chapter).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct LegacyChapterImage {
     pub id: i64,
     pub chapter_id: i64,
@@ -176,7 +176,7 @@ pub struct LegacyChapterImage {
 
 /// A legacy `reading_progress` row (one per series: furthest chapter plus
 /// fractional scroll into it).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct LegacyReadingProgress {
     pub series_id: i64,
     pub chapter_id: i64,
@@ -185,7 +185,7 @@ pub struct LegacyReadingProgress {
 }
 
 /// A legacy `provider_configs` row.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct LegacyProviderConfig {
     pub provider_name: String,
     pub cookie_data: String,
@@ -199,7 +199,7 @@ pub struct LegacyProviderConfig {
 
 /// A legacy `api_tokens` row. `token_hash` is a bcrypt hash; the plaintext is
 /// unrecoverable, so the hash is copied verbatim.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct LegacyApiToken {
     pub id: i64,
     pub user_id: i64,
@@ -213,7 +213,7 @@ pub struct LegacyApiToken {
 }
 
 /// A legacy `comic_series` row.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct LegacyComicSeries {
     pub id: i64,
     pub source_id: String,
@@ -231,7 +231,7 @@ pub struct LegacyComicSeries {
 }
 
 /// A legacy `comic_chapters` row.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct LegacyComicChapter {
     pub id: i64,
     pub series_id: i64,
@@ -251,7 +251,7 @@ pub struct LegacyComicChapter {
 }
 
 /// A legacy `comic_pages` row.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct LegacyComicPage {
     pub id: i64,
     pub chapter_id: i64,
@@ -266,7 +266,7 @@ pub struct LegacyComicPage {
 }
 
 /// A legacy `comic_reading_progress` row (one per comic series).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct LegacyComicProgress {
     pub series_id: i64,
     pub chapter_id: i64,
@@ -279,7 +279,7 @@ pub struct LegacyComicProgress {
 /// Content bodies (`content_html`, `comic_pages.data`) are loaded in the same
 /// snapshot; production-sized bodies are bounded by a second keyset-batched
 /// pass over only the rows that have them.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct LegacySnapshot {
     /// What the schema exposed.
     pub layout: LegacyLayout,

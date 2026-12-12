@@ -6,7 +6,7 @@ use wf_core::ids::{SourceId, WorkId};
 use wf_core::kinds::SourceHealth;
 use wf_core::time::Timestamp;
 
-use crate::row::{NewSource, PollOutcome, Source};
+use crate::row::{ImportSourceState, NewSource, PollOutcome, Source};
 use crate::support::sql_err;
 
 // --- portable SQL, written once -------------------------------------------
@@ -76,6 +76,14 @@ const SOURCE_RECORD_POLL: &str = "UPDATE sources SET health = ?, last_error = ?,
     consecutive_failures = CASE WHEN ? THEN 0 ELSE consecutive_failures + 1 END, \
     consecutive_empty = CASE WHEN ? AND NOT ? THEN consecutive_empty + 1 ELSE 0 END, \
     poll_interval_ms = ?, next_poll_at = ?, updated_at = ? \
+    WHERE id = ?";
+
+/// Restores the poll bookkeeping a legacy install recorded for a source.
+/// Scheduling is deliberately untouched: a source that has never been polled
+/// by this instance keeps `next_poll_at` and gets its first poll spread like
+/// any other.
+const SOURCE_APPLY_IMPORT_STATE: &str = "UPDATE sources SET health = ?, last_error = ?, \
+    last_ok_at = ?, last_polled_at = ?, consecutive_failures = ?, updated_at = ? \
     WHERE id = ?";
 
 const SOURCE_DUE: &str = "SELECT id, work_id, provider, ext_id, url, title, author, \
@@ -315,6 +323,29 @@ crate::repo! {
             .bind(outcome.changed)
             .bind(outcome.poll_interval_ms)
             .bind(outcome.next_poll_at.as_micros())
+            .bind(now.as_micros())
+            .bind(id.0)
+            .execute(pool)
+            .await
+            .map_err(sql_err)?;
+        Ok(())
+    }
+
+    /// Restores a source's poll bookkeeping from the legacy app (see
+    /// [`ImportSourceState`](crate::ImportSourceState)). Nothing here decides
+    /// when it is next polled.
+    async fn apply_import_state(
+        pool: &Pool,
+        id: SourceId,
+        state: &ImportSourceState,
+        now: Timestamp,
+    ) -> Result<()> {
+        q(SOURCE_APPLY_IMPORT_STATE)
+            .bind(state.health.as_str())
+            .bind(&state.last_error)
+            .bind(state.last_ok_at.map(Timestamp::as_micros))
+            .bind(state.last_polled_at.map(Timestamp::as_micros))
+            .bind(state.consecutive_failures)
             .bind(now.as_micros())
             .bind(id.0)
             .execute(pool)

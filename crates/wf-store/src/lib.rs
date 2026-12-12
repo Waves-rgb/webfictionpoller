@@ -59,12 +59,12 @@ mod works;
 mod tests;
 
 pub use crate::row::{
-    ApiToken, Blob, Chapter, ChapterUpdate, Cover, EventRecord, InboxItem, InboxQuery, Job,
-    JobState, KeyVal, KeysetCursor, KnownChapter, LibraryItem, LibraryQuery, LibraryRow,
-    LibrarySort, LibraryTotals, NewApiToken, NewBlob, NewChapter, NewCover, NewJob, NewPage,
-    NewProviderConfig, NewSession, NewSource, NewSyncAccount, NewSyncLink, NewUser, NewWork, Page,
-    PageState, PollOutcome, ProgressOrigin, ProviderConfig, RemoteProgress, Session, Source,
-    SyncAccount, SyncLink, User, Work, WorkUpdate,
+    ApiToken, Blob, Chapter, ChapterUpdate, Cover, EventRecord, ImportSourceState, InboxItem,
+    InboxQuery, Job, JobState, KeyVal, KeysetCursor, KnownChapter, LibraryItem, LibraryQuery,
+    LibraryRow, LibrarySort, LibraryTotals, NewApiToken, NewBlob, NewChapter, NewCover, NewJob,
+    NewPage, NewProviderConfig, NewSession, NewSource, NewSyncAccount, NewSyncLink, NewUser,
+    NewWork, Page, PageState, PollOutcome, ProgressOrigin, ProviderConfig, RemoteProgress, Session,
+    Source, SyncAccount, SyncLink, User, Work, WorkUpdate,
 };
 pub use crate::versions::{INBOX, LIBRARY, work as work_scope};
 pub use wf_core::kinds::{ArchivePolicy, Kind, LibraryStatus, PublishStatus, SourceHealth};

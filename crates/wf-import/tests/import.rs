@@ -260,7 +260,7 @@ INSERT INTO chapter_images (id, chapter_id, url, data, content_type) VALUES
     (2, 10, 'https://img.example/pic-b.png', x'89504E470D0A1A0A', 'image/png');
 
 INSERT INTO reading_progress (series_id, chapter_id, scroll_position, updated_at) VALUES
-    (1, 11, 0.5, '2024-06-01 12:00:00');
+    (1, 11, 318.5, '2024-06-01 12:00:00');
 
 INSERT INTO provider_configs (provider_name, cookie_data, username,
                               encrypted_password, login_tested, last_polled) VALUES
@@ -416,9 +416,16 @@ async fn every_table_carries_over_with_the_right_values() {
     assert_eq!(lib.unread_count, 1);
     assert_eq!(lib.read_count, 2);
 
-    // Reading progress: furthest chapter, scroll fraction, legacy timestamp.
+    // Reading progress: the chapter the owner was in becomes the
+    // continue-reading pointer. The legacy 318.5 was a pixel offset, so it
+    // sets no fraction: it rides in extras, and the legacy timestamp is
+    // when the (read) chapter was read.
     let progress_chapter = &chapters[1];
-    assert!((progress_chapter.progress - 0.5).abs() < 1e-9);
+    assert!((progress_chapter.progress - 0.0).abs() < 1e-9);
+    assert_eq!(
+        progress_chapter.extras["legacy_scroll_px"],
+        serde_json::json!(318.5)
+    );
     assert_eq!(
         progress_chapter.progress_origin,
         Some(ProgressOrigin::Legacy)
@@ -427,9 +434,18 @@ async fn every_table_carries_over_with_the_right_values() {
         progress_chapter.progress_at,
         Some(Timestamp::parse_rfc3339("2024-06-01T12:00:00Z").unwrap())
     );
+    assert_eq!(
+        progress_chapter.read_at,
+        Some(Timestamp::parse_rfc3339("2024-06-01T12:00:00Z").unwrap()),
+        "a read progress chapter carries the legacy timestamp"
+    );
     let lib = store.library().get(wid1).await.unwrap().unwrap();
     assert_eq!(lib.current_chapter_id, Some(progress_chapter.id));
-    assert!((lib.current_progress - 0.5).abs() < 1e-9);
+    assert!((lib.current_progress - 0.0).abs() < 1e-9);
+    assert_eq!(
+        lib.last_read_at,
+        Some(Timestamp::parse_rfc3339("2024-06-01T12:00:00Z").unwrap())
+    );
 
     // Inline images went to the blob store, pointed at from pages rows.
     let pages = store.pages().list(chapters[0].id).await.unwrap();
@@ -550,7 +566,10 @@ async fn every_setting_survives() {
     let expected: Vec<(String, String)> = vec![
         ("archive_all".to_owned(), "true".to_owned()),
         ("reader_settings".to_owned(), "{\"font\":12}".to_owned()),
-        ("poll_interval:spacebattles".to_owned(), "10m".to_owned()),
+        (
+            "poll_target_ms:spacebattles".to_owned(),
+            "600000".to_owned(),
+        ),
         ("legacy:mystery_key".to_owned(), "mystery-value".to_owned()),
         ("legacy:series:1:status".to_owned(), "binge".to_owned()),
         ("legacy:series:2:status".to_owned(), "dropped".to_owned()),
@@ -633,9 +652,15 @@ async fn gzipped_content_is_decompressed_sanitised_and_stored() {
     // Word count derived from the sanitised body.
     assert!(chapter.word_count.is_some());
     // Verification agrees.
-    let verification = verify(&store, Some(&blobs), &legacy, &import_options())
-        .await
-        .unwrap();
+    let verification = verify(
+        &store,
+        Some(&blobs),
+        &legacy,
+        &import_options(),
+        &builtin_registry(),
+    )
+    .await
+    .unwrap();
     assert!(verification.is_clean(), "{:?}", verification.mismatches);
 }
 
@@ -700,9 +725,15 @@ async fn very_old_layout_imports() {
     assert_secret_eq("cookie data", &config.cookies, "old=1");
     assert_eq!(config.username, "", "no username column in the old layout");
 
-    let verification = verify(&store, None, &legacy, &import_options())
-        .await
-        .unwrap();
+    let verification = verify(
+        &store,
+        None,
+        &legacy,
+        &import_options(),
+        &builtin_registry(),
+    )
+    .await
+    .unwrap();
     assert!(verification.is_clean(), "{:?}", verification.mismatches);
 }
 
@@ -911,9 +942,15 @@ async fn comics_import_with_inline_page_bytes() {
     assert!((chapters[0].progress - 1.0 / 3.0).abs() < 1e-9);
     assert_eq!(chapters[0].progress_origin, Some(ProgressOrigin::Legacy));
 
-    let verification = verify(&store, Some(&blobs), &legacy, &import_options())
-        .await
-        .unwrap();
+    let verification = verify(
+        &store,
+        Some(&blobs),
+        &legacy,
+        &import_options(),
+        &builtin_registry(),
+    )
+    .await
+    .unwrap();
     assert!(verification.is_clean(), "{:?}", verification.mismatches);
 }
 
@@ -1117,9 +1154,15 @@ async fn verification_reports_injected_mismatch() {
     )
     .await
     .unwrap();
-    let clean = verify(&store, Some(&blobs), &legacy, &import_options())
-        .await
-        .unwrap();
+    let clean = verify(
+        &store,
+        Some(&blobs),
+        &legacy,
+        &import_options(),
+        &builtin_registry(),
+    )
+    .await
+    .unwrap();
     assert!(
         clean.is_clean(),
         "expected a clean verification: {:?}",
@@ -1144,9 +1187,15 @@ async fn verification_reports_injected_mismatch() {
         .await
         .unwrap();
 
-    let broken = verify(&store, Some(&blobs), &legacy, &import_options())
-        .await
-        .unwrap();
+    let broken = verify(
+        &store,
+        Some(&blobs),
+        &legacy,
+        &import_options(),
+        &builtin_registry(),
+    )
+    .await
+    .unwrap();
     assert!(!broken.is_clean());
     assert!(
         broken
@@ -1208,6 +1257,461 @@ async fn decompress_failure_is_reported_not_lost() {
         chapters[0].content_key.is_some(),
         "content carried despite the failure"
     );
+}
+
+// ---------------------------------------------------------------------------
+// what a real legacy database taught (a copy of production)
+// ---------------------------------------------------------------------------
+
+/// The legacy app stored one chapter under several rows when a site offered
+/// it under several addresses: a forum post as the thread-page address its
+/// full listing recorded, and again as `posts/N/` when the feed poll saw it.
+/// They are one chapter here, and it counts as read only when every row was.
+#[tokio::test]
+async fn a_chapter_stored_twice_is_one_chapter() {
+    let (store, _dir, _pg) = target_store().await;
+    let blobs_dir = tempfile::tempdir().unwrap();
+    let blobs = BlobStore::open(blobs_dir.path()).unwrap();
+    // Posts 10 and 20 exist twice. Post 20's second row was left unread.
+    // Both of post 10's rows carry an archived body; only its second row
+    // has a word count.
+    let seed = "
+        INSERT INTO users (id, username, password_hash) VALUES (1, 'owner', '$2b$10$x');
+        INSERT INTO series (id, title, source_url, provider_name, created_at) VALUES
+            (1, 'Twice', 'https://forums.spacebattles.com/threads/twice.42/', 'spacebattles',
+             '2023-01-02 09:00:00');
+        INSERT INTO series_sources (series_id, provider_name, source_url, priority, is_primary)
+            VALUES (1, 'spacebattles', 'https://forums.spacebattles.com/threads/twice.42/', 0, 1);
+        INSERT INTO chapters (id, series_id, title, url, published_at, is_read, created_at,
+                              content_html, content_compressed, word_count) VALUES
+            (1, 1, 'A', 'https://forums.spacebattles.com/threads/twice.42/#post-10',
+                '2023-01-01 10:00:00', 1, '2023-01-02 09:00:00', x'3C703E66697273743C2F703E', 0, 0),
+            (2, 1, 'A', 'https://forums.spacebattles.com/posts/10/',
+                '2023-01-01 10:00:00', 1, '2023-06-01 09:00:00', x'3C703E7365636F6E643C2F703E', 0, 1400),
+            (3, 1, 'B', 'https://forums.spacebattles.com/threads/twice.42/#post-20',
+                '2023-01-02 10:00:00', 1, '2023-01-02 09:01:00', '', 0, 0),
+            (4, 1, 'B', 'https://forums.spacebattles.com/posts/20/',
+                '2023-01-02 10:00:00', 0, '2023-06-01 09:01:00', '', 0, 0),
+            (5, 1, 'C', 'https://forums.spacebattles.com/threads/twice.42/#post-30',
+                '2023-01-03 10:00:00', 0, '2023-01-02 09:02:00', '', 0, 900);
+    ";
+    let (legacy, _legacy_dir) = legacy_db(SCHEMA, seed).await;
+    let registry = builtin_registry();
+
+    let report = import(&store, &blobs, &legacy, &import_options(), &registry)
+        .await
+        .unwrap();
+    assert!(report.total_unmapped() == 0, "{report:?}");
+
+    // Five legacy rows, three chapters: two rows were merged, none lost.
+    assert_eq!(report.entities["chapters"].rows_read, 5);
+    assert_eq!(report.entities["chapters"].written, 3);
+    assert_eq!(report.entities["chapters"].merged_duplicates, 2);
+    assert_eq!(report.entities["chapter_content"].rows_read, 2);
+    assert_eq!(report.entities["chapter_content"].written, 1);
+    assert_eq!(report.entities["chapter_content"].merged_duplicates, 1);
+    assert_eq!(report.total_merged_duplicates(), 3);
+
+    let source = store
+        .sources()
+        .by_provider_ext("spacebattles", "42")
+        .await
+        .unwrap()
+        .unwrap();
+    let chapters = store.chapters().list_for_source(source.id).await.unwrap();
+    let key = |chapter: &wf_store::Chapter| chapter.ch_key.clone();
+    assert_eq!(
+        chapters.iter().map(key).collect::<Vec<_>>(),
+        vec!["10", "20", "30"],
+        "one chapter per post, in reading order"
+    );
+    // The earliest row lends the chapter its address; a word count only the
+    // later row had is still taken over.
+    assert_eq!(
+        chapters[0].url.as_deref(),
+        Some("https://forums.spacebattles.com/threads/twice.42/#post-10")
+    );
+    assert_eq!(chapters[0].word_count, Some(1400));
+    // Read only when every row was: post 20 keeps its place in the queue.
+    assert!(chapters[0].read_at.is_some(), "both rows read");
+    assert!(
+        chapters[1].read_at.is_none(),
+        "one row left unread: the owner still has it to read"
+    );
+    assert!(chapters[2].read_at.is_none());
+    assert_eq!(chapters[1].word_count, None);
+
+    // Of two archived copies the first is kept, and stays the kept one.
+    let first_key = chapters[0].content_key.clone();
+    assert!(first_key.is_some(), "content attached");
+    let stored = blobs.get(first_key.as_deref().unwrap()).unwrap().unwrap();
+    assert_eq!(stored, b"<p>first</p>");
+
+    let lib = store
+        .library()
+        .get(wf_core::ids::WorkId(
+            store.sources().work_of(source.id).await.unwrap(),
+        ))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(lib.chapter_count, 3);
+    assert_eq!(lib.read_count, 1);
+    assert_eq!(lib.unread_count, 2);
+    // A legacy read flag is no date: the import does not claim the owner
+    // read it today.
+    assert_eq!(lib.last_read_at, None);
+
+    let verification = verify(&store, Some(&blobs), &legacy, &import_options(), &registry)
+        .await
+        .unwrap();
+    assert!(verification.is_clean(), "{:?}", verification.mismatches);
+    assert_eq!(verification.compared["merged_duplicates"], 2);
+    assert_eq!(verification.compared["chapter_pairs"], 3);
+
+    // A second run changes nothing — the kept body included.
+    let again = import(&store, &blobs, &legacy, &import_options(), &registry)
+        .await
+        .unwrap();
+    assert_eq!(again.total_written(), 0, "{again:?}");
+    let after = store.chapters().list_for_source(source.id).await.unwrap();
+    assert_eq!(after[0].content_key, first_key);
+
+    // A dry run over the imported target plans nothing.
+    let options = wf_import::Options {
+        dry_run: true,
+        ..import_options()
+    };
+    let dry = import(&store, &blobs, &legacy, &options, &registry)
+        .await
+        .unwrap();
+    assert_eq!(dry.total_written(), 0, "{dry:?}");
+    assert_eq!(dry.entities["chapters"].already_present, 3);
+    assert_eq!(dry.entities["chapter_content"].already_present, 1);
+}
+
+/// The legacy reader saved a pixel offset into the chapter, not a fraction
+/// of it. It is carried as what it is and never becomes progress, and a
+/// progress row on an unread chapter does not read the chapter.
+#[tokio::test]
+async fn a_pixel_offset_is_carried_not_turned_into_progress() {
+    let (store, _dir, _pg) = target_store().await;
+    let blobs_dir = tempfile::tempdir().unwrap();
+    let blobs = BlobStore::open(blobs_dir.path()).unwrap();
+    let seed = "
+        INSERT INTO users (id, username, password_hash) VALUES (1, 'owner', '$2b$10$x');
+        INSERT INTO series (id, title, source_url, provider_name, created_at) VALUES
+            (1, 'Mid', 'https://www.royalroad.com/fiction/9', 'royalroad',
+             '2023-01-02 09:00:00');
+        INSERT INTO chapters (id, series_id, title, url, published_at, is_read, created_at) VALUES
+            (1, 1, 'One', 'https://www.royalroad.com/fiction/9/chapter/101', '2023-01-01 10:00:00', 0, '2023-01-02 09:00:00'),
+            (2, 1, 'Two', 'https://www.royalroad.com/fiction/9/chapter/102', '2023-01-02 10:00:00', 0, '2023-01-02 09:00:00');
+        INSERT INTO reading_progress (series_id, chapter_id, scroll_position, updated_at) VALUES
+            (1, 2, 14738.5, '2024-06-01 12:00:00');
+    ";
+    let (legacy, _legacy_dir) = legacy_db(SCHEMA, seed).await;
+    let registry = builtin_registry();
+
+    let report = import(&store, &blobs, &legacy, &import_options(), &registry)
+        .await
+        .unwrap();
+    assert_eq!(report.total_unmapped(), 0, "{report:?}");
+
+    let source = store
+        .sources()
+        .by_provider_ext("royalroad", "9")
+        .await
+        .unwrap()
+        .unwrap();
+    let chapters = store.chapters().list_for_source(source.id).await.unwrap();
+    assert_eq!(chapters.len(), 2);
+    assert!(chapters.iter().all(|c| c.read_at.is_none()), "nothing read");
+    let mid = &chapters[1];
+    assert!(
+        mid.progress == 0.0,
+        "pixels are not a fraction: {}",
+        mid.progress
+    );
+    assert_eq!(mid.extras["legacy_scroll_px"], serde_json::json!(14738.5));
+    assert_eq!(mid.progress_origin, Some(ProgressOrigin::Legacy));
+    assert_eq!(
+        mid.progress_at,
+        Some(Timestamp::parse_rfc3339("2024-06-01T12:00:00Z").unwrap())
+    );
+    assert!(chapters[0].extras.get("legacy_scroll_px").is_none());
+
+    // The row's real value: which chapter the owner was in.
+    let wid = wf_core::ids::WorkId(store.sources().work_of(source.id).await.unwrap());
+    let lib = store.library().get(wid).await.unwrap().unwrap();
+    assert_eq!(lib.current_chapter_id, Some(mid.id));
+    assert!((lib.current_progress - 0.0).abs() < 1e-9);
+    assert_eq!(lib.unread_count, 2);
+    assert_eq!(lib.last_read_at, None, "nothing here says when they read");
+    let verification = verify(&store, Some(&blobs), &legacy, &import_options(), &registry)
+        .await
+        .unwrap();
+    assert!(verification.is_clean(), "{:?}", verification.mismatches);
+}
+
+/// The legacy per-engine poll interval was a Go duration under another
+/// name; it becomes the new engine's poll target, in milliseconds.
+#[test]
+fn legacy_poll_intervals_become_poll_targets() {
+    use wf_import::mapped_setting as map;
+    assert_eq!(
+        map("poll_interval:spacebattles", "10m"),
+        (
+            "poll_target_ms:spacebattles".to_owned(),
+            "600000".to_owned()
+        )
+    );
+    assert_eq!(map("poll_interval:ao3", "1h30m").1, "5400000".to_owned());
+    assert_eq!(map("poll_interval:x", "2.5h").1, "9000000".to_owned());
+    assert_eq!(map("poll_interval:x", "300ms").1, "300".to_owned());
+    assert_eq!(map("poll_interval:x", "90s").1, "90000".to_owned());
+    // Empty meant "the engine's default"; unreadable is not a duration.
+    // Both travel under the legacy prefix instead of becoming a target.
+    assert_eq!(
+        map("poll_interval:x", ""),
+        ("legacy:poll_interval:x".to_owned(), String::new())
+    );
+    assert_eq!(
+        map("poll_interval:x", "soon"),
+        ("legacy:poll_interval:x".to_owned(), "soon".to_owned())
+    );
+    assert_eq!(
+        map("poll_interval:x", "-5m"),
+        ("legacy:poll_interval:x".to_owned(), "-5m".to_owned())
+    );
+    assert_eq!(
+        wf_import::parse_go_duration("1500us"),
+        None,
+        "not a whole millisecond"
+    );
+    assert_eq!(wf_import::parse_go_duration("0"), None, "Go wants a unit");
+    // The other settings keep their name, or get the legacy prefix.
+    assert_eq!(
+        map("archive_all", "true"),
+        ("archive_all".to_owned(), "true".to_owned())
+    );
+    assert_eq!(
+        map("reader_settings", "{}"),
+        ("reader_settings".to_owned(), "{}".to_owned())
+    );
+    assert_eq!(
+        map("mystery_key", "v"),
+        ("legacy:mystery_key".to_owned(), "v".to_owned())
+    );
+}
+
+// ---------------------------------------------------------------------------
+// the Postgres legacy reader (runs when WFP_TEST_PG may create a database)
+// ---------------------------------------------------------------------------
+
+/// The legacy schema above, with the same rows written for Postgres.
+const PG_SEED: &str = "
+INSERT INTO users (id, username, password_hash) VALUES (1, 'owner', '$2b$10$abc');
+INSERT INTO series (id, title, author, source_url, provider_name, rating, status, summary,
+                    image_url, archive, created_at) VALUES
+    (1, 'Overlord', 'Author A', 'https://forums.spacebattles.com/threads/overlord.456789/',
+     'spacebattles', 7.5, 'binge', 'A summary', 'https://img.example/cover.jpg', TRUE,
+     '2023-01-02 09:00:00+00'),
+    (2, 'RR', 'Author B', 'https://www.royalroad.com/fiction/21220', 'royalroad',
+     -1, 'dropped', '', '', FALSE, '2023-02-03 10:00:00+00');
+INSERT INTO series_sources (id, series_id, provider_name, source_url, priority, is_primary,
+                            last_ok, last_fail, last_error, consecutive_fails, disabled,
+                            created_at) VALUES
+    (1, 1, 'spacebattles', 'https://forums.spacebattles.com/threads/overlord.456789/', 0, TRUE,
+     '2026-01-01 00:00:00+00', NULL, '', 0, FALSE, '2023-01-02 09:00:00+00');
+INSERT INTO chapters (id, series_id, title, url, published_at, is_read, preview_html,
+                      content_html, content_compressed, word_count, premium, created_at) VALUES
+    (10, 1, 'One', 'https://forums.spacebattles.com/threads/overlord.456789/#post-111111',
+     '2023-01-01 10:00:00+00', FALSE, '<p>pv</p>', {BODY}, TRUE, 1500, TRUE,
+     '2023-01-02 09:05:00+00'),
+    (11, 1, 'One', 'https://forums.spacebattles.com/posts/111111/',
+     '2023-01-01 10:00:00+00', FALSE, '', '', FALSE, 0, FALSE, '2023-06-01 09:05:00+00'),
+    (12, 1, 'Two', 'https://forums.spacebattles.com/threads/overlord.456789/#post-222222',
+     NULL, TRUE, '', '', FALSE, 0, FALSE, '2023-01-02 09:06:00+00'),
+    (13, 2, 'R1', 'https://www.royalroad.com/fiction/21220/chapter/301',
+     '2023-02-04 10:00:00+00', TRUE, '', '', FALSE, 900, FALSE, '2023-02-03 10:01:00+00');
+INSERT INTO chapter_images (id, chapter_id, url, data, content_type) VALUES
+    (1, 10, 'https://img.example/pic-a.png', {IMAGE}, 'image/png');
+INSERT INTO reading_progress (series_id, chapter_id, scroll_position, updated_at) VALUES
+    (1, 12, 14738.5, '2024-06-01 12:00:00+00');
+INSERT INTO provider_configs (provider_name, cookie_data, username, encrypted_password,
+                              login_tested, last_polled) VALUES
+    ('questionablequesting', 'k=v', 'reader', 'aabb', TRUE, '2026-02-02 02:02:02+00');
+INSERT INTO settings (key, value) VALUES
+    ('archive_all', 'true'), ('poll_interval:spacebattles', '10m');
+INSERT INTO api_tokens (id, user_id, token_hash, label, device_id, created_at, last_used_at,
+                        expires_at, revoked_at) VALUES
+    (1, 1, '$2b$10$token', 'phone', 'iPhone', '2025-01-01 00:00:00+00',
+     '2025-06-01 00:00:00+00', NULL, NULL);
+";
+
+/// … and for SQLite.
+const SQLITE_SEED: &str = "
+INSERT INTO users (id, username, password_hash) VALUES (1, 'owner', '$2b$10$abc');
+INSERT INTO series (id, title, author, source_url, provider_name, rating, status, summary,
+                    image_url, archive, created_at) VALUES
+    (1, 'Overlord', 'Author A', 'https://forums.spacebattles.com/threads/overlord.456789/',
+     'spacebattles', 7.5, 'binge', 'A summary', 'https://img.example/cover.jpg', 1,
+     '2023-01-02 09:00:00'),
+    (2, 'RR', 'Author B', 'https://www.royalroad.com/fiction/21220', 'royalroad',
+     -1, 'dropped', '', '', 0, '2023-02-03 10:00:00');
+INSERT INTO series_sources (id, series_id, provider_name, source_url, priority, is_primary,
+                            last_ok, last_fail, last_error, consecutive_fails, disabled,
+                            created_at) VALUES
+    (1, 1, 'spacebattles', 'https://forums.spacebattles.com/threads/overlord.456789/', 0, 1,
+     '2026-01-01 00:00:00', NULL, '', 0, 0, '2023-01-02 09:00:00');
+INSERT INTO chapters (id, series_id, title, url, published_at, is_read, preview_html,
+                      content_html, content_compressed, word_count, premium, created_at) VALUES
+    (10, 1, 'One', 'https://forums.spacebattles.com/threads/overlord.456789/#post-111111',
+     '2023-01-01 10:00:00', 0, '<p>pv</p>', {BODY}, 1, 1500, 1, '2023-01-02 09:05:00'),
+    (11, 1, 'One', 'https://forums.spacebattles.com/posts/111111/',
+     '2023-01-01 10:00:00', 0, '', '', 0, 0, 0, '2023-06-01 09:05:00'),
+    (12, 1, 'Two', 'https://forums.spacebattles.com/threads/overlord.456789/#post-222222',
+     NULL, 1, '', '', 0, 0, 0, '2023-01-02 09:06:00'),
+    (13, 2, 'R1', 'https://www.royalroad.com/fiction/21220/chapter/301',
+     '2023-02-04 10:00:00', 1, '', '', 0, 900, 0, '2023-02-03 10:01:00');
+INSERT INTO chapter_images (id, chapter_id, url, data, content_type) VALUES
+    (1, 10, 'https://img.example/pic-a.png', {IMAGE}, 'image/png');
+INSERT INTO reading_progress (series_id, chapter_id, scroll_position, updated_at) VALUES
+    (1, 12, 14738.5, '2024-06-01 12:00:00');
+INSERT INTO provider_configs (provider_name, cookie_data, username, encrypted_password,
+                              login_tested, last_polled) VALUES
+    ('questionablequesting', 'k=v', 'reader', 'aabb', 1, '2026-02-02 02:02:02');
+INSERT INTO settings (key, value) VALUES
+    ('archive_all', 'true'), ('poll_interval:spacebattles', '10m');
+INSERT INTO api_tokens (id, user_id, token_hash, label, device_id, created_at, last_used_at,
+                        expires_at, revoked_at) VALUES
+    (1, 1, '$2b$10$token', 'phone', 'iPhone', '2025-01-01 00:00:00',
+     '2025-06-01 00:00:00', NULL, NULL);
+";
+
+/// The Postgres reader sees exactly what the SQLite one sees on the same
+/// rows, and an import driven by it reconciles. Runs when `WFP_TEST_PG`
+/// points at a server where this test may create a throwaway database.
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn the_postgres_reader_sees_what_the_sqlite_one_sees() {
+    let Ok(base) = std::env::var("WFP_TEST_PG") else {
+        eprintln!("WFP_TEST_PG is not set: the Postgres legacy reader was not exercised");
+        return;
+    };
+    let base = base.trim().to_owned();
+    let (head, _) = base
+        .rsplit_once('/')
+        .expect("WFP_TEST_PG has a database name");
+    let name = "wfp_import_legacy_reader_test";
+    let admin = sqlx::PgPool::connect(&format!("{head}/postgres"))
+        .await
+        .expect("connect to the test server's maintenance database");
+    for statement in [
+        format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"),
+        format!("CREATE DATABASE {name}"),
+    ] {
+        // Without the right to create a database there is nothing to test.
+        if sqlx::query(sqlx::AssertSqlSafe(statement))
+            .execute(&admin)
+            .await
+            .is_err()
+        {
+            eprintln!("cannot create a database on the WFP_TEST_PG server: skipped");
+            admin.close().await;
+            return;
+        }
+    }
+    admin.close().await;
+
+    let body = gzip("<p>body</p>");
+    let image: [u8; 4] = [0x89, 0x50, 0x4E, 0x47];
+    let fill = |seed: &str, blob: &dyn Fn(&[u8]) -> String| {
+        seed.replace("{BODY}", &blob(&body))
+            .replace("{IMAGE}", &blob(&image))
+    };
+
+    // The legacy Postgres schema, verbatim from the Go program.
+    let legacy_url = format!("{head}/{name}");
+    let pool = sqlx::PgPool::connect(&legacy_url).await.unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(
+        include_str!("fixtures/legacy/schema.pg.sql").to_owned(),
+    ))
+    .execute(&pool)
+    .await
+    .expect("the legacy Postgres schema loads");
+    sqlx::raw_sql(sqlx::AssertSqlSafe(fill(PG_SEED, &|bytes| {
+        format!("'\\x{}'", hex_blob(bytes))
+    })))
+    .execute(&pool)
+    .await
+    .expect("the Postgres seed loads");
+    pool.close().await;
+
+    let sqlite_body = format!("x'{}'", hex_blob(&body));
+    let sqlite_image = format!("x'{}'", hex_blob(&image));
+    let sqlite_seed = SQLITE_SEED
+        .replace("{BODY}", &sqlite_body)
+        .replace("{IMAGE}", &sqlite_image);
+    let (sqlite, _dir) = legacy_db(SCHEMA, &sqlite_seed).await;
+
+    let from_postgres = wf_import::legacy::read_snapshot(&LegacyDb::Postgres(legacy_url.clone()))
+        .await
+        .unwrap();
+    let from_sqlite = wf_import::legacy::read_snapshot(&sqlite).await.unwrap();
+    assert_eq!(
+        from_postgres.layout.has_comics,
+        from_sqlite.layout.has_comics
+    );
+    assert_eq!(from_postgres.users, from_sqlite.users);
+    assert_eq!(from_postgres.series, from_sqlite.series);
+    assert_eq!(from_postgres.series_sources, from_sqlite.series_sources);
+    assert_eq!(from_postgres.chapters, from_sqlite.chapters);
+    assert_eq!(from_postgres.chapter_bodies, from_sqlite.chapter_bodies);
+    assert_eq!(from_postgres.chapter_images, from_sqlite.chapter_images);
+    assert_eq!(from_postgres.reading_progress, from_sqlite.reading_progress);
+    assert_eq!(from_postgres.provider_configs, from_sqlite.provider_configs);
+    assert_eq!(from_postgres.settings, from_sqlite.settings);
+    assert_eq!(from_postgres.api_tokens, from_sqlite.api_tokens);
+
+    // An import driven by the Postgres reader carries and reconciles.
+    let target_dir = tempfile::tempdir().unwrap();
+    let store = Store::open_sqlite(target_dir.path().join("target.db"))
+        .await
+        .unwrap();
+    store.migrate().await.unwrap();
+    let blobs_dir = tempfile::tempdir().unwrap();
+    let blobs = BlobStore::open(blobs_dir.path()).unwrap();
+    let legacy = LegacyDb::Postgres(legacy_url.clone());
+    let registry = builtin_registry();
+    let report = import(&store, &blobs, &legacy, &import_options(), &registry)
+        .await
+        .unwrap();
+    assert_eq!(report.total_unmapped(), 0, "{report:?}");
+    assert_eq!(report.legacy_backend, "postgres");
+    assert_eq!(report.entities["chapters"].merged_duplicates, 1);
+    let verification = verify(&store, Some(&blobs), &legacy, &import_options(), &registry)
+        .await
+        .unwrap();
+    assert!(verification.is_clean(), "{:?}", verification.mismatches);
+    let target = store
+        .settings()
+        .get("poll_target_ms:spacebattles")
+        .await
+        .unwrap();
+    assert_eq!(target.as_deref(), Some("600000"));
+    store.close().await;
+
+    let admin = sqlx::PgPool::connect(&format!("{head}/postgres"))
+        .await
+        .unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "DROP DATABASE IF EXISTS {name} WITH (FORCE)"
+    )))
+    .execute(&admin)
+    .await
+    .unwrap();
+    admin.close().await;
 }
 
 // ---------------------------------------------------------------------------

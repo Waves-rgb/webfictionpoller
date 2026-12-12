@@ -20,11 +20,18 @@
 //! union of legacy and target rows of a source, so merged series and
 //! re-runs agree with the legacy reader's `published_at ASC` order.
 //!
-//! Two small touch-ups use direct SQL through the store's public handle
-//! (`store_sql` below) because the facade has no setter for legacy health
-//! bookkeeping (`sources.health`, `last_error`, `last_ok_at`,
-//! `last_polled_at`, `consecutive_failures`) or for exact token stamps
-//! (`api_tokens.last_used_at`, `api_tokens.revoked_at`).
+//! The legacy app stored one chapter under several rows when a site offered
+//! it under several addresses (a forum post as `posts/N/` and as
+//! `threads/…#post-N`, a Royal Road chapter by its pretty and its short
+//! link). They collapse into one target chapter; the report counts them as
+//! merged duplicates rather than rows written, and a chapter counts as read
+//! only when every row carrying it was read.
+//!
+//! The legacy reader saved reading progress as a pixel offset into the
+//! chapter. That is not a fraction of anything this import can measure, so
+//! the chapter's progress stays `0`, the offset travels in the chapter's
+//! extras as `legacy_scroll_px`, and the row's real value — which chapter
+//! the owner was in, and when — becomes the work's continue-reading pointer.
 
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
@@ -40,13 +47,13 @@ use wf_core::time::Timestamp;
 use wf_core::{Error, Result};
 use wf_engine::Registry;
 use wf_store::{
-    Chapter, NewApiToken, NewChapter, NewPage, NewProviderConfig, NewSource, NewUser, NewWork,
-    PageState, ProgressOrigin, PublishStatus, Store,
+    Chapter, ImportSourceState, NewApiToken, NewChapter, NewPage, NewProviderConfig, NewSource,
+    NewUser, NewWork, PageState, ProgressOrigin, PublishStatus, Store,
 };
 
 use crate::legacy::{
-    LegacyChapterBody, LegacyChapterImage, LegacyComicChapter, LegacyComicPage, LegacySeries,
-    LegacySeriesSource, LegacySnapshot,
+    LegacyChapter, LegacyChapterBody, LegacyChapterImage, LegacyComicChapter, LegacyComicPage,
+    LegacySeries, LegacySeriesSource, LegacySnapshot,
 };
 use crate::options::Options;
 use crate::report::{ImportReport, Warning, WarningKind};
@@ -69,9 +76,11 @@ pub(crate) mod entity {
     pub const COMIC_READING_PROGRESS: &str = "comic_reading_progress";
 }
 
-/// Legacy settings keys the new system reads under their own name; anything
-/// else is carried under a `legacy:` prefix so no setting is dropped.
-const MAPPED_SETTING_PREFIXES: [&str; 3] = ["archive_all", "poll_interval:", "reader_settings"];
+/// Legacy settings keys the new system reads under the same name and value;
+/// anything else is carried under a `legacy:` prefix so no setting is
+/// dropped. (`poll_interval:<engine>` is read under another name and in
+/// another unit — see [`mapped_setting`].)
+const MAPPED_SETTING_PREFIXES: [&str; 2] = ["archive_all", "reader_settings"];
 
 /// Progress values imported from legacy reading positions are clamped just
 /// below finished so they never implicitly mark a chapter read: the legacy
@@ -119,6 +128,7 @@ struct KnownChapter {
     progress_at: Option<Timestamp>,
     progress_origin: Option<ProgressOrigin>,
     read_at: Option<Timestamp>,
+    word_count: Option<i64>,
 }
 
 impl KnownChapter {
@@ -132,6 +142,7 @@ impl KnownChapter {
             progress_at: row.progress_at,
             progress_origin: row.progress_origin,
             read_at: row.read_at,
+            word_count: row.word_count,
         }
     }
 }
@@ -258,15 +269,7 @@ impl<'a> Executor<'a> {
     /// A warning-free re-derivation of [`Executor::resolve_chapter_key`],
     /// including the raw-URL fallback (chapters already warned once).
     fn chapter_key_of(&self, url: &str) -> Option<String> {
-        if url.trim().is_empty() {
-            return None;
-        }
-        if let Ok(parsed) = Url::parse(url)
-            && let Some((_, key)) = self.ctx.registry.chapter_key(&parsed)
-        {
-            return Some(key);
-        }
-        Some(url.to_owned())
+        derived_key(self.ctx.registry, url)
     }
 
     async fn existing_source(
@@ -397,7 +400,9 @@ impl Executor<'_> {
                 .await
                 .map_err(|e| Executor::failed("issuing token", &e))?;
             if token.last_used_at.is_some() || token.revoked_at.is_some() {
-                store_sql::patch_token_stamps(store, id, token.last_used_at, token.revoked_at)
+                store
+                    .tokens()
+                    .set_stamps(id, token.last_used_at, token.revoked_at)
                     .await?;
             }
         }
@@ -473,19 +478,19 @@ impl Executor<'_> {
                 let entity = self.report.entity(entity::SETTINGS);
                 entity.rows_read += 1;
             }
-            let mapped = mapped_setting_key(key);
+            let (mapped, mapped_value) = mapped_setting(key, value);
             let Some(store) = self.ctx.store else {
                 self.report.entity(entity::SETTINGS).written += 1;
                 continue;
             };
-            if store.settings().get(&mapped).await?.as_deref() == Some(value.as_str()) {
+            if store.settings().get(&mapped).await?.as_deref() == Some(mapped_value.as_str()) {
                 self.report.entity(entity::SETTINGS).already_present += 1;
                 continue;
             }
             if !self.dry_run() {
                 store
                     .settings()
-                    .set(&mapped, value)
+                    .set(&mapped, &mapped_value)
                     .await
                     .map_err(|e| Executor::failed("writing setting", &e))?;
             }
@@ -496,15 +501,121 @@ impl Executor<'_> {
     }
 }
 
-/// Maps a legacy settings key: known keys keep their name, everything else is
-/// carried verbatim under a `legacy:` prefix.
+/// The key a legacy chapter URL denotes: the engine's derivation when one
+/// recognises the URL, otherwise the raw URL. `None` for no URL.
+///
+/// The same function serves the import and the verification, so the two can
+/// never disagree about which legacy rows are the same chapter.
+#[must_use]
+pub fn derived_key(registry: &Registry, url: &str) -> Option<String> {
+    if url.trim().is_empty() {
+        return None;
+    }
+    if let Ok(parsed) = Url::parse(url)
+        && let Some((_, key)) = registry.chapter_key(&parsed)
+    {
+        return Some(key);
+    }
+    Some(url.to_owned())
+}
+
+/// Maps a legacy setting onto the new model: the key the new system reads
+/// it under, and its value there.
+///
+/// The legacy per-engine poll interval (`poll_interval:<engine>`, a Go
+/// duration such as `30m` or `1h30m`) is the new `poll_target_ms:<engine>`
+/// in milliseconds. An empty or unreadable interval meant "the engine's
+/// default" and is carried under the `legacy:` prefix instead.
+#[must_use]
+pub fn mapped_setting(key: &str, value: &str) -> (String, String) {
+    if let Some(engine) = key.strip_prefix("poll_interval:") {
+        return match parse_go_duration(value) {
+            Some(millis) => (format!("poll_target_ms:{engine}"), millis.to_string()),
+            None => (legacy_setting_key(key), value.to_owned()),
+        };
+    }
+    (mapped_setting_key(key), value.to_owned())
+}
+
+/// The key a legacy setting is carried under when the new system does not
+/// read it: known keys keep their name, everything else gets a `legacy:`
+/// prefix.
 #[must_use]
 pub fn mapped_setting_key(key: &str) -> String {
     if MAPPED_SETTING_PREFIXES.iter().any(|p| key.starts_with(p)) {
         key.to_owned()
     } else {
-        format!("legacy:{key}")
+        legacy_setting_key(key)
     }
+}
+
+fn legacy_setting_key(key: &str) -> String {
+    format!("legacy:{key}")
+}
+
+/// Reads a Go duration (`h`, `m`, `s`, `ms`, `us`, `ns`; `1h30m`, `2.5h`,
+/// `300ms`) into whole milliseconds. `None` when it is not one, or not a
+/// whole millisecond (nothing polls at that resolution).
+#[must_use]
+pub fn parse_go_duration(text: &str) -> Option<u64> {
+    let text = text.trim();
+    let (negative, body) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text.strip_prefix('+').unwrap_or(text)),
+    };
+    if body.is_empty() {
+        return None;
+    }
+    // Counted in nanoseconds, the finest unit Go writes, so nothing is
+    // rounded before the end.
+    let mut nanos: u128 = 0;
+    let mut rest = body;
+    let mut units = 0;
+    while !rest.is_empty() {
+        let number_len = rest
+            .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+            .unwrap_or(rest.len());
+        let (number, tail) = rest.split_at(number_len);
+        let unit_len = tail
+            .find(|c: char| c.is_ascii_digit() || c == '.')
+            .unwrap_or(tail.len());
+        let (unit, tail) = tail.split_at(unit_len);
+        let unit_nanos: u128 = match unit {
+            "ns" => 1,
+            "us" | "µs" | "μs" => 1_000,
+            "ms" => 1_000_000,
+            "s" => 1_000_000_000,
+            "m" => 60_000_000_000,
+            "h" => 3_600_000_000_000,
+            _ => return None,
+        };
+        let (whole, fraction) = number.split_once('.').unwrap_or((number, ""));
+        if (whole.is_empty() && fraction.is_empty()) || fraction.len() > 18 {
+            return None;
+        }
+        let whole: u128 = if whole.is_empty() {
+            0
+        } else {
+            whole.parse().ok()?
+        };
+        let part: u128 = if fraction.is_empty() {
+            0
+        } else {
+            fraction.parse().ok()?
+        };
+        let scale = 10_u128.pow(u32::try_from(fraction.len()).ok()?);
+        let value = whole
+            .checked_mul(unit_nanos)?
+            .checked_add(part.checked_mul(unit_nanos)? / scale)?;
+        nanos = nanos.checked_add(value)?;
+        units += 1;
+        rest = tail;
+    }
+    let millis = nanos / 1_000_000;
+    if units == 0 || (negative && nanos != 0) || !nanos.is_multiple_of(1_000_000) {
+        return None;
+    }
+    u64::try_from(millis).ok()
 }
 
 // ---------------------------------------------------------------------------
@@ -617,7 +728,7 @@ impl Executor<'_> {
         if fresh && self.dry_run() {
             // Planned work: the dependent rows have no ids yet, so count them
             // as would-write without further checks.
-            self.count_series_dependents(series.id);
+            self.count_series_dependents(series);
             return Ok(());
         }
         self.import_series_chapters(series, source_id).await
@@ -625,51 +736,69 @@ impl Executor<'_> {
 
     /// Dry-run counting for a series whose work would be newly created:
     /// chapters, content bodies, images and progress, all would-write.
-    fn count_series_dependents(&mut self, series_id: i64) {
-        let chapters: Vec<crate::legacy::LegacyChapter> = self
-            .snapshot
-            .chapters_of(series_id)
+    fn count_series_dependents(&mut self, series: &LegacySeries) {
+        let snapshot = self.snapshot;
+        let ordered: Vec<LegacyChapter> = snapshot
+            .chapters_of(series.id)
             .into_iter()
             .cloned()
             .collect();
+        let plan = self.plan_chapters(series, &ordered, &HashMap::new());
         {
             let entity = self.report.entity(entity::CHAPTERS);
-            entity.rows_read += chapters.len() as u64;
-            entity.written += chapters.len() as u64;
+            entity.rows_read += ordered.len() as u64;
+            entity.written += plan.batch.len() as u64;
+            entity.merged_duplicates += plan.merged;
         }
-        let ids: HashSet<i64> = chapters.iter().map(|c| c.id).collect();
+        let ids: HashSet<i64> = ordered.iter().map(|c| c.id).collect();
+        let with_body: HashSet<i64> = snapshot
+            .chapter_bodies
+            .iter()
+            .map(|b| b.chapter_id)
+            .filter(|id| ids.contains(id))
+            .collect();
         {
-            let bodies = self
-                .snapshot
-                .chapter_bodies
-                .iter()
-                .filter(|b| ids.contains(&b.chapter_id))
-                .count();
             let entity = self.report.entity(entity::CHAPTER_CONTENT);
-            entity.rows_read += bodies as u64;
-            entity.written += bodies as u64;
+            for rows in plan.rows.values() {
+                let bodies = rows.iter().filter(|id| with_body.contains(*id)).count();
+                if bodies > 0 {
+                    entity.rows_read += bodies as u64;
+                    entity.written += 1;
+                    entity.merged_duplicates += (bodies - 1) as u64;
+                }
+            }
         }
         {
-            let images = self
-                .snapshot
-                .chapter_images
-                .iter()
-                .filter(|img| ids.contains(&img.chapter_id))
-                .count();
+            let mut seen = HashSet::new();
+            let mut rows_read = 0_u64;
+            let mut written = 0_u64;
+            for chapter in &ordered {
+                let key = self.chapter_key_of(&chapter.url);
+                for image in snapshot
+                    .chapter_images
+                    .iter()
+                    .filter(|img| img.chapter_id == chapter.id)
+                {
+                    rows_read += 1;
+                    if seen.insert((key.clone(), image.url.clone())) {
+                        written += 1;
+                    }
+                }
+            }
             let entity = self.report.entity(entity::CHAPTER_IMAGES);
-            entity.rows_read += images as u64;
-            entity.written += images as u64;
+            entity.rows_read += rows_read;
+            entity.written += written;
+            entity.merged_duplicates += rows_read - written;
         }
-        if self.snapshot.layout.has_reading_progress {
-            let progress = self
-                .snapshot
+        if snapshot.layout.has_reading_progress
+            && snapshot
                 .reading_progress
                 .iter()
-                .filter(|p| p.series_id == series_id)
-                .count();
+                .any(|p| p.series_id == series.id)
+        {
             let entity = self.report.entity(entity::READING_PROGRESS);
-            entity.rows_read += progress as u64;
-            entity.written += progress as u64;
+            entity.rows_read += 1;
+            entity.written += 1;
         }
     }
 
@@ -797,7 +926,7 @@ impl Executor<'_> {
             .map_err(|e| Executor::failed("inserting source", &e))?;
         self.report.entity(entity::SERIES_SOURCES).written += 1;
         if let Some(row) = row {
-            self.apply_source_health(id, row, None).await?;
+            self.apply_source_health(id, row).await?;
         }
         Ok(id)
     }
@@ -821,20 +950,10 @@ impl Executor<'_> {
                 entity.rows_read += 1;
             }
             if Some(row.id) == primary_row_id {
-                // Written (or found) as the primary already; only its health
-                // state needs applying to the target row. On a re-run the row
-                // predates this run, so it counts as already present.
+                // Written (or found) as the primary already. On a re-run the
+                // row predates this run, so it counts as already present.
                 if !fresh {
                     self.report.entity(entity::SERIES_SOURCES).already_present += 1;
-                }
-                let identity =
-                    self.resolve_source(&row.provider_name, &row.source_url, &row.source_url);
-                if let Some(existing) = self
-                    .existing_source(&identity.provider, &identity.ext_id)
-                    .await?
-                {
-                    self.apply_source_health(existing.id, row, Some(&existing))
-                        .await?;
                 }
                 continue;
             }
@@ -864,10 +983,8 @@ impl Executor<'_> {
                 .existing_source(&identity.provider, &identity.ext_id)
                 .await?;
             match existing {
-                Some(source) => {
+                Some(_) => {
                     self.report.entity(entity::SERIES_SOURCES).already_present += 1;
-                    self.apply_source_health(source.id, row, Some(&source))
-                        .await?;
                 }
                 None if self.dry_run() => {
                     self.report.entity(entity::SERIES_SOURCES).written += 1;
@@ -896,69 +1013,114 @@ impl Executor<'_> {
                         .await
                         .map_err(|e| Executor::failed("inserting alternate source", &e))?;
                     self.report.entity(entity::SERIES_SOURCES).written += 1;
-                    self.apply_source_health(id, row, None).await?;
+                    self.apply_source_health(id, row).await?;
                 }
             }
         }
         Ok(())
     }
 
-    /// Applies the legacy failover health state to a source row, skipping the
-    /// write when the target already holds exactly these values.
-    async fn apply_source_health(
-        &mut self,
-        id: SourceId,
-        row: &LegacySeriesSource,
-        existing: Option<&wf_store::Source>,
-    ) -> Result<()> {
-        let health = if row.consecutive_fails > 0 {
-            SourceHealth::Error
-        } else {
-            SourceHealth::Ok
-        };
-        let last_polled_at = row.last_ok.max(row.last_fail);
-        if let Some(existing) = existing {
-            let same = existing.health == health
-                && existing.last_error == row.last_error
-                && existing.last_ok_at == row.last_ok
-                && existing.last_polled_at == last_polled_at
-                && existing.consecutive_failures == row.consecutive_fails;
-            if same {
-                return Ok(());
-            }
-        }
+    /// Restores the legacy failover health state on a source this run just
+    /// created. A source that already exists is left alone: by now its
+    /// bookkeeping is this instance's own, from polls it made since.
+    async fn apply_source_health(&self, id: SourceId, row: &LegacySeriesSource) -> Result<()> {
         if self.dry_run() {
             return Ok(());
         }
-        store_sql::patch_source_health(
-            self.store()?,
-            id,
-            health,
-            &row.last_error,
-            row.last_ok,
-            last_polled_at,
-            row.consecutive_fails,
-        )
-        .await
+        self.store()?
+            .sources()
+            .apply_import_state(
+                id,
+                &ImportSourceState {
+                    health: if row.consecutive_fails > 0 {
+                        SourceHealth::Error
+                    } else {
+                        SourceHealth::Ok
+                    },
+                    last_error: row.last_error.clone(),
+                    last_ok_at: row.last_ok,
+                    last_polled_at: row.last_ok.max(row.last_fail),
+                    consecutive_failures: row.consecutive_fails,
+                },
+                self.now,
+            )
+            .await
     }
 
     /// Imports the series' chapters (batched upsert), their archived content
     /// and inline images, the read flags, and the reading-progress row.
-    // One cohesive per-series pipeline; splitting it would scatter the
-    // entity bookkeeping across artificial helpers.
-    #[allow(clippy::too_many_lines)]
     async fn import_series_chapters(
         &mut self,
         series: &LegacySeries,
         source_id: SourceId,
     ) -> Result<()> {
-        let ordered: Vec<crate::legacy::LegacyChapter> = self
-            .snapshot
+        let snapshot = self.snapshot;
+        let ordered: Vec<LegacyChapter> = snapshot
             .chapters_of(series.id)
             .into_iter()
             .cloned()
             .collect();
         let known = self.known_chapters(source_id).await?;
+        let plan = self.plan_chapters(series, &ordered, &known);
+        {
+            let entity = self.report.entity(entity::CHAPTERS);
+            entity.rows_read += ordered.len() as u64;
+            entity.already_present += plan.present;
+            entity.merged_duplicates += plan.merged;
+        }
+        let dry = self.dry_run();
+        if dry {
+            let entity = self.report.entity(entity::CHAPTERS);
+            entity.written += plan.batch.len() as u64;
+        } else if !plan.batch.is_empty() {
+            let inserted = self
+                .store()?
+                .chapters()
+                .upsert_batch(source_id, &plan.batch, self.now)
+                .await
+                .map_err(|e| Executor::failed("upserting chapter batch", &e))?;
+            let entity = self.report.entity(entity::CHAPTERS);
+            entity.written += inserted.len() as u64 + plan.reordered;
+        }
+
+        // The authoritative key -> row map (includes rows this run inserted).
+        let known = if plan.batch.is_empty() || dry {
+            known
+        } else {
+            self.known_chapters(source_id).await?
+        };
+        for chapter in &ordered {
+            if let Some(key) = self.chapter_key_of(&chapter.url)
+                && let Some(row) = known.get(&key)
+            {
+                self.ids.chapters.insert(chapter.id, row.id);
+            }
+        }
+
+        self.import_series_content(series, &ordered, &known).await?;
+        self.import_series_images(&ordered, &known).await?;
+        let work_id = self.ids.works.get(&series.id).copied();
+        self.import_series_read_state(work_id, &plan, &known)
+            .await?;
+        self.import_series_progress(series, &plan, &known).await
+    }
+
+    /// What one legacy series' chapters become on the target.
+    ///
+    /// A legacy chapter is one target chapter per engine-derived key. The
+    /// legacy app stored the same chapter more than once when a site offered
+    /// it under two addresses (a forum post as `posts/N/` and again as
+    /// `threads/…#post-N`; a Royal Road chapter by its pretty and its short
+    /// link), so rows that name a chapter another row brought are counted as
+    /// merged, not lost: the earliest row lends the chapter its address.
+    #[allow(clippy::too_many_lines)]
+    fn plan_chapters(
+        &mut self,
+        series: &LegacySeries,
+        ordered: &[LegacyChapter],
+        known: &HashMap<String, KnownChapter>,
+    ) -> ChapterPlan {
+        let snapshot = self.snapshot;
 
         // Reading order over the union of legacy rows and target rows, so
         // merged series and re-runs assign consistent `ord`s: rank in
@@ -967,7 +1129,7 @@ impl Executor<'_> {
             .iter()
             .map(|(key, row)| (row.published_at, key.clone()))
             .collect();
-        for chapter in &ordered {
+        for chapter in ordered {
             if let Some(key) = self.chapter_key_of(&chapter.url) {
                 entries.push((chapter.published_at, key));
             }
@@ -980,10 +1142,19 @@ impl Executor<'_> {
             .map(|(i, (_, key))| (key, i64::try_from(i).unwrap_or(i64::MAX)))
             .collect();
 
-        // 1. Chapter rows: everything new, plus known rows whose ord moved.
-        let mut batch: Vec<NewChapter> = Vec::with_capacity(ordered.len());
-        let mut present = 0_u64;
-        for chapter in &ordered {
+        // The legacy reader saved a pixel offset into the chapter (its
+        // `scrollTop`), which is not a fraction of anything this import can
+        // measure: the number rides along for the new reader to honour once.
+        let legacy_scroll_px = snapshot
+            .reading_progress
+            .iter()
+            .find(|p| snapshot.layout.has_reading_progress && p.series_id == series.id)
+            .filter(|p| p.scroll_position > 0.0)
+            .map(|p| (p.chapter_id, p.scroll_position));
+
+        let mut plan = ChapterPlan::default();
+        let mut placed: HashMap<String, Placement> = HashMap::new();
+        for chapter in ordered {
             let key = if let Some(key) =
                 self.resolve_chapter_key(entity::CHAPTERS, chapter.id, &chapter.url)
             {
@@ -997,7 +1168,22 @@ impl Executor<'_> {
                 );
                 format!("legacy:{}", chapter.id)
             };
+            plan.rows.entry(key.clone()).or_default().push(chapter.id);
+            plan.all_read
+                .entry(key.clone())
+                .and_modify(|read| *read &= chapter.is_read)
+                .or_insert(chapter.is_read);
             let ord = ords.get(&key).copied().unwrap_or(i64::MAX);
+            if let Some(placement) = placed.get(&key) {
+                plan.merged += 1;
+                if let Placement::Batch(index) = placement
+                    && plan.batch[*index].word_count.is_none()
+                    && chapter.word_count > 0
+                {
+                    plan.batch[*index].word_count = Some(chapter.word_count);
+                }
+                continue;
+            }
             let mut extras = serde_json::Map::new();
             extras.insert("legacy_id".to_owned(), json!(chapter.id));
             if chapter.premium {
@@ -1006,14 +1192,13 @@ impl Executor<'_> {
             if !chapter.preview_html.is_empty() {
                 extras.insert("preview_html".to_owned(), json!(chapter.preview_html));
             }
-            if let Some(row) = known.get(&key)
-                && row.ord == ord
+            if let Some((chapter_id, px)) = legacy_scroll_px
+                && chapter_id == chapter.id
             {
-                present += 1;
-                continue;
+                extras.insert("legacy_scroll_px".to_owned(), json!(px));
             }
-            batch.push(NewChapter {
-                ch_key: key,
+            let row = NewChapter {
+                ch_key: key.clone(),
                 url: Some(chapter.url.clone()),
                 title: Some(chapter.title.clone()),
                 ch_number: None,
@@ -1025,108 +1210,106 @@ impl Executor<'_> {
                 extras: Value::Object(extras),
                 first_seen_at: chapter.created_at.unwrap_or(self.now),
                 is_backlog: true,
-            });
-        }
-        let dry = self.dry_run();
-        {
-            let entity = self.report.entity(entity::CHAPTERS);
-            entity.rows_read += ordered.len() as u64;
-            entity.already_present += present;
-            if dry {
-                entity.written += batch.len() as u64;
-            }
-        }
-        if !batch.is_empty() && !dry {
-            let inserted = self
-                .store()?
-                .chapters()
-                .upsert_batch(source_id, &batch, self.now)
-                .await
-                .map_err(|e| Executor::failed("upserting chapter batch", &e))?;
-            self.report.entity(entity::CHAPTERS).written += inserted.len() as u64;
-        }
-
-        // The authoritative key -> row map (includes rows this run inserted).
-        let known = if batch.is_empty() || self.dry_run() {
-            known
-        } else {
-            self.known_chapters(source_id).await?
-        };
-        for chapter in &ordered {
-            if let Some(key) = self.chapter_key_of(&chapter.url)
-                && let Some(row) = known.get(&key)
+            };
+            if known
+                .get(&key)
+                .is_some_and(|known_row| known_row.ord == ord)
             {
-                self.ids.chapters.insert(chapter.id, row.id);
+                plan.present += 1;
+                placed.insert(key, Placement::Present);
+            } else {
+                if known.contains_key(&key) {
+                    plan.reordered += 1;
+                }
+                placed.insert(key, Placement::Batch(plan.batch.len()));
+                plan.batch.push(row);
             }
         }
-
-        // 2. Archived content; 3. inline images; 4. read state; 5. progress.
-        self.import_series_content(series, &ordered, &known).await?;
-        self.import_series_images(&ordered, &known).await?;
-        self.import_series_read_state(&ordered, &known).await?;
-        self.import_series_progress(series, &known).await
+        plan
     }
 
-    /// Decodes, sanitises and stores archived chapter bodies.
+    /// Decodes, sanitises and stores archived chapter bodies. Of several
+    /// archived copies of one chapter the first is kept, deterministically.
     #[allow(clippy::too_many_lines)]
     async fn import_series_content(
         &mut self,
         series: &LegacySeries,
-        ordered: &[crate::legacy::LegacyChapter],
+        ordered: &[LegacyChapter],
         known: &HashMap<String, KnownChapter>,
     ) -> Result<()> {
-        let wanted: HashSet<i64> = ordered.iter().map(|c| c.id).collect();
-        let bodies: Vec<LegacyChapterBody> = self
-            .snapshot
+        let snapshot = self.snapshot;
+        let ids: HashSet<i64> = ordered.iter().map(|c| c.id).collect();
+        let bodies: HashMap<i64, &LegacyChapterBody> = snapshot
             .chapter_bodies
             .iter()
-            .filter(|b| wanted.contains(&b.chapter_id))
-            .cloned()
+            .filter(|b| ids.contains(&b.chapter_id))
+            .map(|b| (b.chapter_id, b))
             .collect();
-        for body in &bodies {
-            let chapter = ordered.iter().find(|c| c.id == body.chapter_id);
-            let Some(chapter) = chapter else { continue };
+        let mut kept = HashSet::new();
+        for chapter in ordered {
+            let Some(body) = bodies.get(&chapter.id) else {
+                continue;
+            };
             {
                 let entity = self.report.entity(entity::CHAPTER_CONTENT);
                 entity.rows_read += 1;
             }
             let Some(key) = self.chapter_key_of(&chapter.url) else {
-                let entity = self.report.entity(entity::CHAPTER_CONTENT);
-                entity.unmapped_row(chapter.id, "chapter has no URL to key its content");
+                self.report
+                    .entity(entity::CHAPTER_CONTENT)
+                    .unmapped_row(chapter.id, "chapter has no URL to key its content");
                 continue;
             };
-            let Some(row) = known.get(&key) else {
-                let entity = self.report.entity(entity::CHAPTER_CONTENT);
-                entity.unmapped_row(
-                    chapter.id,
-                    "its chapter row did not import, so the content cannot attach",
-                );
+            if !kept.insert(key.clone()) {
+                // A second archived copy of a chapter another row brought.
+                self.report
+                    .entity(entity::CHAPTER_CONTENT)
+                    .merged_duplicates += 1;
                 continue;
-            };
+            }
             let base_url = Url::parse(&chapter.url)
                 .or_else(|_| Url::parse(&series.source_url))
                 .map_err(|e| Error::InvalidInput(format!("chapter URL: {e}")))?;
             let html = self.decode_body(body, chapter.id);
             let cleaned = clean_chapter_html(&html, &base_url);
-            // The stored word count wins when the legacy archiver measured
-            // one; otherwise the sanitiser's count is exact for this body.
-            let word_count = if chapter.word_count > 0 {
-                chapter.word_count
-            } else {
-                i64::from(cleaned.word_count)
-            };
+            let bytes = cleaned.html.into_bytes();
             if self.dry_run() {
-                self.report.entity(entity::CHAPTER_CONTENT).written += 1;
+                // What the stored body would be keyed, without storing it.
+                let present = known.get(&key).is_some_and(|row| {
+                    BlobStore::key_of(BlobKind::Text, &bytes).ok().as_deref()
+                        == row.content_key.as_deref()
+                });
+                let entity = self.report.entity(entity::CHAPTER_CONTENT);
+                if present {
+                    entity.already_present += 1;
+                } else {
+                    entity.written += 1;
+                }
                 continue;
             }
-            let Some(blobs) = self.ctx.blobs else {
+            let Some(row) = known.get(&key) else {
+                self.report.entity(entity::CHAPTER_CONTENT).unmapped_row(
+                    chapter.id,
+                    "its chapter row did not import, so the content cannot attach",
+                );
                 continue;
             };
+            // The stored word count wins when the legacy archiver measured
+            // one (on this row or a merged twin); otherwise the sanitiser's
+            // count is exact for this body.
+            let word_count = row
+                .word_count
+                .filter(|count| *count > 0)
+                .unwrap_or(i64::from(cleaned.word_count));
+            let blobs = self
+                .ctx
+                .blobs
+                .ok_or_else(|| Error::Other("storing content needs the blob store".to_owned()))?;
             let reference = blobs
                 .put_async(
                     BlobKind::Text,
                     "text/html",
-                    cleaned.html.into_bytes(),
+                    bytes,
                     BlobMeta::from([
                         ("legacy_series_id", series.id.to_string()),
                         ("legacy_chapter_id", chapter.id.to_string()),
@@ -1183,9 +1366,10 @@ impl Executor<'_> {
     #[allow(clippy::too_many_lines)]
     async fn import_series_images(
         &mut self,
-        ordered: &[crate::legacy::LegacyChapter],
+        ordered: &[LegacyChapter],
         known: &HashMap<String, KnownChapter>,
     ) -> Result<()> {
+        let snapshot = self.snapshot;
         // Group the legacy rows by their target chapter first.
         let mut grouped: Vec<(ChapterId, Vec<LegacyChapterImage>)> = Vec::new();
         for chapter in ordered {
@@ -1195,8 +1379,7 @@ impl Executor<'_> {
             let Some(row) = known.get(&key) else {
                 continue;
             };
-            let mine: Vec<LegacyChapterImage> = self
-                .snapshot
+            let mine: Vec<LegacyChapterImage> = snapshot
                 .chapter_images
                 .iter()
                 .filter(|img| img.chapter_id == chapter.id)
@@ -1212,18 +1395,15 @@ impl Executor<'_> {
         }
         for (chapter_id, mut rows) in grouped {
             rows.sort_by(|a, b| a.url.cmp(&b.url));
+            let before = rows.len();
             let mut seen = HashSet::new();
             rows.retain(|row| seen.insert(row.url.clone()));
-            let existing = if self.dry_run() {
-                Vec::new()
-            } else {
-                self.store()?.pages().list(chapter_id).await?
-            };
+            let entity = self.report.entity(entity::CHAPTER_IMAGES);
+            entity.rows_read += rows.len() as u64;
+            entity.merged_duplicates += (before - rows.len()) as u64;
+            // Reading the target is what makes a dry run's counts true.
+            let existing = self.store()?.pages().list(chapter_id).await?;
             for (index, image) in rows.iter().enumerate() {
-                {
-                    let entity = self.report.entity(entity::CHAPTER_IMAGES);
-                    entity.rows_read += 1;
-                }
                 let page_index = i64::try_from(index).unwrap_or(i64::MAX);
                 let blob_key = if let Ok(url) = Url::parse(&image.url) {
                     image_key(&url)
@@ -1285,23 +1465,28 @@ impl Executor<'_> {
         Ok(())
     }
 
-    /// Marks the legacy-read chapters read (`progress 1`, origin `legacy`) in
-    /// one call per series; chapters already read on the target are left
-    /// untouched and nothing unread is marked read implicitly.
+    /// Marks the legacy-read chapters read (`progress 1`, origin `legacy`)
+    /// in one call per series. A chapter the legacy app held under several
+    /// rows is read only when every one of them was: a row left unread is
+    /// the one the owner still has queued. Chapters already read on the
+    /// target are left untouched and nothing else is marked read.
+    ///
+    /// Marking stamps the work as read *now*, and now is not when the owner
+    /// read anything: the legacy schema kept bare flags. The date is cleared
+    /// again here, and only a legacy progress row (which does date their
+    /// reading) puts one back.
     async fn import_series_read_state(
         &mut self,
-        ordered: &[crate::legacy::LegacyChapter],
+        work_id: Option<WorkId>,
+        plan: &ChapterPlan,
         known: &HashMap<String, KnownChapter>,
     ) -> Result<()> {
         let mut to_mark: Vec<ChapterId> = Vec::new();
-        for chapter in ordered {
-            if !chapter.is_read {
+        for (key, all_read) in &plan.all_read {
+            if !all_read {
                 continue;
             }
-            let Some(key) = self.chapter_key_of(&chapter.url) else {
-                continue;
-            };
-            if let Some(row) = known.get(&key)
+            if let Some(row) = known.get(key)
                 && row.read_at.is_none()
             {
                 to_mark.push(row.id);
@@ -1320,14 +1505,29 @@ impl Executor<'_> {
                 self.now,
             )
             .await
-            .map_err(|e| Executor::failed("marking read state", &e))
+            .map_err(|e| Executor::failed("marking read state", &e))?;
+        if let Some(work_id) = work_id {
+            self.store()?
+                .library()
+                .set_last_read_at(work_id, None, self.now)
+                .await
+                .map_err(|e| Executor::failed("clearing the read date", &e))?;
+        }
+        Ok(())
     }
 
-    /// Applies the legacy reading-progress row (one per series): the furthest
-    /// chapter, the fractional scroll, and the legacy timestamp.
+    /// Applies the legacy reading-progress row (one per series): it names the
+    /// chapter the owner was in, which becomes the work's continue-reading
+    /// pointer, and — for a chapter they had read — when they read it.
+    ///
+    /// The legacy `scroll_position` is a pixel offset, not a fraction of the
+    /// chapter, so it sets no progress here: the fraction stays `0` and the
+    /// offset travels in the chapter's extras as `legacy_scroll_px` (see
+    /// [`Executor::plan_chapters`]).
     async fn import_series_progress(
         &mut self,
         series: &LegacySeries,
+        plan: &ChapterPlan,
         known: &HashMap<String, KnownChapter>,
     ) -> Result<()> {
         if !self.snapshot.layout.has_reading_progress {
@@ -1346,34 +1546,30 @@ impl Executor<'_> {
             let entity = self.report.entity(entity::READING_PROGRESS);
             entity.rows_read += 1;
         }
-        let chapter_id = self
-            .ids
-            .chapters
-            .get(&progress.chapter_id)
-            .copied()
-            .or_else(|| {
-                self.snapshot
-                    .chapters
-                    .iter()
-                    .find(|c| c.id == progress.chapter_id)
-                    .and_then(|c| self.chapter_key_of(&c.url))
-                    .and_then(|key| known.get(&key).map(|row| row.id))
-            });
-        let Some(chapter_id) = chapter_id else {
-            let entity = self.report.entity(entity::READING_PROGRESS);
-            entity.unmapped_row(
+        let key = plan
+            .rows
+            .iter()
+            .find(|(_, rows)| rows.contains(&progress.chapter_id))
+            .map(|(key, _)| key);
+        let Some(key) = key else {
+            self.report.entity(entity::READING_PROGRESS).unmapped_row(
                 progress.chapter_id,
-                "reading progress references a chapter that did not import",
+                "reading progress references a chapter this series does not hold",
             );
             return Ok(());
         };
-        // Clamped below finished so the scroll never implicitly marks read.
-        let scroll = progress.scroll_position.clamp(0.0, MAX_IMPORTED_PROGRESS);
         let at = progress.updated_at.unwrap_or(self.now);
-        if let Some(row) = known.values().find(|row| row.id == chapter_id)
+        // A chapter the owner had finished carries the legacy timestamp as
+        // the time it was read (the legacy schema kept no other).
+        let read_at = plan
+            .all_read
+            .get(key)
+            .copied()
+            .unwrap_or(false)
+            .then_some(at);
+        if let Some(row) = known.get(key)
             && row.progress_origin == Some(ProgressOrigin::Legacy)
             && row.progress_at == Some(at)
-            && (row.progress - scroll).abs() < 1e-9
         {
             self.report.entity(entity::READING_PROGRESS).already_present += 1;
             return Ok(());
@@ -1382,14 +1578,48 @@ impl Executor<'_> {
             self.report.entity(entity::READING_PROGRESS).written += 1;
             return Ok(());
         }
+        let Some(row) = known.get(key) else {
+            self.report.entity(entity::READING_PROGRESS).unmapped_row(
+                progress.chapter_id,
+                "reading progress references a chapter that did not import",
+            );
+            return Ok(());
+        };
         self.store()?
             .progress()
-            .set_progress(&[chapter_id], scroll, None, ProgressOrigin::Legacy, at)
+            .set_progress(&[row.id], 0.0, read_at, ProgressOrigin::Legacy, at)
             .await
             .map_err(|e| Executor::failed("applying reading progress", &e))?;
         self.report.entity(entity::READING_PROGRESS).written += 1;
         Ok(())
     }
+}
+
+/// What one legacy series' chapters become on the target.
+#[derive(Debug, Default)]
+struct ChapterPlan {
+    /// The rows to insert, plus known rows whose position moved: one per
+    /// distinct chapter key.
+    batch: Vec<NewChapter>,
+    /// Legacy chapters already on the target at their final position.
+    present: u64,
+    /// Known chapters whose position moved and only need re-ordering.
+    reordered: u64,
+    /// Legacy rows that named a chapter another row had brought.
+    merged: u64,
+    /// Per chapter key: whether every legacy row carrying it is read.
+    all_read: HashMap<String, bool>,
+    /// Per chapter key: the legacy chapter ids carrying it, in reading order.
+    rows: HashMap<String, Vec<i64>>,
+}
+
+/// Where a chapter key's row lives in a [`ChapterPlan`].
+#[derive(Debug, Clone, Copy)]
+enum Placement {
+    /// In the batch, at this index.
+    Batch(usize),
+    /// Already on the target at its final position.
+    Present,
 }
 
 // ---------------------------------------------------------------------------
@@ -1753,11 +1983,8 @@ impl Executor<'_> {
             rows.sort_by_key(|p| p.page_index);
             let mut seen = HashSet::new();
             rows.retain(|p| seen.insert(p.page_index));
-            let existing = if self.dry_run() {
-                Vec::new()
-            } else {
-                self.store()?.pages().list(chapter_id).await?
-            };
+            // Reading the target is what makes a dry run's counts true.
+            let existing = self.store()?.pages().list(chapter_id).await?;
             for page in &rows {
                 {
                     let entity = self.report.entity(entity::COMIC_PAGES);
@@ -2022,105 +2249,4 @@ impl PageBytes {
 struct ResolvedPage {
     blob_key: String,
     bytes: PageBytes,
-}
-
-// ---------------------------------------------------------------------------
-// direct-SQL touch-ups (the store facade has no setter for these)
-// ---------------------------------------------------------------------------
-
-/// Small targeted UPDATEs that the `wf-store` facade cannot express yet. Each
-/// is idempotent by value, so re-runs skip them via the comparisons above.
-pub(crate) mod store_sql {
-    use wf_core::ids::SourceId;
-    use wf_core::kinds::SourceHealth;
-    use wf_core::time::Timestamp;
-    use wf_core::{Error, Result};
-    use wf_store::Store;
-
-    /// Applies legacy source health: classified health, last error, last ok,
-    /// last attempt (max of ok/fail) and the consecutive-failure count.
-    ///
-    /// Needs a `wf-store` setter (e.g. `sources.apply_import_state`) to go
-    /// away; see the crate documentation.
-    pub(crate) async fn patch_source_health(
-        store: &Store,
-        id: SourceId,
-        health: SourceHealth,
-        last_error: &str,
-        last_ok_at: Option<Timestamp>,
-        last_polled_at: Option<Timestamp>,
-        consecutive_failures: i64,
-    ) -> Result<()> {
-        let err = |e: sqlx::Error| Error::Storage(format!("patching source health: {e}"));
-        match store {
-            Store::Sqlite(pool) => {
-                sqlx::query(
-                    "UPDATE sources SET health = ?, last_error = ?, last_ok_at = ?, \
-                     last_polled_at = ?, consecutive_failures = ?, updated_at = ? \
-                     WHERE id = ?",
-                )
-                .bind(health.as_str())
-                .bind(last_error)
-                .bind(last_ok_at.map(Timestamp::as_micros))
-                .bind(last_polled_at.map(Timestamp::as_micros))
-                .bind(consecutive_failures)
-                .bind(Timestamp::now().as_micros())
-                .bind(id.0)
-                .execute(pool)
-                .await
-                .map_err(err)?;
-            }
-            Store::Postgres(pool) => {
-                sqlx::query(
-                    "UPDATE sources SET health = $1, last_error = $2, last_ok_at = $3, \
-                     last_polled_at = $4, consecutive_failures = $5, updated_at = $6 \
-                     WHERE id = $7",
-                )
-                .bind(health.as_str())
-                .bind(last_error)
-                .bind(last_ok_at.map(Timestamp::as_micros))
-                .bind(last_polled_at.map(Timestamp::as_micros))
-                .bind(consecutive_failures)
-                .bind(Timestamp::now().as_micros())
-                .bind(id.0)
-                .execute(pool)
-                .await
-                .map_err(err)?;
-            }
-        }
-        Ok(())
-    }
-
-    /// Restores exact legacy token stamps (`issue` cannot set them).
-    pub(crate) async fn patch_token_stamps(
-        store: &Store,
-        id: i64,
-        last_used_at: Option<Timestamp>,
-        revoked_at: Option<Timestamp>,
-    ) -> Result<()> {
-        let err = |e: sqlx::Error| Error::Storage(format!("patching token stamps: {e}"));
-        match store {
-            Store::Sqlite(pool) => {
-                sqlx::query("UPDATE api_tokens SET last_used_at = ?, revoked_at = ? WHERE id = ?")
-                    .bind(last_used_at.map(Timestamp::as_micros))
-                    .bind(revoked_at.map(Timestamp::as_micros))
-                    .bind(id)
-                    .execute(pool)
-                    .await
-                    .map_err(err)?;
-            }
-            Store::Postgres(pool) => {
-                sqlx::query(
-                    "UPDATE api_tokens SET last_used_at = $1, revoked_at = $2 WHERE id = $3",
-                )
-                .bind(last_used_at.map(Timestamp::as_micros))
-                .bind(revoked_at.map(Timestamp::as_micros))
-                .bind(id)
-                .execute(pool)
-                .await
-                .map_err(err)?;
-            }
-        }
-        Ok(())
-    }
 }
