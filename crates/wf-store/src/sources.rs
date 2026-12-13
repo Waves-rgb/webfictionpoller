@@ -40,6 +40,10 @@ const SOURCE_LIST_FOR_WORK: &str = "SELECT id, work_id, provider, ext_id, url, t
     consecutive_failures, consecutive_empty, poll_interval_ms, next_poll_at, created_at, \
     updated_at FROM sources WHERE work_id = ? ORDER BY priority ASC, is_primary DESC, id ASC";
 
+/// How many sources are switched on, and how many off.
+const SOURCE_ENABLED_COUNTS: &str = "SELECT COALESCE(SUM(CASE WHEN enabled THEN 1 ELSE 0 END), 0), \
+    COALESCE(SUM(CASE WHEN NOT enabled THEN 1 ELSE 0 END), 0) FROM sources";
+
 const SOURCE_DEMOTE_ALL: &str = "UPDATE sources SET is_primary = ?, priority = 100, \
     updated_at = ? WHERE work_id = (SELECT work_id FROM sources WHERE id = ?) AND id <> ?";
 
@@ -360,6 +364,58 @@ crate::repo! {
             .await
             .map_err(sql_err)?;
         Ok(())
+    }
+
+    /// Sources in id order after `after`, switched on or off as asked, or
+    /// both. The scheduler's listings only know enabled sources; this one
+    /// is for the owner, who otherwise cannot see a source that is off — nor
+    /// find it to switch it back on.
+    async fn list_every(
+        pool: &Pool,
+        after: Option<SourceId>,
+        enabled: Option<bool>,
+        limit: i64,
+    ) -> Result<Vec<Source>> {
+        let mut b = builder();
+        b.push("SELECT ");
+        b.push(SOURCE_COLS);
+        b.push(" FROM sources WHERE 1=1");
+        if let Some(after) = after {
+            b.push(" AND id > ").push_bind(after.0);
+        }
+        if let Some(enabled) = enabled {
+            b.push(" AND enabled = ").push_bind(enabled);
+        }
+        b.push(" ORDER BY id ASC LIMIT ");
+        b.push_bind(limit);
+        let rows = b.build().fetch_all(pool).await.map_err(sql_err)?;
+        rows.iter()
+            .map(Source::from_row)
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(sql_err)
+    }
+
+    /// How many sources are switched on, and how many off.
+    async fn enabled_counts(pool: &Pool) -> Result<(i64, i64)> {
+        qa::<(i64, i64)>(SOURCE_ENABLED_COUNTS)
+            .fetch_one(pool)
+            .await
+            .map_err(sql_err)
+    }
+
+    /// Sources switched off, the most recently added first: the owner's
+    /// list, where the one just switched off is the one being looked for.
+    async fn newest_switched_off(pool: &Pool, limit: i64) -> Result<Vec<Source>> {
+        let mut b = builder();
+        b.push("SELECT ");
+        b.push(SOURCE_COLS);
+        b.push(" FROM sources WHERE NOT enabled ORDER BY id DESC LIMIT ");
+        b.push_bind(limit);
+        let rows = b.build().fetch_all(pool).await.map_err(sql_err)?;
+        rows.iter()
+            .map(Source::from_row)
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(sql_err)
     }
 
     /// Sources due for a poll now, most overdue first.

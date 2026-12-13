@@ -223,6 +223,23 @@ pub trait JobControl: Send + Sync + 'static {
 
     /// One job by id, for a client following work it asked for.
     async fn get(&self, id: JobId) -> Result<Option<JobView>>;
+
+    /// Puts a job that gave up back in the queue as a fresh attempt, because
+    /// the owner asked. `false` when the job is not in that state. A queue
+    /// that cannot says so with an error.
+    async fn retry(&self, _id: JobId) -> Result<bool> {
+        Err(Error::InvalidInput(
+            "this queue cannot put a job back".into(),
+        ))
+    }
+
+    /// Withdraws a job that is waiting, because the owner asked. `false`
+    /// when it is not waiting. A queue that cannot says so with an error.
+    async fn cancel(&self, _id: JobId) -> Result<bool> {
+        Err(Error::InvalidInput(
+            "this queue cannot withdraw a job".into(),
+        ))
+    }
 }
 
 /// One result found by one engine.

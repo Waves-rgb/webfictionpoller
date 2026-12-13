@@ -20,7 +20,7 @@ pub use admin::{
 pub use comic::{ComicPageVm, ComicVm, comic_page};
 pub use discover::{
     DiscoverEndpoints, DiscoverVm, EngineVm, LIBRARY_LIMIT, LibHit, UrlTarget, discover_layout,
-    lead_of,
+    lead_of, shelf_search_href,
 };
 pub use inbox::{
     DegradedVm, InboxQuery, InboxState, InboxVm, RowVm, Serial, assemble_inbox, inbox_layout,

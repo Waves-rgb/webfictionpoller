@@ -42,6 +42,9 @@ use crate::inbox::lead_of;
 /// How many attention sources the page lists before it says "and N more".
 const ATTENTION_SHOWN: usize = 40;
 
+/// How many switched-off sources the Engines page lists.
+const SWITCHED_OFF_SHOWN: usize = 40;
+
 /// How many jobs the page shows.
 const JOBS_SHOWN: usize = 200;
 
@@ -231,6 +234,8 @@ async fn engines_vm(store: &Store, registry: &wf_engine::Registry) -> EnginesVm 
                 engines: Vec::new(),
                 attention: Vec::new(),
                 attention_more: 0,
+                switched_off: Vec::new(),
+                switched_off_more: 0,
                 endpoints: real_engine_endpoints(),
             }
         }
@@ -284,10 +289,27 @@ async fn sources_health(
     let sources = store.sources().due(far_future, 10_000).await?;
     let engines = engine_rows(&sources, registry, now);
     let rows = attention_rows(store, &sources, registry, now).await?;
+
+    // The copies switched off, the newest first — the one just switched off
+    // from this page is the one being looked for. One more than shown tells
+    // whether there are more.
+    let mut off = store
+        .sources()
+        .newest_switched_off(i64::try_from(SWITCHED_OFF_SHOWN + 1).unwrap_or(41))
+        .await?;
+    let switched_off_more =
+        u32::try_from(off.len().saturating_sub(SWITCHED_OFF_SHOWN)).unwrap_or(u32::MAX);
+    off.truncate(SWITCHED_OFF_SHOWN);
+    let switched_off = source_vms(store, &off, registry, now, |_: &wf_store::Source| {
+        ("disabled", "switched off")
+    })
+    .await?;
     Ok(EnginesVm {
         engines,
         attention: rows,
         attention_more: attention_more_of(&sources),
+        switched_off,
+        switched_off_more,
         endpoints: real_engine_endpoints(),
     })
 }
@@ -372,6 +394,26 @@ async fn attention_rows(
         .take(ATTENTION_SHOWN)
         .cloned()
         .collect();
+    source_vms(store, &shown, registry, now, |source| match source.health {
+        SourceHealth::RateLimited => ("throttled", "waiting out a rate limit"),
+        SourceHealth::Blocked => ("throttled", "blocked by the site"),
+        SourceHealth::Restricted => ("failing", "sign-in or cookies required"),
+        SourceHealth::NotFound => ("failing", "the work is no longer there"),
+        SourceHealth::Gone => ("failing", "removed at the source"),
+        _ => ("failing", "failing"),
+    })
+    .await
+}
+
+/// Sources as rows, the work named; `fault` says what is wrong with each,
+/// as the state the island knows and the words the page uses.
+async fn source_vms(
+    store: &Store,
+    shown: &[wf_store::Source],
+    registry: &wf_engine::Registry,
+    now: i64,
+    fault: impl Fn(&wf_store::Source) -> (&'static str, &'static str),
+) -> Result<Vec<SourceVm>> {
     let works: BTreeMap<WorkId, String> = store
         .works()
         .by_ids(&shown.iter().map(|s| s.work_id).collect::<Vec<_>>())
@@ -383,16 +425,15 @@ async fn attention_rows(
         .iter()
         .map(|source| {
             let (lead, label) = provider_label(&source.provider, registry);
-            let (state, state_label) = match source.health {
-                SourceHealth::RateLimited => ("throttled", "waiting out a rate limit"),
-                SourceHealth::Blocked => ("throttled", "blocked by the site"),
-                SourceHealth::Restricted => ("failing", "sign-in or cookies required"),
-                SourceHealth::NotFound => ("failing", "the work is no longer there"),
-                SourceHealth::Gone => ("failing", "removed at the source"),
-                _ => ("failing", "failing"),
+            // A copy switched off carries no fault of its own: whatever its
+            // last poll said is not what is wrong with it now.
+            let (state, state_label) = if source.enabled {
+                fault(source)
+            } else {
+                ("disabled", "switched off")
             };
             SourceVm {
-                id: format!("s{}", source.id.0),
+                id: source.id.0.to_string(),
                 work: works
                     .get(&source.work_id)
                     .cloned()
@@ -464,6 +505,7 @@ fn real_job_endpoints() -> JobsEndpoints {
     JobsEndpoints {
         data: "/admin/data/jobs",
         events: "/api/v2/events",
+        actions: "/api/v2/admin/jobs".to_owned(),
     }
 }
 
@@ -665,7 +707,7 @@ fn job_row(view: &wf_web::ports::JobView, index: usize, names: &JobNames, now: i
         wf_store::JobState::Dead => "Given up",
     };
     JobRow {
-        id: format!("j{}", view.id.0),
+        id: view.id.0.to_string(),
         kind: view.kind.clone(),
         kind_label: kind_label.to_owned(),
         target,
@@ -862,6 +904,7 @@ async fn count_storage(store: &Store, blobs_root: &std::path::Path) -> StorageCo
     let items = store
         .library()
         .list(&LibraryQuery {
+            search: None,
             status: None,
             kind: None,
             provider: None,
@@ -1119,6 +1162,8 @@ async fn accounts_vm(store: &Store, me: wf_core::ids::UserId) -> AccountsVm {
             users: "/api/v2/admin/users",
             tokens: "/api/v2/tokens",
             token_revoke: "/api/v2/tokens",
+            token_restore: "/api/v2/tokens",
+            password: "/api/v2/auth/password",
             data: "/admin/data/accounts",
         },
     }

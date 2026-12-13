@@ -1,9 +1,11 @@
-/** The Discover island: it owns the sites' half of the metasearch. The
+/** The Discover island: it owns the metasearch once it mounts. The
  * server-rendered page holds the query, the engine strip before a search,
- * and the library's own answers; this island reads the `/api/v2/search`
- * stream and renders what is true while it runs — which engine is still
- * searching, which failed and why — then the merged cards, where a story
- * that lives on three sites is one card with a source badge per site.
+ * and the library's own answers to it; from then on both halves follow what
+ * is typed — the shelf's answers read from `/discover/library`, and the
+ * sites' from the `/api/v2/search` stream, which this island reads to render
+ * what is true while it runs (which engine is still searching, which failed
+ * and why) and then the merged cards, where a story that lives on three
+ * sites is one card with a source badge per site.
  *
  * Tracking a card chooses its sources (the best-known preselected), sends
  * one request per source, follows the job, and ends at the work page. A
@@ -12,7 +14,7 @@
 
 import { render } from 'preact';
 import { signal } from '@preact/signals';
-import { get, post, csrfToken } from '../runtime/api';
+import { get, post, ApiError, csrfToken } from '../runtime/api';
 import { toast, toastError } from '../runtime/toast';
 import type { IslandFactory } from '../runtime/mount';
 
@@ -41,6 +43,8 @@ interface EndpointsData {
   search: string;
   resolve: string;
   track: string;
+  /** The shelf's answers to a query, as JSON; empty where there is none. */
+  library: string;
 }
 
 interface DiscoverData {
@@ -49,6 +53,8 @@ interface DiscoverData {
   ao3: boolean;
   engines: EngineData[];
   library: LibHitData[];
+  /** More of the shelf answers than the page carried. */
+  libraryMore: boolean;
   urlTarget: UrlTargetData | null;
   started: boolean;
   endpoints: EndpointsData;
@@ -86,6 +92,13 @@ interface CardWire {
   tracked: { work_id: number; by: string } | null;
 }
 
+/** What `/discover/library` answers: the shelf narrowed by the query. */
+interface LibraryAnswer {
+  q: string;
+  hits: LibHitData[];
+  more: boolean;
+}
+
 type EngineState =
   | { kind: 'idle' }
   | { kind: 'searching' }
@@ -118,6 +131,12 @@ const searching = signal(false);
 const finished = signal(false);
 const trackFlows = signal<Record<string, TrackFlow>>({});
 const urlFlow = signal<SrcFlow | null>(null);
+/** The shelf's answers, and the query they answer: the library's half of
+ * the search. The page words them for the query it was loaded with; every
+ * search after that reads them again, so they follow what is typed. */
+const libHits = signal<LibHitData[]>([]);
+const libMore = signal(false);
+const libQuery = signal('');
 
 /** The one search this page runs: a new submit aborts the old stream. */
 let stream: EventSource | null = null;
@@ -235,6 +254,7 @@ async function startSearch(q: string, ao3: boolean): Promise<void> {
   engineStates.value = Object.fromEntries(
     data.engines.map((engine) => [engine.provider, initialStateFor(engine, ao3)]),
   );
+  void loadLibrary(q);
 
   const url = `${data.endpoints.search}?q=${encodeURIComponent(q.trim())}${ao3 ? '&ao3=true' : ''}`;
   const source = new EventSource(url);
@@ -273,6 +293,50 @@ async function startSearch(q: string, ao3: boolean): Promise<void> {
   source.addEventListener('error', onStreamError as EventListener);
   source.addEventListener('done', onDone);
   source.onerror = onDown;
+}
+
+/** The number of the library request last asked for: an answer that comes
+ * back for a query since replaced is not shown. */
+let libraryRequest = 0;
+
+/** The query the shelf's answers on hand are for (`null` for none). */
+let libraryAnswered: string | null = null;
+
+/** The library's half of a search: the shelf narrowed by the words typed.
+ * The answers the page carried are kept for the query it was loaded with;
+ * any other search asks again. */
+async function loadLibrary(q: string): Promise<void> {
+  const data = model.value;
+  if (data === null) return;
+  const trimmed = q.trim();
+  libQuery.value = trimmed;
+  if (trimmed === libraryAnswered) return;
+  libraryRequest += 1;
+  libraryAnswered = trimmed;
+  libHits.value = [];
+  libMore.value = false;
+  if (trimmed.length === 0 || data.endpoints.library.length === 0) return;
+  const request = libraryRequest;
+  try {
+    const result = await get<LibraryAnswer>(
+      `${data.endpoints.library}?q=${encodeURIComponent(trimmed)}`,
+    );
+    if (request !== libraryRequest || result.data === null) return;
+    libHits.value = result.data.hits;
+    libMore.value = result.data.more;
+  } catch (err) {
+    if (request !== libraryRequest) return;
+    libraryAnswered = null;
+    toastError('Your library could not be searched', { detail: describe(err) });
+  }
+}
+
+function describe(err: unknown): string {
+  if (err instanceof ApiError) {
+    if (err.status === 0) return 'The server could not be reached.';
+    return err.message;
+  }
+  return err instanceof Error ? err.message : 'Something went wrong.';
 }
 
 /** The preview's mid-search state: a recorded fixture of frames, staged in
@@ -912,6 +976,7 @@ function Results(): preact.VNode {
   return (
     <>
       {data.urlTarget !== null && <UrlTargetBlock target={data.urlTarget} />}
+      {libQuery.value.length > 0 && <LibrarySection />}
       <EngineStrip />
       {streamError.value !== null && (
         <div class="notice notice--failure" role="alert">
@@ -945,11 +1010,77 @@ function Results(): preact.VNode {
   );
 }
 
-/** Library matches are server-rendered and stay; the island renders only
- * the sites' half and the strip. */
+/** The library's answers, worded and built as the page words them before
+ * the island mounts, so taking over is invisible. Above the sites': the
+ * shelf answers at once. */
+function LibrarySection(): preact.VNode {
+  const hits = libHits.value;
+  const query = libQuery.value;
+  const hrefOf = (hit: LibHitData): string => `/works/${hit.workId}`;
+  if (hits.length === 0) {
+    return (
+      <p class="dsc-libnone" role="status">
+        {`Nothing in your library matches “${query}”.`}
+      </p>
+    );
+  }
+  return (
+    <>
+      <h2 class="grp-h">In your library</h2>
+      <div class="dsc-librows">
+        {hits.map((hit) => (
+          <article class="dsc-librow" data-dsc-lib-hit={`w${hit.workId}`} key={hit.workId}>
+            <div class="dsc-librow__col">
+              <div class="dsc-librow__title">
+                <a class="dsc-librow__link" href={hrefOf(hit)}>
+                  {hit.title}
+                </a>
+              </div>
+              <p class="fact">
+                <span class="dotted__item">
+                  <span>{hit.author}</span>
+                  <span class="fact__sep" aria-hidden="true">
+                    ·
+                  </span>
+                </span>
+                <span class="dotted__item">
+                  <span>{kindLabel(hit.kind)}</span>
+                </span>
+              </p>
+            </div>
+            <span class="dsc-librow__go">
+              <a class="link--quiet" href={hrefOf(hit)}>
+                Open
+              </a>
+            </span>
+          </article>
+        ))}
+      </div>
+      {libMore.value && (
+        // The rest are on the shelf, where a search pages.
+        <div class="more-line">
+          <a class="btn btn--secondary" href={`/library?q=${encodeURIComponent(query)}`}>
+            See them all on the shelf
+          </a>
+        </div>
+      )}
+    </>
+  );
+}
 
 export const discoverIsland: IslandFactory = (root, data) => {
   model.value = data as DiscoverData;
+  // The shelf's answers the page worded are the ones for the query in the
+  // URL; they stay until another search is asked for. (An address is not a
+  // search: the page carries none for it, and neither does the island.)
+  const carried = model.value;
+  if (carried !== null) {
+    const asked = carried.q.trim().length > 0 && carried.urlTarget === null;
+    libQuery.value = asked ? carried.q.trim() : '';
+    libHits.value = asked ? carried.library : [];
+    libMore.value = asked ? carried.libraryMore : false;
+    libraryAnswered = asked ? libQuery.value : null;
+  }
   const form = document.getElementById('discover-search') as HTMLFormElement | null;
   // What the strip says before anyone searches: off, or on request — the
   // same words the server rendered, so the takeover is invisible.

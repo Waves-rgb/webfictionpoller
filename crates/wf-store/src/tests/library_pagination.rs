@@ -62,6 +62,7 @@ async fn keyset_pagination_is_stable_on_every_sort() {
         .store
         .library()
         .list(&LibraryQuery {
+            search: None,
             limit: 100,
             ..LibraryQuery::default()
         })
@@ -100,6 +101,7 @@ async fn keyset_pagination_is_stable_on_every_sort() {
     let updated = walk(
         &t.store,
         LibraryQuery {
+            search: None,
             sort: LibrarySort::RecentlyUpdated,
             limit: 7,
             ..LibraryQuery::default()
@@ -119,6 +121,7 @@ async fn keyset_pagination_is_stable_on_every_sort() {
     let read = walk(
         &t.store,
         LibraryQuery {
+            search: None,
             sort: LibrarySort::RecentlyRead,
             limit: 6,
             ..LibraryQuery::default()
@@ -141,6 +144,7 @@ async fn keyset_pagination_is_stable_on_every_sort() {
     let unread = walk(
         &t.store,
         LibraryQuery {
+            search: None,
             sort: LibrarySort::Unread,
             limit: 8,
             ..LibraryQuery::default()
@@ -160,6 +164,7 @@ async fn keyset_pagination_is_stable_on_every_sort() {
     let rated = walk(
         &t.store,
         LibraryQuery {
+            search: None,
             sort: LibrarySort::Rating,
             limit: 9,
             ..LibraryQuery::default()
@@ -174,6 +179,7 @@ async fn keyset_pagination_is_stable_on_every_sort() {
     let titled = walk(
         &t.store,
         LibraryQuery {
+            search: None,
             sort: LibrarySort::Title,
             limit: 6,
             ..LibraryQuery::default()
@@ -202,6 +208,7 @@ async fn keyset_pagination_is_stable_under_ties() {
     let seen = walk(
         &t.store,
         LibraryQuery {
+            search: None,
             sort: LibrarySort::RecentlyUpdated,
             limit: 5,
             ..LibraryQuery::default()
@@ -241,6 +248,7 @@ async fn library_filters() {
         .store
         .library()
         .list(&LibraryQuery {
+            search: None,
             kind: Some(Kind::Comic),
             limit: 50,
             ..LibraryQuery::default()
@@ -256,6 +264,7 @@ async fn library_filters() {
         .store
         .library()
         .list(&LibraryQuery {
+            search: None,
             status: Some(LibraryStatus::OnHold),
             limit: 50,
             ..LibraryQuery::default()
@@ -271,6 +280,7 @@ async fn library_filters() {
         .store
         .library()
         .list(&LibraryQuery {
+            search: None,
             pinned: Some(true),
             limit: 50,
             ..LibraryQuery::default()
@@ -287,6 +297,7 @@ async fn library_filters() {
         .store
         .library()
         .list(&LibraryQuery {
+            search: None,
             provider: other_src_provider(&t.store, other).await,
             limit: 50,
             ..LibraryQuery::default()
@@ -454,4 +465,167 @@ async fn the_unread_arrivals_come_newest_first_and_fold_by_work() {
     assert_eq!(arrivals[1].work_id, first);
     assert_eq!(arrivals[0].ch_number, Some(12.0));
     assert_eq!(t.store.inbox().arrivals(1).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_search_is_the_shelf_narrowed_by_its_words_and_pages_like_it() {
+    fn names(items: &[LibraryItem]) -> Vec<&str> {
+        items.iter().map(|item| item.title.as_str()).collect()
+    }
+    let t = test_store().await;
+    let titles = [
+        "Worm",
+        "Worm CYOA",
+        "A Worm of a Different Colour",
+        "Taylor's Guide",
+        "Wormwood",
+        "The Colour of Magic",
+    ];
+    for title in titles {
+        tracked(&t.store, title, Kind::Text).await;
+    }
+    let query = |search: &str, cursor: Option<KeysetCursor>, limit: i64| LibraryQuery {
+        search: Some(search.to_owned()),
+        sort: LibrarySort::Title,
+        cursor,
+        limit,
+        ..LibraryQuery::default()
+    };
+
+    // A whole word, the start of a longer one, and one cut in the middle.
+    let whole = t
+        .store
+        .library()
+        .list(&query("worm", None, 50))
+        .await
+        .unwrap();
+    let expected = names(&whole);
+    assert_eq!(
+        expected,
+        [
+            "A Worm of a Different Colour",
+            "Worm",
+            "Worm CYOA",
+            "Wormwood"
+        ]
+    );
+    let start = t
+        .store
+        .library()
+        .list(&query("colo", None, 50))
+        .await
+        .unwrap();
+    assert_eq!(
+        names(&start),
+        ["A Worm of a Different Colour", "The Colour of Magic"]
+    );
+    let middle = t
+        .store
+        .library()
+        .list(&query("olour", None, 50))
+        .await
+        .unwrap();
+    assert_eq!(
+        names(&middle),
+        ["A Worm of a Different Colour", "The Colour of Magic"]
+    );
+
+    // Several words narrow further; none matching leaves nothing.
+    let both = t
+        .store
+        .library()
+        .list(&query("worm colour", None, 50))
+        .await
+        .unwrap();
+    assert_eq!(names(&both), ["A Worm of a Different Colour"]);
+    let neither = t
+        .store
+        .library()
+        .list(&query("worm magic", None, 50))
+        .await
+        .unwrap();
+    assert!(neither.is_empty());
+    assert!(
+        t.store
+            .library()
+            .list(&query("zzz", None, 50))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // It pages like the shelf does: the same four, once each, in pages of two.
+    let walked = walk(&t.store, query("worm", None, 2), |item| {
+        KeyVal::Text(item.title_sort.clone())
+    })
+    .await;
+    assert_eq!(names(&walked), expected);
+    let third = t
+        .store
+        .library()
+        .list(&query(
+            "worm",
+            Some(KeysetCursor {
+                key: KeyVal::Text(walked[1].title_sort.clone()),
+                id: walked[1].work_id.0,
+            }),
+            2,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(names(&third), expected[2..]);
+
+    // The other filters still apply on top of it.
+    t.store
+        .library()
+        .set_status(walked[2].work_id, LibraryStatus::Completed, ts(1))
+        .await
+        .unwrap();
+    let reading = t
+        .store
+        .library()
+        .list(&LibraryQuery {
+            status: Some(LibraryStatus::Reading),
+            ..query("worm", None, 50)
+        })
+        .await
+        .unwrap();
+    assert_eq!(reading.len(), 3);
+    assert!(
+        reading.iter().all(|item| item.work_id != walked[2].work_id),
+        "the one moved off the shelf's default view is not in it"
+    );
+
+    // Characters that mean something to a matcher are only characters, and
+    // are dropped: they cannot widen a match, and a query reads the same
+    // with or without them. Text written for the matcher is just text.
+    for odd in ["worm%", "worm_", "worm\\", "worm*"] {
+        let found = t
+            .store
+            .library()
+            .list(&query(odd, None, 50))
+            .await
+            .unwrap_or_else(|err| panic!("{odd:?}: {err}"));
+        assert_eq!(names(&found), expected, "{odd:?}: read as the word alone");
+    }
+    for nothing in ["' OR 1=1 --", "\" OR \"\"=\"", "worm OR 1=1"] {
+        let found = t
+            .store
+            .library()
+            .list(&query(nothing, None, 50))
+            .await
+            .unwrap_or_else(|err| panic!("{nothing:?}: {err}"));
+        assert!(found.is_empty(), "{nothing:?}: {:?}", names(&found));
+    }
+
+    // A query left with nothing to match narrows nothing.
+    for bare in ["%", "_", "\\"] {
+        let found = t
+            .store
+            .library()
+            .list(&query(bare, None, 50))
+            .await
+            .unwrap_or_else(|err| panic!("{bare:?}: {err}"));
+        assert_eq!(found.len(), titles.len(), "{bare:?}");
+    }
 }

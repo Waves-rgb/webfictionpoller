@@ -51,6 +51,8 @@ interface EnginesData {
   readonly engines: readonly EngineVm[];
   readonly attention: readonly SourceVm[];
   readonly attentionMore: number;
+  readonly switchedOff: readonly SourceVm[];
+  readonly switchedOffMore: number;
   readonly endpoints: {
     readonly checkAll: string;
     readonly sourceActions: string;
@@ -76,7 +78,7 @@ interface JobsData {
   readonly running: number;
   readonly waiting: number;
   readonly failed: number;
-  readonly endpoints: { readonly data: string; readonly events: string };
+  readonly endpoints: { readonly data: string; readonly events: string; readonly actions: string };
 }
 
 interface FigureVm {
@@ -139,6 +141,8 @@ interface AccountsData {
     readonly users: string;
     readonly tokens: string;
     readonly tokenRevoke: string;
+    readonly tokenRestore: string;
+    readonly password: string;
     readonly data: string;
   };
 }
@@ -267,6 +271,16 @@ export const adminEnginesIsland: IslandFactory = (root, raw) => {
     }
   }
 
+  /** The same change to one source row, wherever the page lists it: among
+   * the ones needing attention, or the ones switched off. */
+  function withSource(id: string, change: (s: SourceVm) => SourceVm): void {
+    data.value = {
+      ...data.value,
+      attention: data.value.attention.map((s) => (s.id === id ? change(s) : s)),
+      switchedOff: data.value.switchedOff.map((s) => (s.id === id ? change(s) : s)),
+    };
+  }
+
   async function checkAll(): Promise<void> {
     if (checkAllBusy.value) return;
     checkAllBusy.value = true;
@@ -284,24 +298,20 @@ export const adminEnginesIsland: IslandFactory = (root, raw) => {
     const busyNow = new Set(pending.value);
     busyNow.add(source.id);
     pending.value = busyNow;
-    const wasEnabled = source.enabled;
-    const wasPrimary = source.primary;
+    // What the lists held, to put back if the change does not hold.
+    const before = { attention: data.value.attention, switchedOff: data.value.switchedOff };
     // Optimistic: the row flips at once; the refetch settles it.
     if (action === 'disable' || action === 'enable') {
-      data.value = {
-        ...data.value,
-        attention: data.value.attention.map((s) =>
-          s.id === source.id ? { ...s, enabled: action === 'enable' } : s,
-        ),
-      };
+      withSource(source.id, (s) => ({ ...s, enabled: action === 'enable' }));
     }
     if (action === 'promote') {
-      data.value = {
-        ...data.value,
-        attention: data.value.attention.map((s) =>
-          s.id === source.id ? { ...s, primary: true } : { ...s, primary: false },
-        ),
-      };
+      // The other copies of the same work step back.
+      withSource(source.id, (s) => ({ ...s, primary: true }));
+      for (const other of data.value.attention) {
+        if (other.id !== source.id && other.work === source.work) {
+          withSource(other.id, (s) => ({ ...s, primary: false }));
+        }
+      }
     }
     const path = `${data.value.endpoints.sourceActions}/${source.id}/${action}`;
     const result = await run({
@@ -309,12 +319,7 @@ export const adminEnginesIsland: IslandFactory = (root, raw) => {
       okToast: action === 'check-now' ? `A check of ${source.work} is queued` : false,
       errToast: false,
       rollback: () => {
-        data.value = {
-          ...data.value,
-          attention: data.value.attention.map((s) =>
-            s.id === source.id ? { ...s, enabled: wasEnabled, primary: wasPrimary } : s,
-          ),
-        };
+        data.value = { ...data.value, attention: before.attention, switchedOff: before.switchedOff };
       },
     });
     if (!result.ok) {
@@ -357,14 +362,17 @@ export const adminEnginesIsland: IslandFactory = (root, raw) => {
           </Fact>
         </div>
         <div class="mrow__actions">
-          <button
-            type="button"
-            class="btn btn--quiet btn--sm"
-            disabled={isBusy}
-            onClick={() => void sourceAction(source, 'check-now')}
-          >
-            {isBusy ? 'Asking…' : 'Check now'}
-          </button>
+          {/* A switched-off copy has nothing to check until it is on. */}
+          {source.enabled && (
+            <button
+              type="button"
+              class="btn btn--quiet btn--sm"
+              disabled={isBusy}
+              onClick={() => void sourceAction(source, 'check-now')}
+            >
+              {isBusy ? 'Asking…' : 'Check now'}
+            </button>
+          )}
           {source.enabled ? (
             <button
               type="button"
@@ -486,6 +494,20 @@ export const adminEnginesIsland: IslandFactory = (root, raw) => {
             ))}
           </>
         )}
+        {/* Only when there is one: an instance with nothing switched off
+            has nothing to say about it. */}
+        {d.switchedOff.length > 0 && (
+          <>
+            <h3 class="admin-sub">Switched off</h3>
+            {d.switchedOffMore > 0 && (
+              <Quiet hint={`and ${fmt(d.switchedOffMore)} more, older than these.`} />
+            )}
+            {d.switchedOff.map((source) => (
+              <SourceRow key={source.id} source={source} />
+            ))}
+            <Quiet hint="A switched-off copy is neither polled nor read; the chapters it already brought stay. Enable one to poll it again." />
+          </>
+        )}
       </div>
     );
   }
@@ -502,6 +524,8 @@ export const adminJobsIsland: IslandFactory = (root, raw) => {
   const data = signal<JobsData>(raw as JobsData);
   let refreshTimer = 0;
   let cadence = 0;
+  /** The job whose request is in flight. */
+  const busyJob = signal<string | null>(null);
 
   async function refresh(): Promise<void> {
     try {
@@ -519,6 +543,46 @@ export const adminJobsIsland: IslandFactory = (root, raw) => {
     if (data.value.running > 0) {
       cadence = window.setInterval(() => void refresh(), 5_000);
     }
+  }
+
+  /** One the queue gave up on is tried again from the start; one still
+   * waiting is withdrawn. A job that is running offers neither. */
+  async function jobAction(job: JobVm, action: 'retry' | 'cancel'): Promise<void> {
+    if (busyJob.value !== null) return;
+    busyJob.value = job.id;
+    const result = await run({
+      attempt: () =>
+        post<{ ok: boolean }>(
+          `${data.value.endpoints.actions}/${encodeURIComponent(job.id)}/${action}`,
+          {},
+        ),
+      okToast:
+        action === 'retry' ? `Queued again — ${job.target}` : `Withdrawn — ${job.target}`,
+      errToast: action === 'retry' ? 'The job was not queued again' : 'The job was not withdrawn',
+    });
+    busyJob.value = null;
+    if (result.ok) await refresh();
+  }
+
+  function JobActions({ job }: { job: JobVm }) {
+    if (job.state !== 'dead' && job.state !== 'queued') return <td />;
+    const busy = busyJob.value === job.id;
+    const retry = job.state === 'dead';
+    return (
+      <td>
+        <div class="mrow__actions">
+          <button
+            type="button"
+            class="btn btn--quiet btn--sm"
+            data-job-action={retry ? 'retry' : 'cancel'}
+            disabled={busyJob.value !== null}
+            onClick={() => void jobAction(job, retry ? 'retry' : 'cancel')}
+          >
+            {busy ? 'Asking…' : retry ? 'Try again' : 'Withdraw'}
+          </button>
+        </div>
+      </td>
+    );
   }
 
   function Jobs() {
@@ -546,6 +610,7 @@ export const adminJobsIsland: IslandFactory = (root, raw) => {
                   Attempts
                 </th>
                 <th scope="col">Run time</th>
+                <th scope="col">Here</th>
               </tr>
             </thead>
             <tbody>
@@ -576,12 +641,13 @@ export const adminJobsIsland: IslandFactory = (root, raw) => {
                   </td>
                   <td class="num">{job.attempts}</td>
                   <td>{job.runLabel}</td>
+                  <JobActions job={job} />
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
-        <Quiet hint="The queue retries a failing job itself, up to what its attempts say; what it gave up on stays here with its error. There is no retry or cancel from the page — the queue's own schedule is the treatment." />
+        <Quiet hint="The queue retries a failing job itself, up to what its attempts say. One it gave up on can be tried again from here, and one still waiting can be withdrawn; a job that is running is left to finish." />
       </div>
     );
   }
@@ -947,6 +1013,7 @@ export const adminAccountsIsland: IslandFactory = (root, raw) => {
   const issued = signal<{ id: number; token: string } | null>(null);
   const confirming = signal<TokenVm | null>(null);
   const busyRevoke = signal(false);
+  const busyPassword = signal(false);
 
   async function refresh(): Promise<void> {
     try {
@@ -1000,16 +1067,70 @@ export const adminAccountsIsland: IslandFactory = (root, raw) => {
     }
   }
 
+  /** Takes a revocation back: the row was kept, so the token whoever still
+   * holds it works again. */
+  async function restore(token: TokenVm): Promise<void> {
+    await unwrap(
+      post<{ ok: boolean }>(
+        `${data.value.endpoints.tokenRestore}/${encodeURIComponent(token.id)}`,
+        {},
+      ),
+    );
+    await refresh();
+  }
+
   async function revoke(token: TokenVm): Promise<void> {
     busyRevoke.value = true;
+    const named = token.label.length > 0 ? token.label : token.prefix;
     const result = await run({
       attempt: () => del<{ ok: boolean }>(`${data.value.endpoints.tokenRevoke}/${encodeURIComponent(token.id)}`),
-      okToast: `Revoked ${token.label.length > 0 ? token.label : token.prefix}`,
+      okToast: `Revoked ${named}`,
       errToast: 'The token was not revoked',
+      // A revocation by mistake is the one here that can be taken back.
+      undo: { run: () => restore(token) },
     });
     busyRevoke.value = false;
     confirming.value = null;
     if (result.ok) await refresh();
+  }
+
+  /** The signed-in account's own password, with the current one asked for.
+   * The fields are emptied whichever way it goes: a typed password is not
+   * left on screen. */
+  async function changePassword(): Promise<void> {
+    if (busyPassword.value) return;
+    const currentEl = document.getElementById('password-current') as HTMLInputElement | null;
+    const newEl = document.getElementById('password-new') as HTMLInputElement | null;
+    const current = currentEl?.value ?? '';
+    const next = newEl?.value ?? '';
+    if (currentEl !== null) currentEl.value = '';
+    if (newEl !== null) newEl.value = '';
+    if (current.length === 0 || next.length < 8) {
+      toastError('The current password, and a new one of at least 8 characters', {});
+      return;
+    }
+    busyPassword.value = true;
+    const result = await run({
+      attempt: () =>
+        unwrap(
+          post<{ sessions_ended: number }>(data.value.endpoints.password, {
+            current_password: current,
+            new_password: next,
+          }),
+        ),
+      okToast: false,
+      errToast: 'The password was not changed',
+    });
+    busyPassword.value = false;
+    if (!result.ok || result.value === undefined) return;
+    const ended = result.value.sessions_ended;
+    toast('ok', 'Password changed', {
+      detail:
+        ended === 0
+          ? undefined
+          : `${ended} other ${ended === 1 ? 'session was' : 'sessions were'} signed out.`,
+      timeoutMs: 6000,
+    });
   }
 
   function Accounts() {
@@ -1061,11 +1182,43 @@ export const adminAccountsIsland: IslandFactory = (root, raw) => {
             Create the account
           </button>
         </div>
-        <Quiet hint="A password is set when the account is created and changed from the command line: webfictionpoller user set-password <name>" />
+        <Quiet hint="Another account's password is changed from the command line: webfictionpoller user set-password <name>" />
+        <h3 class="admin-sub">Your password</h3>
+        <div class="setting-add">
+          <input
+            class="input"
+            id="password-current"
+            type="password"
+            placeholder="current password"
+            autocomplete="current-password"
+            aria-label="Your current password"
+          />
+          <input
+            class="input"
+            id="password-new"
+            type="password"
+            placeholder="new password, 8 characters or more"
+            autocomplete="new-password"
+            aria-label="The new password"
+          />
+          <button
+            type="button"
+            class="btn btn--secondary"
+            disabled={busyPassword.value}
+            onClick={() => void changePassword()}
+          >
+            {busyPassword.value ? 'Changing…' : 'Change the password'}
+          </button>
+        </div>
+        <p class="admin-quiet">
+          Changing it signs out every other browser and reader signed in as you: a password is
+          changed when something else may have it.
+        </p>
         <h3 class="admin-sub">API tokens</h3>
         <p class="admin-quiet admin-quiet--lead">
           A token is a password for a reader or a script. Its plaintext is shown once, when it is
-          issued; afterwards only its prefix is kept.
+          issued; afterwards only its prefix is kept. One revoked by mistake can be restored for a
+          moment afterwards, where it was revoked.
         </p>
         {d.tokens.length === 0 ? (
           <Quiet hint="No token is active." />
@@ -1171,7 +1324,7 @@ export const adminAccountsIsland: IslandFactory = (root, raw) => {
         {pending !== null && (
           <Confirm
             title={`Revoke the token “${pending.label.length > 0 ? pending.label : pending.prefix}”?`}
-            body="The reader or script using it stops working at once. This cannot be undone."
+            body="The reader or script using it stops working at once. For a moment afterwards the notice below can bring it back."
             confirmLabel="Revoke"
             busy={busyRevoke.value}
             onConfirm={() => void revoke(pending)}

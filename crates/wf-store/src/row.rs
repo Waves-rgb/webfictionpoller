@@ -972,6 +972,10 @@ pub struct LibraryQuery {
     pub provider: Option<String>,
     /// Only pinned / only unpinned works.
     pub pinned: Option<bool>,
+    /// Only works whose title or author match these words (the shelf's own
+    /// search). With it the other filters, the sort and the cursor apply as
+    /// to any other listing, so a search pages like the shelf does.
+    pub search: Option<String>,
     /// Sort order; determines the keyset cursor meaning.
     pub sort: LibrarySort,
     /// Cursor of the previous page's last row.
@@ -987,6 +991,7 @@ impl Default for LibraryQuery {
             kind: None,
             provider: None,
             pinned: None,
+            search: None,
             sort: LibrarySort::RecentlyUpdated,
             cursor: None,
             limit: 50,

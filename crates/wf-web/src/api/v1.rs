@@ -183,6 +183,7 @@ pub struct LegacySeries {
 /// work; the store exposes no batched primary-source query.
 pub async fn library_items(state: &WebState) -> CoreResult<Vec<LegacySeries>> {
     let query = wf_store::LibraryQuery {
+        search: None,
         sort: wf_store::LibrarySort::Title,
         limit: 10_000,
         ..wf_store::LibraryQuery::default()

@@ -327,11 +327,25 @@ a parity test asserts both backends expose the same tables and columns.
   (`Error::Deferred`) leaves the source's health, failure count and schedule as they were; the
   job is brought back when the request can go.
 - **Events** go to the `events` table and an in-process broadcast bus; `wf-web` streams them as
-  SSE with `Last-Event-ID` replay. The routes that change reading progress say so too
+  SSE with `Last-Event-ID` replay — read from that header, or from `?last_event_id=` where the
+  client cannot send one (the pages' client reconnects with a fresh `EventSource`, which
+  carries its position only as a parameter). The routes that change reading progress say so too
   (`progress_changed`, through the `EventSink` port). Pages follow the stream by reading again
   rather than by patching: the Inbox after a chapter, library or progress change, at most every
   fifteen seconds while a sweep runs, and when the page comes back after a minute away; while
   one of the owner's own changes is in flight it is left alone.
+- **The owner's hand**, on the same queue and store: a job the queue gave up on is tried again
+  from the start (`POST /api/v2/admin/jobs/{id}/retry`), one still waiting is withdrawn
+  (`…/cancel`) — a running job offers neither; a source switched off is listed as such on the
+  Admin page, where it can be switched back on (`GET /api/v2/sources` lists both kinds, the
+  scheduler's own listings only the enabled); a password is changed with the current one
+  (`POST /api/v2/auth/password`, which ends the account's other sessions); a token revoked by
+  mistake is restored by its owner (`POST /api/v2/tokens/{id}/restore`), offered as *Undo*
+  where it was revoked. Signed out, a page sends the browser to the gate with a 15-minute
+  cookie naming where it was going, and signing in returns it there: a path on this origin
+  only, visible ASCII, never the API's or the gate's own. A search of the shelf is the shelf
+  narrowed by its words — same filters, same sort, same cursor — so it pages as the shelf does;
+  Discover's "In your library" answers are the same search, and follow what is typed.
 - **Offline policies** per work (`none` / `new` / `all`) enqueue `fetch_content` jobs that run
   through the same queue at the engine's allowed rate — no fixed sleeps.
 - **Content on demand.** When a reader opens an uncached chapter the request awaits a

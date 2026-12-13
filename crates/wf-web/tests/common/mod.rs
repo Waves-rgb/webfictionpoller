@@ -533,6 +533,16 @@ impl FakeJobs {
             .collect()
     }
 
+    /// One recorded job, as the admin API would show it.
+    pub fn view(&self, id: JobId) -> Option<JobView> {
+        self.jobs
+            .lock()
+            .expect("no poisoning")
+            .iter()
+            .find(|job| job.id == id)
+            .cloned()
+    }
+
     /// Settles a recorded job the way the worker would.
     pub fn settle(&self, id: JobId, state: wf_store::JobState, error: Option<String>) {
         let mut jobs = self.jobs.lock().expect("no poisoning");
@@ -576,6 +586,33 @@ impl JobControl for FakeJobs {
     async fn get(&self, id: JobId) -> Result<Option<JobView>> {
         let jobs = self.jobs.lock().expect("no poisoning");
         Ok(jobs.iter().find(|job| job.id == id).cloned())
+    }
+
+    async fn retry(&self, id: JobId) -> Result<bool> {
+        let mut jobs = self.jobs.lock().expect("no poisoning");
+        match jobs.iter_mut().find(|job| job.id == id) {
+            Some(job) if job.state == wf_store::JobState::Dead => {
+                job.state = wf_store::JobState::Queued;
+                job.attempts = 0;
+                job.last_error = None;
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    async fn cancel(&self, id: JobId) -> Result<bool> {
+        let mut jobs = self.jobs.lock().expect("no poisoning");
+        match jobs
+            .iter()
+            .position(|job| job.id == id && job.state == wf_store::JobState::Queued)
+        {
+            Some(at) => {
+                jobs.remove(at);
+                Ok(true)
+            }
+            None => Ok(false),
+        }
     }
 }
 

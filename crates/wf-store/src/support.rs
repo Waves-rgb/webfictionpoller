@@ -178,6 +178,30 @@ pub(crate) mod sqlite {
         QueryBuilder::new("")
     }
 
+    /// Narrows a query over `works w` to the works whose title or author
+    /// match `query`: the full-text index for the words there are, and a
+    /// plain substring match for the rest (a word cut in the middle).
+    pub(crate) fn push_work_match(b: &mut QueryBuilder<Sqlite>, query: &str) {
+        b.push(" AND w.id IN (");
+        let terms = crate::works::search_terms(query);
+        if !terms.is_empty() {
+            b.push("SELECT work_id FROM library_fts WHERE library_fts MATCH ");
+            b.push_bind(
+                terms
+                    .iter()
+                    .map(|term| format!("\"{term}\"*"))
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            );
+            b.push(" UNION ");
+        }
+        b.push("SELECT id FROM works WHERE LOWER(title) LIKE ");
+        b.push_bind(crate::works::like_pattern(query));
+        b.push(" OR LOWER(author) LIKE ");
+        b.push_bind(crate::works::like_pattern(query));
+        b.push(')');
+    }
+
     /// Opens a transaction; executed through `&mut *tx`.
     pub(crate) async fn begin(pool: &Pool) -> Result<Transaction<'static, Sqlite>> {
         pool.begin().await.map_err(sql_err)
@@ -217,6 +241,30 @@ pub(crate) mod pg {
     /// A portable dynamic-SQL builder emitting `$N` placeholders.
     pub(crate) fn builder() -> QueryBuilder<Postgres> {
         QueryBuilder::new("")
+    }
+
+    /// Narrows a query over `works w` to the works whose title or author
+    /// match `query`: the full-text index for the words there are, and a
+    /// plain substring match for the rest (a word cut in the middle).
+    pub(crate) fn push_work_match(b: &mut QueryBuilder<Postgres>, query: &str) {
+        b.push(" AND w.id IN (");
+        let terms = crate::works::search_terms(query);
+        if !terms.is_empty() {
+            b.push("SELECT id FROM works WHERE search_tsv @@ to_tsquery('simple', ");
+            b.push_bind(
+                terms
+                    .iter()
+                    .map(|term| format!("\"{term}\":*"))
+                    .collect::<Vec<_>>()
+                    .join(" & "),
+            );
+            b.push(") UNION ");
+        }
+        b.push("SELECT id FROM works WHERE LOWER(title) LIKE ");
+        b.push_bind(crate::works::like_pattern(query));
+        b.push(" OR LOWER(author) LIKE ");
+        b.push_bind(crate::works::like_pattern(query));
+        b.push(')');
     }
 
     /// Opens a transaction; executed through `&mut *tx`.

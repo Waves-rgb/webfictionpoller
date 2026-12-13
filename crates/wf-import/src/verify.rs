@@ -151,6 +151,7 @@ async fn load_works(store: &Store) -> Result<HashMap<LegacyKey, WorkView>> {
         let page = store
             .library()
             .list(&LibraryQuery {
+                search: None,
                 sort: LibrarySort::RecentlyUpdated,
                 cursor: cursor.take(),
                 limit: PAGE,

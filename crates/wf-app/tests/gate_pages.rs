@@ -269,3 +269,171 @@ async fn a_refusal_keeps_the_rendition_the_owner_chose() {
     assert!(body.contains("data-theme=\"day\""), "{body}");
     app.store.close().await;
 }
+
+/// Every `Set-Cookie` of an answer.
+fn cookies_of(headers: &HeaderMap) -> Vec<String> {
+    headers
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok().map(ToOwned::to_owned))
+        .collect()
+}
+
+fn remembers(headers: &HeaderMap) -> bool {
+    cookies_of(headers)
+        .iter()
+        .any(|cookie| cookie.starts_with("wfp_return_to="))
+}
+
+/// An instance with its account created: signed-out requests to its pages
+/// are sent to the gate.
+async fn gated() -> (tempfile::TempDir, App) {
+    let dir = tempfile::tempdir().expect("a directory");
+    let app = open(dir.path()).await;
+    let (status, _, _) = send(
+        &app,
+        form(
+            "/setup",
+            None,
+            format!("username=owner&password={PASSWORD}"),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    (dir, app)
+}
+
+#[tokio::test]
+async fn signing_in_returns_to_the_page_that_asked_for_it() {
+    // Signed out, a link to a page is sent to the gate. Before the gate
+    // remembered it, signing in then landed on the front page and the page
+    // asked for had to be found again.
+    let (dir, app) = gated().await;
+
+    let wanted = "/library?q=worm+cyoa&sort=title";
+    let (status, headers, _) = send(&app, page(wanted)).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(headers[header::LOCATION], "/login");
+    let remembered = cookies_of(&headers)
+        .into_iter()
+        .find(|set| set.starts_with("wfp_return_to="))
+        .expect("where the browser was going is remembered");
+    assert!(
+        remembered.contains("HttpOnly") && remembered.contains("SameSite=Lax"),
+        "{remembered}"
+    );
+    assert!(
+        !remembered.contains("Secure"),
+        "over plain HTTP a Secure cookie would be dropped: {remembered}"
+    );
+    let pair = remembered.split(';').next().unwrap_or_default().to_owned();
+    assert!(
+        pair.contains("%3Fq%3Dworm%2Bcyoa"),
+        "the query is carried as it was asked: {pair}"
+    );
+
+    // Signing in from there ends on that page, and the memory goes with it.
+    let (status, headers, _) = send(
+        &app,
+        form(
+            "/login",
+            Some(&pair),
+            format!("username=owner&password={PASSWORD}"),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(headers[header::LOCATION], wanted);
+    let set = cookies_of(&headers);
+    assert!(
+        set.iter().any(|cookie| cookie.starts_with("wfp_session=")),
+        "{set:?}"
+    );
+    assert!(
+        set.iter()
+            .any(|cookie| cookie.starts_with("wfp_return_to=;") && cookie.contains("Max-Age=0")),
+        "the memory is cleared: {set:?}"
+    );
+
+    // A wrong password keeps it: the browser is still on its way somewhere.
+    let (status, headers, _) = send(
+        &app,
+        form(
+            "/login",
+            Some(&pair),
+            "username=owner&password=wrong-one-1".to_owned(),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(
+        !remembers(&headers),
+        "nothing is forgotten over a refused attempt"
+    );
+
+    // With nothing remembered, a sign-in ends where it always did, and sets
+    // no cookie for it.
+    let (status, headers, _) = send(
+        &app,
+        form(
+            "/login",
+            None,
+            format!("username=owner&password={PASSWORD}"),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(headers[header::LOCATION], "/");
+    assert!(
+        !remembers(&headers),
+        "no memory, nothing to clear: {:?}",
+        cookies_of(&headers)
+    );
+    app.store.close().await;
+    drop(dir);
+}
+
+#[tokio::test]
+async fn nothing_but_a_page_of_this_origin_is_remembered() {
+    let (dir, app) = gated().await;
+    let sign_in = |cookie: Option<&str>| {
+        form(
+            "/login",
+            cookie,
+            format!("username=owner&password={PASSWORD}"),
+        )
+    };
+
+    // A cookie written by hand sends the browser nowhere but here.
+    for forged in [
+        "wfp_return_to=%2F%2Felsewhere.example%2Fx",
+        "wfp_return_to=https%3A%2F%2Felsewhere.example%2F",
+        "wfp_return_to=%C3%A9",
+    ] {
+        let (status, headers, _) = send(&app, sign_in(Some(forged))).await;
+        assert_eq!(status, StatusCode::SEE_OTHER, "{forged}");
+        assert_eq!(headers[header::LOCATION], "/", "{forged}");
+    }
+
+    // The gate's own pages, its assets and the API are nothing to return to.
+    // (Inside the API's nest the path has its prefix taken off, so this is
+    // what tells the gate it is looking at `/api/v2/library` and not at the
+    // shelf.)
+    for own in ["/login", "/setup", "/assets/app.css", "/api/v2/library"] {
+        let (status, headers, _) = send(&app, page(own)).await;
+        assert!(!remembers(&headers), "{own} (status {status})");
+    }
+
+    // A client that asks for JSON is answered in JSON, not sent to a gate.
+    let ask = Request::builder()
+        .uri("/api/v2/library")
+        .header(header::ACCEPT, "application/json")
+        .body(Body::empty())
+        .expect("a request");
+    let (status, headers, _) = send(&app, ask).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(headers.get(header::LOCATION).is_none());
+    assert!(cookies_of(&headers).is_empty());
+    app.store.close().await;
+    drop(dir);
+}

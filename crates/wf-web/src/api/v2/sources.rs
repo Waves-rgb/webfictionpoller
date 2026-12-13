@@ -3,9 +3,10 @@
 use std::sync::Arc;
 
 use crate::web_json::Json;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use serde::Deserialize;
 use serde_json::json;
 use wf_core::Error;
 use wf_core::ids::SourceId;
@@ -22,6 +23,60 @@ async fn source_or_404(state: &WebState, id: SourceId) -> Result<wf_store::Sourc
         .get(id)
         .await?
         .ok_or_else(|| Error::NotFound(format!("source {}", id.0)))
+}
+
+/// Query of `GET /api/v2/sources`.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ListSourcesParams {
+    /// Only sources switched on (`true`) or off (`false`); both when unset.
+    pub enabled: Option<bool>,
+    /// The id of the last source of the page before; the list continues
+    /// after it.
+    pub cursor: Option<i64>,
+    /// Page size (1..=500, default 100).
+    pub limit: Option<i64>,
+}
+
+/// `GET /api/v2/sources` — sources in id order, switched on or off. The
+/// scheduler's view of a source is enabled-only; this one is the owner's, so
+/// that a source switched off can be found and switched back on.
+pub async fn list(
+    State(state): State<Arc<WebState>>,
+    Query(params): Query<ListSourcesParams>,
+) -> Result<Response, ApiError> {
+    let limit = params.limit.unwrap_or(100).clamp(1, 500);
+    let mut rows = state
+        .store
+        .sources()
+        .list_every(params.cursor.map(SourceId), params.enabled, limit + 1)
+        .await
+        .map_err(ApiError::from)?;
+    let has_more = i64::try_from(rows.len()).unwrap_or(i64::MAX) > limit;
+    if has_more {
+        rows.truncate(usize::try_from(limit).unwrap_or(rows.len()));
+    }
+    let next_cursor = if has_more {
+        rows.last().map(|source| source.id.0)
+    } else {
+        None
+    };
+    let (enabled, disabled) = state
+        .store
+        .sources()
+        .enabled_counts()
+        .await
+        .map_err(ApiError::from)?;
+    Ok((
+        StatusCode::OK,
+        Json(json!({
+            "sources": rows.iter().map(crate::dto::SourceDto::from_row).collect::<Vec<_>>(),
+            "next_cursor": next_cursor,
+            "has_more": has_more,
+            "enabled": enabled,
+            "disabled": disabled,
+        })),
+    )
+        .into_response())
 }
 
 /// `POST /api/v2/sources/{id}/enable`.

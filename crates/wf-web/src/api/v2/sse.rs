@@ -27,6 +27,10 @@ use crate::state::WebState;
 pub struct EventsParams {
     /// Replay events after this sequence number (same as `Last-Event-ID`).
     pub after: Option<i64>,
+    /// The same, under the name the pages' own client sends on reconnect:
+    /// a fresh `EventSource` cannot carry the `Last-Event-ID` header, so it
+    /// carries the position here.
+    pub last_event_id: Option<i64>,
 }
 
 /// `GET /api/v2/events` — replay from `Last-Event-ID` (header, falling back
@@ -52,7 +56,8 @@ pub async fn events(
         .get("last-event-id")
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.trim().parse::<i64>().ok())
-        .or(params.after);
+        .or(params.after)
+        .or(params.last_event_id);
     let after = match last_event_id {
         Some(seq) => seq,
         None => port.latest_seq().await.map_err(ApiError::from)?,

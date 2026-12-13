@@ -178,6 +178,9 @@ crate::repo! {
         if let Some(pinned) = query.pinned {
             b.push(" AND l.pinned = ").push_bind(pinned);
         }
+        if let Some(search) = &query.search {
+            push_work_match(&mut b, search);
+        }
         let (key, descending) = sort_key(query.sort);
         let (op, dir) = if descending { ("<", "DESC") } else { (">", "ASC") };
         if let Some(cursor) = &query.cursor {

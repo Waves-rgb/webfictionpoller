@@ -62,7 +62,23 @@ pub async fn list(
         };
         crate::util::encode_cursor(&common::cursor_of_last(key, last.work_id.0))
     });
-    let items: Vec<dto::LibraryItemDto> = rows.iter().map(dto::LibraryItemDto::from_row).collect();
+    // Each item names its source: one query for the page's primary sources.
+    let ids: Vec<wf_core::ids::WorkId> = rows.iter().map(|row| row.work_id).collect();
+    let sources = state
+        .store
+        .sources()
+        .primary_of(&ids)
+        .await
+        .map_err(ApiError::from)?;
+    let items: Vec<dto::LibraryItemDto> = rows
+        .iter()
+        .map(|row| {
+            dto::LibraryItemDto::from_row(
+                row,
+                sources.iter().find(|source| source.work_id == row.work_id),
+            )
+        })
+        .collect();
     let body = json!({
         "items": items,
         "next_cursor": next_cursor,

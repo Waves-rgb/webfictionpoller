@@ -189,3 +189,51 @@ async fn a_signal_is_sent_live_without_an_id() {
         "only what was recorded replays"
     );
 }
+
+#[tokio::test]
+async fn events_replay_from_the_position_the_pages_client_sends() {
+    // The pages' client reconnects with a fresh `EventSource`, which cannot
+    // carry the `Last-Event-ID` header, so it carries the position as
+    // `?last_event_id=`. Before the server read that, every reconnect
+    // restarted the stream at "now" and what arrived in between was lost.
+    let app = app().await;
+    let (cookie, csrf) = setup(&app, "owner", "pw-12345678").await;
+    let token = bearer_token(&app, &cookie, &csrf).await;
+    for n in 1..=3u32 {
+        app.events
+            .emit(
+                &Event::new(EventKind::ChaptersAdded, serde_json::json!({ "count": n }))
+                    .work(wf_core::ids::WorkId(1)),
+            )
+            .await;
+    }
+
+    let response = app
+        .request_headers(
+            "GET",
+            "/api/v2/events?last_event_id=1",
+            &[auth_header(&token)],
+        )
+        .await;
+    let replayed = collect_events(response, 2, Duration::from_millis(1500)).await;
+    let ids: Vec<&str> = replayed.iter().map(|(id, _, _)| id.as_str()).collect();
+    assert_eq!(
+        ids,
+        vec!["2", "3"],
+        "replayed after the position sent as a parameter"
+    );
+
+    // The header still wins where a client can send it.
+    let response = app
+        .request_headers(
+            "GET",
+            "/api/v2/events?last_event_id=1",
+            &[auth_header(&token), ("Last-Event-ID", "2".to_owned())],
+        )
+        .await;
+    let replayed = collect_events(response, 1, Duration::from_millis(1500)).await;
+    assert_eq!(
+        replayed[0].0, "3",
+        "the header's position is the one replayed after"
+    );
+}

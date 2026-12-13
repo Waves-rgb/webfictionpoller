@@ -28,7 +28,7 @@ const WORK_SET_COVER: &str = "UPDATE works SET cover_key = ?, updated_at = ? WHE
 const WORK_DELETE: &str = "DELETE FROM works WHERE id = ?";
 
 /// Tokenises a search query into lowercase alphanumeric terms.
-fn search_terms(query: &str) -> Vec<String> {
+pub(crate) fn search_terms(query: &str) -> Vec<String> {
     query
         .split_whitespace()
         .map(|term| {
@@ -42,7 +42,7 @@ fn search_terms(query: &str) -> Vec<String> {
 }
 
 /// Builds the `LOWER(col) LIKE ?` pattern (LIKE metacharacters removed).
-fn like_pattern(query: &str) -> String {
+pub(crate) fn like_pattern(query: &str) -> String {
     let cleaned: String = query
         .chars()
         .filter(|c| !matches!(c, '%' | '_' | '\\'))

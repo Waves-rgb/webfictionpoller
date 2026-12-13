@@ -48,6 +48,18 @@ impl LibHit {
     pub fn href(&self) -> String {
         format!("/works/{}", self.work_id)
     }
+
+    /// The hit as the island reads it (the same shape the page's payload
+    /// carries).
+    #[must_use]
+    pub fn as_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "workId": self.work_id,
+            "title": self.title,
+            "author": self.author,
+            "kind": self.kind,
+        })
+    }
 }
 
 /// One engine a search reaches, before anyone searches. The island turns
@@ -87,6 +99,10 @@ pub struct DiscoverEndpoints {
     pub resolve: String,
     /// The form fallback for tracking an address without JavaScript.
     pub track: String,
+    /// The library's own answers to a query, as JSON (`/discover/library`),
+    /// for a search the island runs; empty where there is none (the
+    /// preview), and then what the page carried stays.
+    pub library: String,
 }
 
 /// The Discover view-model: the query, what the library answers, the
@@ -105,6 +121,9 @@ pub struct DiscoverVm {
     /// Tracking was started for this page's address by the form fallback;
     /// the page says so, since only the island can follow the job.
     pub started: bool,
+    /// More of the shelf answers than this page shows: the rest are the
+    /// shelf's own search, which pages.
+    pub library_more: bool,
     pub endpoints: DiscoverEndpoints,
 }
 
@@ -136,6 +155,7 @@ impl DiscoverVm {
             "ao3": self.ao3,
             "engines": self.engines,
             "library": self.library,
+            "libraryMore": self.library_more,
             "urlTarget": self.url_target,
             "started": self.started,
             "endpoints": self.endpoints,
@@ -188,11 +208,15 @@ pub fn discover_layout(theme: ThemePref, csrf: &str, vm: &DiscoverVm, preview: b
             div.roll id="discover-results" {
                 (island_data("discover", &vm.island_json(preview)))
                 div data-island-target="discover" {
-                    // What the island re-renders: the address block and the
-                    // engine strip. The library's answers and the word to a
-                    // browser without JavaScript stand outside, where the
-                    // island never touches them.
+                    // What the island re-renders: the address block, the
+                    // library's answers to the query on the page, and the
+                    // engine strip. Before it mounts — and in a browser
+                    // without JavaScript — this is the page as the server
+                    // worded it.
                     (results_region(vm, csrf))
+                    @if vm.has_query() {
+                        (library_section(vm))
+                    }
                 }
                 @if vm.started {
                     (started_notice())
@@ -205,9 +229,6 @@ pub fn discover_layout(theme: ThemePref, csrf: &str, vm: &DiscoverVm, preview: b
                              search them. Your library matches are on the page."
                         }
                     }
-                }
-                @if vm.has_query() {
-                    (library_section(vm))
                 }
             }
         },
@@ -353,7 +374,9 @@ fn url_target_block(target: &UrlTarget, csrf: &str) -> Markup {
 fn library_section(vm: &DiscoverVm) -> Markup {
     html! {
         @if vm.library.is_empty() {
-            p.dsc-libnone role="status" { "Nothing in your library matches." }
+            p.dsc-libnone role="status" {
+                (format!("Nothing in your library matches \u{201c}{}\u{201d}.", vm.q.trim()))
+            }
         } @else {
             h2.grp-h { "In your library" }
             div.dsc-librows {
@@ -379,8 +402,22 @@ fn library_section(vm: &DiscoverVm) -> Markup {
                     }
                 }
             }
+            @if vm.library_more {
+                // The rest are on the shelf, where a search pages.
+                div.more-line {
+                    a.btn.btn--secondary href=(shelf_search_href(&vm.q)) {
+                        "See them all on the shelf"
+                    }
+                }
+            }
         }
     }
+}
+
+/// The shelf narrowed to `q`: the same search, where it pages.
+#[must_use]
+pub fn shelf_search_href(q: &str) -> String {
+    format!("/library?q={}", crate::pages::library::urlencode(q.trim()))
 }
 
 #[cfg(test)]
@@ -422,10 +459,12 @@ mod tests {
             ],
             url_target: None,
             started: false,
+            library_more: false,
             endpoints: DiscoverEndpoints {
                 search: "/api/v2/search".into(),
                 resolve: "/discover/resolve".into(),
                 track: "/discover/track".into(),
+                library: "/discover/library".into(),
             },
         }
     }
@@ -506,6 +545,43 @@ mod tests {
         assert!(html.contains("Prose"), "{html}");
         assert!(!html.contains("Comic"), "{html}");
         assert!(!html.contains("preview-note"), "{html}");
+        // Nothing was held back, so nowhere is offered to see the rest.
+        assert!(!html.contains("See them all on the shelf"), "{html}");
+    }
+
+    #[test]
+    fn more_of_the_shelf_than_the_page_shows_is_one_link_away() {
+        let mut vm = vm();
+        vm.q = "  mother of learning  ".into();
+        vm.library = vec![LibHit {
+            work_id: 41,
+            title: "Mother of Learning".into(),
+            author: "nobody103".into(),
+            kind: "text".into(),
+        }];
+        vm.library_more = true;
+        let html = discover_layout(ThemePref::Auto, "", &vm, false).into_string();
+        assert!(
+            html.contains(r#"href="/library?q=mother%20of%20learning""#),
+            "the shelf's own search, trimmed and encoded, where it pages"
+        );
+        assert!(
+            html.contains("See them all on the shelf"),
+            "the link is worded"
+        );
+        // The link is inside what the island re-renders, so a search typed
+        // into the page moves it with the answers.
+        let target = html
+            .find(r#"data-island-target="discover""#)
+            .expect("the region");
+        let link = html.find("See them all on the shelf").expect("the link");
+        assert!(link > target, "the answers are the island's to replace");
+
+        // The payload tells the island the same.
+        let payload: serde_json::Value =
+            serde_json::from_str(&vm.island_json(false)).expect("the payload is JSON");
+        assert_eq!(payload["libraryMore"], true);
+        assert_eq!(payload["endpoints"]["library"], "/discover/library");
     }
 
     #[test]
@@ -559,7 +635,32 @@ mod tests {
         let mut vm = vm();
         vm.q = "zzz-nothing".into();
         let html = discover_layout(ThemePref::Auto, "", &vm, false).into_string();
-        assert!(html.contains("Nothing in your library matches."), "{html}");
+        assert!(
+            html.contains("Nothing in your library matches \u{201c}zzz-nothing\u{201d}."),
+            "it says what was looked for: {html}"
+        );
+    }
+
+    #[test]
+    fn a_hit_reads_the_same_on_the_page_and_for_the_island() {
+        let hit = LibHit {
+            work_id: 41,
+            title: "Mother of Learning".into(),
+            author: "nobody103".into(),
+            kind: "comic".into(),
+        };
+        let json = hit.as_json();
+        assert_eq!(json["workId"], 41);
+        assert_eq!(json["title"], "Mother of Learning");
+        assert_eq!(json["author"], "nobody103");
+        assert_eq!(json["kind"], "comic");
+
+        // …and as the page's payload has always carried it.
+        let mut vm = vm();
+        vm.library = vec![hit];
+        let payload: serde_json::Value =
+            serde_json::from_str(&vm.island_json(false)).expect("the payload is JSON");
+        assert_eq!(payload["library"][0], json);
     }
 
     #[test]

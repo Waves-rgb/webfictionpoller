@@ -553,7 +553,7 @@ pub struct LibraryVm {
     pub providers: Vec<ProviderOption>,
     pub rows: Vec<RowVm>,
     /// Opaque keyset cursor of the page's last row; `None` when the shelf
-    /// is exhausted or a search is showing (searches do not page).
+    /// — or the search showing — is exhausted.
     pub cursor: Option<String>,
     pub has_more: bool,
     /// The search the page was built for, when it was a search.
@@ -920,14 +920,33 @@ pub fn shelf(vm: &LibraryVm, filters: &LibraryFilters, now: i64) -> Markup {
         @for row in &vm.rows {
             (row_view(row, now, false))
         }
-        @if vm.has_more {
+        @if vm.has_more
+            && let Some(cursor) = vm.cursor.as_deref()
+        {
             div.more-line {
-                button.btn.btn--secondary type="button" data-more="1" {
+                // A link, so that the next page is reachable without
+                // JavaScript; with it, the island takes the click and
+                // appends the page in place.
+                a.btn.btn--secondary data-more="1" href=(more_href(filters, cursor)) {
                     "Show more"
                 }
             }
         }
     }
+}
+
+/// Where the next page of the shelf — or of a search — lives: the same
+/// filters, after the cursor. A search is the shelf narrowed by its words,
+/// so it pages the same way.
+#[must_use]
+pub fn more_href(filters: &LibraryFilters, cursor: &str) -> String {
+    let query = filters.to_query_string();
+    let (head, joiner) = if query.is_empty() {
+        (String::new(), "?")
+    } else {
+        (format!("?{query}"), "&")
+    };
+    format!("/library{head}{joiner}cursor={}", urlencode(cursor))
 }
 
 /// Maps a [`RowVm`] to the presentational [`ShelfRow`].
@@ -1233,6 +1252,38 @@ mod tests {
         assert_eq!(real["endpoints"]["more"], "/library/more");
         assert_eq!(real["cursor"], "abc");
         assert_eq!(real["hasMore"], true);
+    }
+
+    #[test]
+    fn show_more_leads_to_the_next_page_of_the_same_shelf_or_search() {
+        let now = 1_800_000_000;
+        let model = vm(vec![serial("w7", "Worm").row(now)]);
+
+        // Without JavaScript "Show more" is a link: the filters, then the
+        // cursor. A search pages like the shelf does.
+        let filters = LibraryFilters {
+            q: "worm cyoa".to_owned(),
+            status: StatusFilter::Reading,
+            ..LibraryFilters::default()
+        };
+        let html = shelf(&model, &filters, now).into_string();
+        assert!(
+            html.contains(
+                r#"data-more="1" href="/library?q=worm%20cyoa&amp;status=reading&amp;cursor=abc""#
+            ),
+            "{html}"
+        );
+        let plain = shelf(&model, &LibraryFilters::default(), now).into_string();
+        assert!(plain.contains(r#"href="/library?cursor=abc""#), "{plain}");
+
+        // With nothing more to show there is no link at all.
+        let mut done = vm(vec![serial("w7", "Worm").row(now)]);
+        done.has_more = false;
+        assert!(
+            !shelf(&done, &filters, now)
+                .into_string()
+                .contains("data-more")
+        );
     }
 
     #[test]

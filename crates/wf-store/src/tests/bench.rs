@@ -111,6 +111,7 @@ async fn bench_hot_paths() {
     let mut cursor = None;
     for _ in 0..BENCH_ITERS {
         let q = LibraryQuery {
+            search: None,
             sort: LibrarySort::RecentlyUpdated,
             limit: 50,
             cursor,

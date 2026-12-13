@@ -23,6 +23,11 @@ const TOKEN_LIST_FOR_USER: &str = "SELECT id, user_id, token_hash, prefix, label
 const TOKEN_REVOKE: &str = "UPDATE api_tokens SET revoked_at = ? \
     WHERE id = ? AND revoked_at IS NULL";
 
+/// Takes a revocation back, for the owner who revoked by mistake: the row
+/// was kept, and the token's bearer still holds the plaintext or does not.
+const TOKEN_RESTORE: &str = "UPDATE api_tokens SET revoked_at = NULL \
+    WHERE id = ? AND user_id = ? AND revoked_at IS NOT NULL";
+
 /// Tokens imported with their legacy bcrypt hash, still live. They cannot be
 /// found by hash and are the only ones a caller must compare against.
 const TOKEN_LIST_LEGACY: &str = "SELECT id, user_id, token_hash, prefix, label, \
@@ -103,6 +108,18 @@ crate::repo! {
         let res = q(TOKEN_REVOKE)
             .bind(now.as_micros())
             .bind(id)
+            .execute(pool)
+            .await
+            .map_err(sql_err)?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    /// Takes a revocation back. Returns whether the token was revoked;
+    /// an active one, another user's, or a missing one is left alone.
+    async fn restore(pool: &Pool, id: i64, user_id: UserId) -> Result<bool> {
+        let res = q(TOKEN_RESTORE)
+            .bind(id)
+            .bind(user_id.0)
             .execute(pool)
             .await
             .map_err(sql_err)?;

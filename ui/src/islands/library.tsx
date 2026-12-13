@@ -174,6 +174,9 @@ export const libraryIsland: IslandFactory = (root, data) => {
   const onClick = (event: MouseEvent): void => {
     const target = event.target as Element | null;
     if (target?.closest('[data-more]') !== null && target?.closest('[data-more]') !== undefined) {
+      // Server-rendered, it is a link to the next page (for a browser without
+      // JavaScript); here the page is appended in place instead.
+      event.preventDefault();
       void showMore();
       return;
     }

@@ -3,10 +3,9 @@
 //! no-JS add fallback (`/library/add`), and the one-shot report of an add
 //! that came back as `?added={job}`.
 //!
-//! The rows are worded here (facts, plates, sources) because the shelf
-//! needs each work's source — lead square and name — which the
-//! `/api/v2/library` items do not carry; the cursor semantics are the API's
-//! (same keyset sorts, same opaque cursor).
+//! The rows are worded here (facts, plates, sources); the cursor semantics
+//! are the API's (same keyset sorts, same opaque cursor), and a search is
+//! the shelf narrowed by its words — it pages the same way.
 
 use std::sync::Arc;
 
@@ -21,7 +20,7 @@ use wf_core::ids::WorkId;
 use wf_core::kinds::{Kind, LibraryStatus, PublishStatus};
 use wf_core::time::Timestamp;
 use wf_engine::Registry;
-use wf_store::{KeyVal, LibraryItem, LibraryQuery, LibraryRow, LibrarySort, LibraryTotals, Store};
+use wf_store::{KeyVal, LibraryItem, LibraryQuery, LibrarySort, LibraryTotals, Store};
 use wf_ui::pages::library::{
     AddedVm, KindFilter, LibraryFilters, LibrarySerial, LibraryVm, PAGE, ProviderOption, RowVm,
     StatusFilter, TotalsVm,
@@ -32,10 +31,6 @@ use wf_web::util::{decode_cursor, encode_cursor};
 use super::Pages;
 use super::shared::{SignedIn, csrf_of, gone_wrong, html, json_err, json_ok, theme_of};
 use crate::inbox::{lead_of, source_name};
-
-/// How far a search looks before it gives up. A shelf of 680 works is
-/// answered well inside it.
-const SEARCH_CAP: i64 = 60;
 
 /// Query parameters of `/library` and `/library/more`.
 #[derive(Debug, Default, Deserialize)]
@@ -89,7 +84,9 @@ async fn library_page(
         &pages.web.store,
         &pages.web.registry,
         &filters,
-        None,
+        // The page after the first, when the browser followed "Show more"
+        // without JavaScript.
+        params.cursor.as_deref(),
         added,
         now,
     )
@@ -309,9 +306,11 @@ fn serial_of(
     }
 }
 
-/// One page of the shelf (or a search's matches), worded. With `cursor`
-/// the page continues the keyset; with the filters' `q` a search runs
-/// instead (searches are capped, not paged).
+/// One page of the shelf — or of a search's matches — worded. Both are the
+/// same listing: a search is the shelf narrowed by its words, so it keeps
+/// the filters and the sort, pages with the same cursor, and says whether
+/// more follows.
+#[allow(clippy::too_many_lines)] // the two sorts read best spelled out
 async fn load_library(
     store: &Store,
     registry: &Registry,
@@ -322,85 +321,43 @@ async fn load_library(
 ) -> Result<LibraryVm> {
     let totals = store.library().totals().await?;
     let q = filters.q.trim();
-    let (rows, next_cursor, has_more, searched) = if q.is_empty() {
-        let keyset = cursor.and_then(|token| decode_cursor(token).ok());
-        let query = LibraryQuery {
-            status: status_opt(filters.status),
-            kind: kind_opt(filters.kind),
-            provider: (!filters.provider.is_empty()).then(|| filters.provider.clone()),
-            pinned: filters.pinned.opt(),
-            sort: match filters.sort {
-                wf_ui::pages::library::Sort::RecentlyUpdated => LibrarySort::RecentlyUpdated,
-                wf_ui::pages::library::Sort::RecentlyRead => LibrarySort::RecentlyRead,
-                wf_ui::pages::library::Sort::Title => LibrarySort::Title,
-                wf_ui::pages::library::Sort::Unread => LibrarySort::Unread,
-                wf_ui::pages::library::Sort::Rating => LibrarySort::Rating,
-            },
-            cursor: keyset,
-            limit: i64::try_from(PAGE).unwrap_or(50) + 1,
-        };
-        let mut items = store.library().list(&query).await?;
-        let fetched = items.len();
-        let more = fetched > PAGE;
-        if more {
-            items.truncate(PAGE);
-        }
-        let next = items.last().map(|last| {
-            encode_cursor(&wf_store::KeysetCursor {
-                key: cursor_of_last(query.sort, last),
-                id: last.work_id.0,
-            })
-        });
-        let rows = word_rows(store, registry, &items, now).await?;
-        (rows, next, more, None)
-    } else {
-        let works = store.works().search(q, SEARCH_CAP).await?;
-        let ids: Vec<WorkId> = works.iter().map(|work| work.id).collect();
-        let mut items = Vec::with_capacity(ids.len());
-        for work in &works {
-            if let Some(row) = store.library().get(work.id).await? {
-                items.push((work.clone(), row));
-            }
-        }
-        let sources = store.sources().primary_of(&ids).await?;
-        let want_status = status_opt(filters.status);
-        let want_kind = kind_opt(filters.kind);
-        let want_provider = (!filters.provider.is_empty()).then(|| filters.provider.clone());
-        let mut worded: Vec<RowVm> = items
-            .into_iter()
-            .filter(|(work, row)| {
-                let status_ok = want_status.is_none_or(|status| status == row.status);
-                let kind_ok = want_kind.is_none_or(|kind| kind == work.kind);
-                let pinned_ok = filters
-                    .pinned
-                    .opt()
-                    .is_none_or(|pinned| pinned == row.pinned);
-                status_ok && kind_ok && pinned_ok
-            })
-            .filter(|(work, _)| {
-                want_provider.as_ref().is_none_or(|provider| {
-                    sources
-                        .iter()
-                        .any(|source| source.work_id == work.id && &source.provider == provider)
-                })
-            })
-            .map(|(work, row)| {
-                let item = library_item_of(work, row);
-                let primary = sources.iter().find(|source| source.work_id == item.work_id);
-                serial_of(&item, primary, registry).row(now)
-            })
-            .collect();
-        // Searches read in title order, like the shelf's own title sort.
-        worded.sort_by_key(|row| row.title.to_lowercase());
-        (worded, None, false, Some(q.to_owned()))
+    let searched = (!q.is_empty()).then(|| q.to_owned());
+    let sort = match filters.sort {
+        wf_ui::pages::library::Sort::RecentlyUpdated => LibrarySort::RecentlyUpdated,
+        wf_ui::pages::library::Sort::RecentlyRead => LibrarySort::RecentlyRead,
+        wf_ui::pages::library::Sort::Title => LibrarySort::Title,
+        wf_ui::pages::library::Sort::Unread => LibrarySort::Unread,
+        wf_ui::pages::library::Sort::Rating => LibrarySort::Rating,
     };
+    let query = LibraryQuery {
+        search: searched.clone(),
+        status: status_opt(filters.status),
+        kind: kind_opt(filters.kind),
+        provider: (!filters.provider.is_empty()).then(|| filters.provider.clone()),
+        pinned: filters.pinned.opt(),
+        sort,
+        cursor: cursor.and_then(|token| decode_cursor(token).ok()),
+        limit: i64::try_from(PAGE).unwrap_or(50) + 1,
+    };
+    let mut items = store.library().list(&query).await?;
+    let more = items.len() > PAGE;
+    if more {
+        items.truncate(PAGE);
+    }
+    let next = items.last().map(|last| {
+        encode_cursor(&wf_store::KeysetCursor {
+            key: cursor_of_last(query.sort, last),
+            id: last.work_id.0,
+        })
+    });
+    let rows = word_rows(store, registry, &items, now).await?;
 
     Ok(LibraryVm {
         totals: totals_vm(&totals),
         providers: providers(store, registry).await?,
         rows,
-        cursor: next_cursor,
-        has_more,
+        cursor: next,
+        has_more: more,
         searched,
         added,
     })
@@ -428,42 +385,6 @@ async fn word_rows(
         rows.push(serial.row(now));
     }
     Ok(rows)
-}
-
-/// The flat item a search's (work, library row) pair makes. The store's
-/// `LibraryItem` is the join; a search has both halves separately.
-fn library_item_of(work: wf_store::Work, row: LibraryRow) -> LibraryItem {
-    LibraryItem {
-        work_id: work.id,
-        kind: work.kind,
-        title: work.title,
-        title_sort: work.title_sort,
-        author: work.author,
-        description: work.description,
-        cover_key: work.cover_key,
-        publish_status: work.publish_status,
-        started_at: work.started_at,
-        aliases: work.aliases,
-        tags: work.tags,
-        ext_ids: work.ext_ids,
-        created_at: work.created_at,
-        work_updated_at: work.updated_at,
-        status: row.status,
-        rating: row.rating,
-        notes: row.notes,
-        archive_policy: row.archive_policy,
-        pinned: row.pinned,
-        added_at: row.added_at,
-        last_read_at: row.last_read_at,
-        current_chapter_id: row.current_chapter_id,
-        current_progress: row.current_progress,
-        chapter_count: row.chapter_count,
-        unread_count: row.unread_count,
-        new_unread_count: row.new_unread_count,
-        read_count: row.read_count,
-        last_update_at: row.last_update_at,
-        library_updated_at: row.updated_at,
-    }
 }
 
 fn totals_vm(totals: &LibraryTotals) -> TotalsVm {

@@ -80,18 +80,147 @@ fn redirect_response(location: &str) -> Response {
         .into_response()
 }
 
-/// Unauthenticated response in the configured style (JSON 401 or redirect).
+/// The cookie that remembers where a signed-out browser was going, so that
+/// the gate can send it back there after signing in.
+pub const RETURN_COOKIE: &str = "wfp_return_to";
+
+/// How long that memory lasts: long enough to sign in by, short enough not
+/// to send a browser somewhere it asked for an hour ago.
+const RETURN_COOKIE_MAX_AGE: u64 = 15 * 60;
+
+/// Where a browser may be sent back to: a path on this origin only. One
+/// leading slash, and then anything but another slash or a backslash (so
+/// never `//elsewhere.example`), visible ASCII only (what a `Location`
+/// header can carry: a value that cannot would panic the redirect), and
+/// not long.
+#[must_use]
+pub fn safe_return_path(next: &str) -> Option<&str> {
+    let bytes = next.as_bytes();
+    if bytes.first() != Some(&b'/') || matches!(bytes.get(1), Some(b'/' | b'\\')) {
+        return None;
+    }
+    if next.len() > 2048
+        || next.bytes().any(|byte| {
+            byte.is_ascii_control() || byte == b' ' || byte == b'\\' || !byte.is_ascii()
+        })
+    {
+        return None;
+    }
+    Some(next)
+}
+
+/// Percent-encodes a path for a cookie value: everything but the unreserved
+/// characters and `/` goes, so the value is a plain ASCII token.
+#[must_use]
+pub fn percent_encode_path(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for byte in path.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'/') {
+            out.push(char::from(byte));
+        } else {
+            const HEX: &[u8; 16] = b"0123456789ABCDEF";
+            out.push('%');
+            out.push(char::from(HEX[usize::from(byte >> 4)]));
+            out.push(char::from(HEX[usize::from(byte & 15)]));
+        }
+    }
+    out
+}
+
+/// Reads a percent-encoded cookie value back. `None` when it is not
+/// well-formed (a `%` not followed by two hex digits, or bytes that are not
+/// UTF-8).
+#[must_use]
+pub fn percent_decode(value: &str) -> Option<String> {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hi = bytes.get(i + 1)?;
+            let lo = bytes.get(i + 2)?;
+            let digit = |b: u8| match b {
+                b'0'..=b'9' => Some(b - b'0'),
+                b'a'..=b'f' => Some(b - b'a' + 10),
+                b'A'..=b'F' => Some(b - b'A' + 10),
+                _ => None,
+            };
+            out.push(digit(*hi)? * 16 + digit(*lo)?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// The return cookie as `Set-Cookie` would carry it, or the header that
+/// clears it when `path` is `None`.
+#[must_use]
+pub fn return_cookie(path: Option<&str>, secure: bool) -> String {
+    match path {
+        Some(path) => format!(
+            "{RETURN_COOKIE}={}; Path=/; Max-Age={RETURN_COOKIE_MAX_AGE}; HttpOnly; SameSite=Lax{}",
+            percent_encode_path(path),
+            if secure { "; Secure" } else { "" }
+        ),
+        None => format!("{RETURN_COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax"),
+    }
+}
+
+/// The path a browser asked for, with its query, as the return cookie
+/// remembers it. Not the gate's own pages: signing in from one of those
+/// ends where a plain sign-in ends.
+#[must_use]
+pub fn return_path_of(uri: &http::Uri, login_path: &str) -> Option<String> {
+    let path = uri.path();
+    if path == login_path
+        || path == "/setup"
+        || path.starts_with("/assets/")
+        || path.starts_with("/api/")
+    {
+        return None;
+    }
+    Some(match uri.query() {
+        Some(query) => format!("{path}?{query}"),
+        None => path.to_owned(),
+    })
+}
+
+/// The path the return cookie carries, when there is one and it is safe to
+/// go to.
+#[must_use]
+pub fn return_path_from(headers: &HeaderMap) -> Option<String> {
+    let cookies = headers.get(header::COOKIE)?.to_str().ok()?;
+    let value = cookies
+        .split(';')
+        .find_map(|part| part.trim().strip_prefix(&format!("{RETURN_COOKIE}=")))?;
+    let decoded = percent_decode(value)?;
+    safe_return_path(&decoded).map(ToOwned::to_owned)
+}
+
+/// Unauthenticated response in the configured style (JSON 401 or redirect
+/// to the gate, remembering where the browser was going).
 pub(crate) fn unauthenticated_response(
     state: &WebState,
     method: &Method,
     headers: &HeaderMap,
+    uri: &http::Uri,
 ) -> Response {
     if let crate::config::AuthRedirects::Redirect { login_path, .. } = &state.config.redirects
         && !is_mutating(method)
         && !prefers_json(headers)
     {
         // Redirect only page navigation; API clients always get JSON.
-        return redirect_response(login_path);
+        let mut response = redirect_response(login_path);
+        if let Some(path) = return_path_of(uri, login_path) {
+            let secure = crate::auth::session::cookie_should_be_secure(&state.config, headers);
+            if let Ok(value) = header::HeaderValue::from_str(&return_cookie(Some(&path), secure)) {
+                response.headers_mut().append(header::SET_COOKIE, value);
+            }
+        }
+        return response;
     }
     ApiError::unauthenticated("sign in to continue").into_response()
 }
@@ -198,6 +327,15 @@ fn csrf_matches(expected: &str, provided: &str) -> bool {
     expected.len() == provided.len() && bool::from(expected.as_bytes().ct_eq(provided.as_bytes()))
 }
 
+/// The URI the browser asked for. The API routers are nested (`/api/v2`,
+/// `/opds`, `/img`) and a middleware inside a nest sees the request with
+/// its prefix taken off; the original is kept in an extension.
+fn asked_uri(req: &Request<Body>) -> http::Uri {
+    req.extensions()
+        .get::<axum::extract::OriginalUri>()
+        .map_or_else(|| req.uri().clone(), |original| original.0.clone())
+}
+
 /// The request's client address, for throttling.
 fn address_of(state: &WebState, req: &Request<Body>) -> String {
     state.client_address(
@@ -252,7 +390,7 @@ async fn authenticate(
             return if credentials.legacy_api {
                 ApiError::unauthenticated("sign in to continue").into_response()
             } else {
-                unauthenticated_response(&state, &method, &headers)
+                unauthenticated_response(&state, &method, &headers, &asked_uri(&req))
             };
         }
         Err(err) => return ApiError::from(err).into_response(),
@@ -395,5 +533,197 @@ impl axum::extract::FromRequestParts<Arc<WebState>> for RequiredAuth {
                     serde_json::Value::Null,
                 )
             })
+    }
+}
+
+#[cfg(test)]
+mod return_path_tests {
+    use super::*;
+    use axum::http::HeaderValue;
+
+    /// The headers of a browser carrying `cookie` as its Cookie header.
+    fn carrying(cookie: &str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::COOKIE, HeaderValue::from_str(cookie).unwrap());
+        headers
+    }
+
+    #[test]
+    fn a_return_path_stays_on_this_origin() {
+        assert_eq!(
+            safe_return_path("/library?q=worm+cyoa&sort=title"),
+            Some("/library?q=worm+cyoa&sort=title")
+        );
+        assert_eq!(safe_return_path("/"), Some("/"));
+        assert_eq!(
+            safe_return_path("/works/12/chapters/3?page=2"),
+            Some("/works/12/chapters/3?page=2")
+        );
+
+        for elsewhere in [
+            "",
+            "library",
+            "//elsewhere.example/x",
+            "/\\elsewhere.example",
+            "\\\\elsewhere.example",
+            "https://elsewhere.example/",
+            "/a b",
+            "/a\r\nLocation: https://elsewhere.example/",
+            "/a\tb",
+            "/a\0b",
+            "/café",
+        ] {
+            assert_eq!(safe_return_path(elsewhere), None, "{elsewhere:?}");
+        }
+
+        let long = format!("/{}", "a".repeat(2048));
+        assert!(
+            safe_return_path(&long).is_none(),
+            "2049 characters is too long"
+        );
+        assert_eq!(safe_return_path(&long[..2048]), Some(&long[..2048]));
+    }
+
+    #[test]
+    fn a_path_round_trips_through_its_cookie() {
+        for path in [
+            "/",
+            "/library?q=worm+cyoa&sort=title",
+            "/works/12?tag=a%20b&next=https://x.example/p?q=1",
+            "/a;b,c=d\"e\"'f#g",
+            "/caf%C3%A9",
+        ] {
+            let written = return_cookie(Some(path), true);
+            let value = written
+                .strip_prefix(&format!("{RETURN_COOKIE}="))
+                .and_then(|rest| rest.split("; ").next())
+                .unwrap_or_else(|| panic!("{written}"));
+            assert!(
+                value.bytes().all(|byte| byte.is_ascii_alphanumeric()
+                    || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'/' | b'%')),
+                "{path} becomes {value}: a plain ASCII token"
+            );
+            assert!(
+                written.ends_with("; HttpOnly; SameSite=Lax; Secure"),
+                "{written}"
+            );
+
+            // What the browser sends back, among its other cookies.
+            let sent = format!("wfp_session=abc; {RETURN_COOKIE}={value}; theme=dark");
+            assert_eq!(
+                return_path_from(&carrying(&sent)),
+                Some(path.to_owned()),
+                "{path}"
+            );
+        }
+
+        // Without a cookie, or with another one only, there is nowhere to go.
+        assert_eq!(return_path_from(&HeaderMap::new()), None);
+        assert_eq!(
+            return_path_from(&carrying("wfp_session=abc; theme=dark")),
+            None
+        );
+    }
+
+    #[test]
+    fn a_forged_cookie_sends_nowhere_else() {
+        for forged in [
+            "//elsewhere.example/x",
+            "https://elsewhere.example/",
+            "/\\elsewhere.example",
+            "%2F%2Felsewhere.example",
+            "%2f%5celsewhere.example",
+            "%20/elsewhere.example",
+            "library",
+            "%00",
+            "%FF",
+            "%C3%A9",
+            "/a%20b",
+            "/a%0d%0aLocation:%20https://elsewhere.example/",
+            "%2F%00",
+            "%",
+            "%2",
+            "%2G",
+        ] {
+            let headers = carrying(&format!("{RETURN_COOKIE}={forged}"));
+            assert_eq!(return_path_from(&headers), None, "{forged:?}");
+        }
+        let long = format!("{RETURN_COOKIE}={}", "%41".repeat(1025));
+        assert_eq!(return_path_from(&carrying(&long)), None);
+        // The last of a name repeated is not the one read: the first is.
+        let twice = carrying(&format!(
+            "{RETURN_COOKIE}=/library; {RETURN_COOKIE}=//elsewhere.example"
+        ));
+        assert_eq!(return_path_from(&twice), Some("/library".to_owned()));
+    }
+
+    #[test]
+    fn a_cookie_that_remembers_is_cleared_and_not_secured_on_http() {
+        let cleared = return_cookie(None, true);
+        assert_eq!(
+            cleared,
+            format!("{RETURN_COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax")
+        );
+        assert!(cleared.ends_with("SameSite=Lax"));
+        assert!(
+            !return_cookie(Some("/library"), false).contains("Secure"),
+            "over plain HTTP a Secure cookie would be dropped and nothing would be remembered"
+        );
+        assert_eq!(RETURN_COOKIE_MAX_AGE, 15 * 60);
+    }
+
+    #[test]
+    fn the_gate_remembers_a_page_and_not_its_own_requests() {
+        let uri = |target: &str| target.parse::<http::Uri>().unwrap();
+        assert_eq!(
+            return_path_of(&uri("/library?q=worm"), "/login"),
+            Some("/library?q=worm".to_owned())
+        );
+        assert_eq!(
+            return_path_of(&uri("/works/12/chapters/3?page=2"), "/login"),
+            Some("/works/12/chapters/3?page=2".to_owned())
+        );
+        assert_eq!(
+            return_path_of(&uri("/library"), "/login"),
+            Some("/library".to_owned())
+        );
+        for own in [
+            "/login",
+            "/login?next=/library",
+            "/setup",
+            "/assets/app.css",
+            "/assets/fonts/serif.woff2?v=3",
+            "/api/v2/library",
+            "/api/v1/meta",
+        ] {
+            assert_eq!(return_path_of(&uri(own), "/login"), None, "{own}");
+        }
+    }
+
+    #[test]
+    fn percent_coding_decodes_what_it_encodes_and_refuses_the_rest() {
+        assert_eq!(
+            percent_encode_path("/a?b=c&d=e f"),
+            "/a%3Fb%3Dc%26d%3De%20f"
+        );
+        assert_eq!(percent_encode_path("/~a-b_c.d/e"), "/~a-b_c.d/e");
+        assert_eq!(
+            percent_decode("/a%3Fb%3Dc%26d%3De%20f").as_deref(),
+            Some("/a?b=c&d=e f")
+        );
+        assert_eq!(percent_decode("%C3%A9").as_deref(), Some("é"));
+        assert_eq!(percent_decode(""), Some(String::new()));
+        for bad in ["%", "%2", "%2G", "%G2", "%FF", "%C3"] {
+            assert_eq!(percent_decode(bad), None, "{bad}");
+        }
+        let mut all = String::new();
+        for byte in 0..=u8::MAX {
+            all.push(char::from(byte));
+        }
+        // Latin-1 is not UTF-8 past 0x7F, so only the first half returns.
+        assert_eq!(
+            percent_decode(&percent_encode_path(&all[..0x80])),
+            Some(all[..0x80].to_owned())
+        );
     }
 }

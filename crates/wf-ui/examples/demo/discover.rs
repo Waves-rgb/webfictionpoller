@@ -67,6 +67,7 @@ pub fn routes() -> Router {
         .route("/discover", get(discover))
         .route("/sync", get(sync))
         .route("/api/demo/search", get(demo_search))
+        .route("/api/demo/discover/library", get(demo_library))
         .route("/api/demo/resolve", get(demo_resolve))
         .route("/api/v2/library", post(demo_track))
         .route("/api/v2/jobs/{id}", get(demo_job))
@@ -152,7 +153,31 @@ fn demo_endpoints() -> DiscoverEndpoints {
         search: "/api/demo/search".to_owned(),
         resolve: "/api/demo/resolve".to_owned(),
         track: "/discover/track".to_owned(),
+        library: "/api/demo/discover/library".to_owned(),
     }
+}
+
+/// `GET /api/demo/discover/library` — the shelf's half of a search typed
+/// into the page, as the real route answers it: the fixture's two titles
+/// answer a query that begins like theirs, nothing else does.
+async fn demo_library(Query(query): Query<PageQuery>) -> Response {
+    let q = query.q.unwrap_or_default();
+    let hits: Vec<_> = if q.trim().to_lowercase().starts_with("mother") {
+        library_hits()
+    } else {
+        Vec::new()
+    };
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "application/json")],
+        serde_json::json!({
+            "q": q,
+            "hits": hits.iter().map(LibHit::as_json).collect::<Vec<_>>(),
+            "more": false,
+        })
+        .to_string(),
+    )
+        .into_response()
 }
 
 async fn discover(Query(query): Query<PageQuery>, headers: HeaderMap) -> Response {
@@ -171,6 +196,7 @@ async fn discover(Query(query): Query<PageQuery>, headers: HeaderMap) -> Respons
                 url: "https://www.royalroad.com/fiction/21220".to_owned(),
             }),
             started: false,
+            library_more: false,
             endpoints: demo_endpoints(),
         }
     } else {
@@ -181,6 +207,7 @@ async fn discover(Query(query): Query<PageQuery>, headers: HeaderMap) -> Respons
             engines: demo_engines(),
             url_target: None,
             started: false,
+            library_more: true,
             endpoints: demo_endpoints(),
         }
     };

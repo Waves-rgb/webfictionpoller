@@ -547,3 +547,71 @@ async fn every_write_a_client_can_see_bumps_its_scopes() {
     assert_eq!(versions.bump(&custom).await.unwrap(), 2);
     assert_eq!(versions.get(&custom).await.unwrap(), 2);
 }
+
+#[tokio::test]
+async fn a_dead_job_is_tried_again_from_the_start_and_a_waiting_one_is_withdrawn() {
+    let t = test_store().await;
+    let mut j = NewJob::new("fetch_content", BASE);
+    j.max_attempts = 1;
+    let dead = t.store.jobs().enqueue(&j, BASE).await.unwrap();
+    let claimed = t.store.jobs().claim("w1", BASE).await.unwrap().unwrap();
+    assert_eq!(claimed.id, dead);
+    t.store
+        .jobs()
+        .fail(dead, "the site was down", ts(1))
+        .await
+        .unwrap();
+    let gone = t.store.jobs().get(dead).await.unwrap().unwrap();
+    assert_eq!(gone.state, crate::JobState::Dead);
+    assert_eq!(gone.attempts, 1);
+    assert!(gone.locked_by.is_none(), "a dead job holds no worker");
+
+    // A dead job is not waiting, so it cannot be withdrawn…
+    assert!(!t.store.jobs().cancel(dead).await.unwrap());
+
+    // …and a waiting one is going to run, so there is nothing to retry.
+    let waiting = t
+        .store
+        .jobs()
+        .enqueue(&job("poll_source", Some(uniq("cancel")), 100, 100), BASE)
+        .await
+        .unwrap();
+    assert!(!t.store.jobs().retry(waiting, ts(2)).await.unwrap());
+
+    // Tried again: due when asked, counted from the start, holding nothing.
+    assert!(t.store.jobs().retry(dead, ts(2)).await.unwrap());
+    let back = t.store.jobs().get(dead).await.unwrap().unwrap();
+    assert_eq!(back.state, crate::JobState::Queued);
+    assert_eq!(back.run_at, ts(2));
+    assert_eq!(back.attempts, 0);
+    assert_eq!(back.max_attempts, 1, "its limit is what it was");
+    assert!(back.last_error.is_none());
+    assert!(back.locked_by.is_none() && back.locked_at.is_none());
+    assert!(
+        !t.store.jobs().retry(dead, ts(3)).await.unwrap(),
+        "no longer dead: a second try changes nothing"
+    );
+
+    // Withdrawn: gone from the queue, and not brought back by a claim.
+    assert!(t.store.jobs().cancel(waiting).await.unwrap());
+    assert!(t.store.jobs().get(waiting).await.unwrap().is_none());
+    assert!(!t.store.jobs().cancel(waiting).await.unwrap());
+    assert_eq!(t.store.jobs().counts().await.unwrap().len(), 1);
+
+    // One that is running belongs to its worker: it cannot be withdrawn.
+    let running = t
+        .store
+        .jobs()
+        .enqueue(&job("fetch_content", None, 0, 0), BASE)
+        .await
+        .unwrap();
+    let claimed = t.store.jobs().claim("w2", ts(2)).await.unwrap().unwrap();
+    assert_eq!(claimed.id, running, "the lowest priority value goes first");
+    assert!(!t.store.jobs().cancel(running).await.unwrap());
+    assert!(t.store.jobs().get(running).await.unwrap().is_some());
+
+    // The one tried again is picked up like any other job.
+    let again = t.store.jobs().claim("w3", ts(2)).await.unwrap().unwrap();
+    assert_eq!(again.id, dead);
+    assert_eq!(again.attempts, 0);
+}

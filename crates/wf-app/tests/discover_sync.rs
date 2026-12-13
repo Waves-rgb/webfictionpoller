@@ -15,7 +15,7 @@ use tower::ServiceExt as _;
 use wf_app::app::App;
 use wf_app::atsu::CLIENT_SECRET;
 use wf_app::config::{Config, CookieSecure, Paths};
-use wf_core::kinds::{Kind, PublishStatus};
+use wf_core::kinds::{Kind, LibraryStatus, PublishStatus};
 use wf_core::time::Timestamp;
 use wf_store::{NewSyncAccount, NewWork};
 
@@ -73,6 +73,15 @@ async fn send(app: &App, request: Request<Body>) -> Answer {
         .expect("a body")
         .to_bytes();
     (status, headers, String::from_utf8_lossy(&body).into_owned())
+}
+
+fn get_json_as(path: &str, cookie: &str) -> Request<Body> {
+    Request::builder()
+        .uri(path)
+        .header(header::ACCEPT, "application/json")
+        .header(header::COOKIE, cookie)
+        .body(Body::empty())
+        .expect("a request")
 }
 
 fn get_as(path: &str, cookie: &str) -> Request<Body> {
@@ -277,8 +286,8 @@ async fn discover_answers_from_the_library_first() {
     // Nothing in the shelves says so plainly.
     let (_, _, nothing) = send(&app, get_as("/discover?q=zzznope", &cookie)).await;
     assert!(
-        nothing.contains("Nothing in your library matches."),
-        "{nothing}"
+        nothing.contains("Nothing in your library matches \u{201c}zzznope\u{201d}."),
+        "it names what was looked for: {nothing}"
     );
 
     // The engine strip stands beside the library answer.
@@ -791,5 +800,155 @@ async fn sync_now_queues_and_disconnect_destroys_without_undo() {
         .filter(|a| a.provider == "atsu")
         .count();
     assert_eq!(accounts, 0);
+    app.store.close().await;
+}
+
+/// Tracks a prose work of `title`, with no source.
+async fn track_titled(app: &App, title: &str) -> wf_core::ids::WorkId {
+    let now = Timestamp::now();
+    let id = app
+        .store
+        .works()
+        .insert(&NewWork::text(title), now)
+        .await
+        .unwrap();
+    app.store
+        .library()
+        .track(id, LibraryStatus::Reading, now)
+        .await
+        .unwrap();
+    id
+}
+
+/// A shelf of fifty-six answers to "mother", and one work that does not
+/// answer it: the id of the first answer and of the other.
+async fn seed_mothers(app: &App) -> (i64, i64) {
+    let first = seed_royalroad(app).await;
+    for n in 1..=55 {
+        track_titled(app, &format!("Mother of Learning, volume {n}")).await;
+    }
+    let other = track_titled(app, "The Colour of Magic").await.0;
+    (first, other)
+}
+
+#[tokio::test]
+async fn discover_shows_one_page_of_the_shelfs_answers_and_points_at_the_rest() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, cookie) = owners_browser(dir.path()).await;
+    let (first, other) = seed_mothers(&app).await;
+
+    let (status, _, page) = send(&app, get_as("/discover?q=mother", &cookie)).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!(
+        page.matches("data-dsc-lib-hit=").count(),
+        20,
+        "one page of answers: {page}"
+    );
+    assert!(
+        page.contains(r#"href="/library?q=mother""#),
+        "the rest are one link away: {page}"
+    );
+    assert!(
+        !page.contains(&format!("w{other}\"")),
+        "a title without the word is not an answer: {page}"
+    );
+    let payload = page
+        .split(r#"<script type="application/json" data-island="discover">"#)
+        .nth(1)
+        .and_then(|rest| rest.split("</script>").next())
+        .expect("the island's payload");
+    let payload: serde_json::Value = serde_json::from_str(payload).unwrap();
+    assert_eq!(payload["libraryMore"], true);
+    assert_eq!(payload["endpoints"]["library"], "/discover/library");
+
+    // What the island reads when a search is typed: the same answers as JSON.
+    let (status, _, body) = send(&app, get_json_as("/discover/library?q=mother", &cookie)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let answer: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(answer["q"], "mother");
+    assert_eq!(answer["hits"].as_array().unwrap().len(), 20, "{body}");
+    assert_eq!(answer["more"], true, "{body}");
+    assert!(
+        answer["hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|hit| hit["workId"] == first),
+        "{body}"
+    );
+    assert!(!body.contains(&format!("\"workId\":{other}")), "{body}");
+
+    // A word cut in the middle of a title is still an answer…
+    let (_, _, body) = send(&app, get_json_as("/discover/library?q=colour", &cookie)).await;
+    assert!(
+        body.contains(&format!("\"workId\":{other}")),
+        "the shelf's search, the same on both pages: {body}"
+    );
+
+    // …and nothing, or an address, asks for nothing.
+    let (_, _, body) = send(&app, get_json_as("/discover/library?q=", &cookie)).await;
+    let answer: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(answer["hits"].as_array().unwrap().len(), 0, "{body}");
+    assert_eq!(answer["more"], false, "{body}");
+    let (_, _, body) = send(
+        &app,
+        get_json_as(
+            "/discover/library?q=https%3A%2F%2Fwww.royalroad.com%2Ffiction%2F21220",
+            &cookie,
+        ),
+    )
+    .await;
+    let answer: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert!(answer["hits"].as_array().unwrap().is_empty(), "{body}");
+    app.store.close().await;
+}
+
+#[tokio::test]
+async fn the_shelfs_own_search_pages_through_a_long_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, cookie) = owners_browser(dir.path()).await;
+    let (_first, other) = seed_mothers(&app).await;
+
+    // A page of it, then a link to the rest, then the rest — fifty-six
+    // answers over two pages, none twice, the other work in neither.
+    let (status, _, shelf) = send(&app, get_as("/library?q=mother", &cookie)).await;
+    assert_eq!(status, StatusCode::OK, "{shelf}");
+    let next = shelf
+        .split(r#"data-more="1" href=""#)
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .expect("a search longer than a page offers the next");
+    // As a browser would read it out of the page.
+    let next = next.replace("&amp;", "&");
+    assert!(next.starts_with("/library?q=mother&cursor="), "{next}");
+    let (status, _, rest) = send(&app, get_as(&next, &cookie)).await;
+    assert_eq!(status, StatusCode::OK, "{rest}");
+    assert!(
+        !rest.contains("data-more="),
+        "the last of the answers, and no more: {rest}"
+    );
+    // The rows each page lists, by the work they are for.
+    let rows_of = |html: &str| -> Vec<String> {
+        html.split("data-row-id=\"w")
+            .skip(1)
+            .filter_map(|after| after.split('"').next().map(ToOwned::to_owned))
+            .collect()
+    };
+    let first_page = rows_of(&shelf);
+    assert_eq!(first_page.len(), 50, "a page is fifty: {shelf}");
+    let mut listed = first_page;
+    listed.extend(rows_of(&rest));
+    let mut unique = listed.clone();
+    unique.sort_unstable();
+    unique.dedup();
+    assert_eq!(
+        (unique.len(), listed.len()),
+        (56, 56),
+        "every answer once: {shelf}{rest}"
+    );
+    assert!(
+        !unique.contains(&other.to_string()),
+        "the other work is not among them"
+    );
     app.store.close().await;
 }

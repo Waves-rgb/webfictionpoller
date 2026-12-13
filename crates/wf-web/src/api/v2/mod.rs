@@ -74,6 +74,7 @@ fn json_routes(state: &Arc<WebState>) -> Router<Arc<WebState>> {
     Router::new()
         .route("/auth/me", axum::routing::get(auth_routes::me))
         .route("/auth/logout", axum::routing::post(auth_routes::logout))
+        .route("/auth/password", axum::routing::post(auth_routes::password))
         .route(
             "/library",
             axum::routing::get(library::list).post(track::track),
@@ -150,6 +151,7 @@ fn json_routes(state: &Arc<WebState>) -> Router<Arc<WebState>> {
             "/sources/{id}",
             axum::routing::patch(sources::update).delete(sources::remove),
         )
+        .route("/sources", axum::routing::get(sources::list))
         .route("/sources/{id}/enable", axum::routing::post(sources::enable))
         .route(
             "/sources/{id}/disable",
@@ -170,6 +172,14 @@ fn json_routes(state: &Arc<WebState>) -> Router<Arc<WebState>> {
         )
         .route("/admin/engines", axum::routing::get(admin::engines))
         .route("/admin/jobs", axum::routing::get(admin::jobs))
+        .route(
+            "/admin/jobs/{id}/retry",
+            axum::routing::post(admin::retry_job),
+        )
+        .route(
+            "/admin/jobs/{id}/cancel",
+            axum::routing::post(admin::cancel_job),
+        )
         .route("/admin/settings", axum::routing::get(admin::settings))
         .route("/admin/settings", axum::routing::put(admin::put_setting))
         .route(
@@ -183,6 +193,10 @@ fn json_routes(state: &Arc<WebState>) -> Router<Arc<WebState>> {
         .route("/tokens", axum::routing::get(admin::list_tokens))
         .route("/tokens", axum::routing::post(admin::issue_token))
         .route("/tokens/{id}", axum::routing::delete(admin::revoke_token))
+        .route(
+            "/tokens/{id}/restore",
+            axum::routing::post(admin::restore_token),
+        )
         .route("/export/opml", axum::routing::get(interchange::export_opml))
         .route(
             "/import/opml",

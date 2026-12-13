@@ -535,6 +535,36 @@ impl Sync {
         self.enqueue_job(job).await
     }
 
+    /// Puts a dead job back in the queue as a fresh attempt, because the
+    /// owner asked. Returns whether the job was dead; a job in any other
+    /// state, or one that is gone, is left alone.
+    pub async fn retry_job(&self, id: JobId) -> Result<bool> {
+        let retried = self.store().jobs().retry(id, Timestamp::now()).await?;
+        if retried {
+            self.job_changed(id, "queued");
+        }
+        Ok(retried)
+    }
+
+    /// Withdraws a job that is waiting, because the owner asked. Returns
+    /// whether it was waiting; a running job is left to finish, and a
+    /// finished one is history and stays.
+    pub async fn cancel_job(&self, id: JobId) -> Result<bool> {
+        let cancelled = self.store().jobs().cancel(id).await?;
+        if cancelled {
+            self.job_changed(id, "cancelled");
+        }
+        Ok(cancelled)
+    }
+
+    fn job_changed(&self, id: JobId, state: &str) {
+        self.bus().signal(wf_core::events::Event::new(
+            wf_core::events::EventKind::JobChanged,
+            serde_json::json!({ "job_id": id.0, "state": state }),
+        ));
+        self.shared.wake.notify_one();
+    }
+
     /// Enqueues a poll job for `source_id` with a full listing (backfill).
     pub async fn schedule_full_poll(&self, source_id: SourceId) -> Result<JobId> {
         let job = NewJob {

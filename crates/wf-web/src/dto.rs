@@ -373,12 +373,16 @@ pub struct LibraryItemDto {
     pub work: WorkDto,
     /// Tracking state.
     pub library: LibraryDto,
+    /// The work's primary source: where it is read and polled. A shelf
+    /// card's lead square and source name come from it.
+    pub source: Option<SourceDto>,
 }
 
 impl LibraryItemDto {
-    /// Maps a store row (the flat `LibraryItem` carries both halves).
+    /// Maps a store row (the flat `LibraryItem` carries both halves) and
+    /// its primary source, when one is given.
     #[must_use]
-    pub fn from_row(item: &LibraryItem) -> Self {
+    pub fn from_row(item: &LibraryItem, source: Option<&wf_store::Source>) -> Self {
         let library = LibraryRow {
             work_id: item.work_id,
             status: item.status,
@@ -418,6 +422,7 @@ impl LibraryItemDto {
         Self {
             work: WorkDto::from_row(&work),
             library: LibraryDto::from_row(&library),
+            source: source.map(SourceDto::from_row),
         }
     }
 }

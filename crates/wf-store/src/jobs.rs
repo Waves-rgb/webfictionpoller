@@ -64,6 +64,16 @@ const JOB_RESCHEDULE: &str = "UPDATE jobs SET state = 'queued', run_at = ?, \
     locked_by = NULL, locked_at = NULL, updated_at = ? \
     WHERE id = ? AND state = 'running'";
 
+/// Puts a dead job back in the queue for the owner, as a fresh attempt: the
+/// count starts over, the old error is dropped, and it is due at once.
+const JOB_RETRY: &str = "UPDATE jobs SET state = 'queued', attempts = 0, run_at = ?, \
+    last_error = NULL, locked_by = NULL, locked_at = NULL, updated_at = ? \
+    WHERE id = ? AND state = 'dead'";
+
+/// Withdraws a job that is waiting. A running job is left to finish; a
+/// finished one is history and stays.
+const JOB_CANCEL: &str = "DELETE FROM jobs WHERE id = ? AND state = 'queued'";
+
 /// Makes a queued job due at `run_at` and top priority, in one statement: a
 /// "check now" over a job that is waiting (a rate-limit pause, the first-run
 /// spread, a retry backoff). Jobs in any other state are left alone, and so
@@ -178,6 +188,30 @@ crate::repo! {
             removed += u64::try_from(res.rows_affected()).unwrap_or(u64::MAX);
         }
         Ok(removed)
+    }
+
+    /// Puts a dead job back in the queue as a fresh attempt, due now.
+    /// Returns whether the job was dead; anything else is left alone.
+    async fn retry(pool: &Pool, id: JobId, now: Timestamp) -> Result<bool> {
+        let res = q(JOB_RETRY)
+            .bind(now.as_micros())
+            .bind(now.as_micros())
+            .bind(id.0)
+            .execute(pool)
+            .await
+            .map_err(sql_err)?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    /// Withdraws a job that is waiting (the owner asked). Returns whether
+    /// it was; a running job is left to finish, a finished one stays.
+    async fn cancel(pool: &Pool, id: JobId) -> Result<bool> {
+        let res = q(JOB_CANCEL)
+            .bind(id.0)
+            .execute(pool)
+            .await
+            .map_err(sql_err)?;
+        Ok(res.rows_affected() > 0)
     }
 
     /// How many jobs are in each state.

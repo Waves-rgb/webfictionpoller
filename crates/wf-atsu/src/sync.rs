@@ -1648,6 +1648,7 @@ async fn library_items(store: &Store) -> Result<Vec<LibraryItem>> {
     store
         .library()
         .list(&LibraryQuery {
+            search: None,
             limit: LIBRARY_SCAN_LIMIT,
             ..LibraryQuery::default()
         })

@@ -149,7 +149,9 @@ pub struct EngineVm {
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct SourceVm {
-    /// The row id the island sends back (`s123`).
+    /// The source's id, as the island sends it back: the id the API's
+    /// source routes take (it was sent with a letter in front, which they
+    /// refused).
     pub id: String,
     /// The work this source carries a copy of.
     pub work: String,
@@ -175,7 +177,8 @@ pub struct SourceVm {
 pub struct EnginesEndpoints {
     /// `POST` — check every enabled source now.
     pub check_all: String,
-    /// Prefix; `{id}/check-now|enable|disable|promote` follows.
+    /// Prefix; `{id}/check-now|enable|disable|promote` follows, with the
+    /// source's own id.
     pub source_actions: String,
     /// Where this section's JSON lives.
     pub data: &'static str,
@@ -190,6 +193,11 @@ pub struct EnginesVm {
     pub attention: Vec<SourceVm>,
     /// Sources that need attention beyond the ones shown.
     pub attention_more: u32,
+    /// Sources switched off: not polled, not read, their chapters kept.
+    /// They are listed so that one can be found and switched back on.
+    pub switched_off: Vec<SourceVm>,
+    /// Switched-off sources beyond the ones shown.
+    pub switched_off_more: u32,
     pub endpoints: EnginesEndpoints,
 }
 
@@ -197,6 +205,7 @@ pub struct EnginesVm {
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct JobVm {
+    /// The job's id, as the island sends it back to the queue's routes.
     pub id: String,
     pub kind: String,
     /// The kind in the page's words.
@@ -223,6 +232,9 @@ pub struct JobsEndpoints {
     pub data: &'static str,
     /// The event stream (`job_changed`, `poll_progress`, `progress_changed`).
     pub events: &'static str,
+    /// `POST` prefix; `{id}/retry` (one the queue gave up on) and
+    /// `{id}/cancel` (one still waiting) follow.
+    pub actions: String,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -350,6 +362,10 @@ pub struct AccountsEndpoints {
     pub tokens: &'static str,
     /// `DELETE` prefix; the id follows.
     pub token_revoke: &'static str,
+    /// `POST` prefix; `{id}/restore` follows, for a token revoked by mistake.
+    pub token_restore: &'static str,
+    /// `POST` — the signed-in account's own password, with the current one.
+    pub password: &'static str,
     /// Where this section's JSON lives.
     pub data: &'static str,
 }
@@ -711,6 +727,25 @@ fn engines_section(vm: &EnginesVm) -> Markup {
                     (attention_row(source))
                 }
             }
+            // Only when there is one: an instance with nothing switched off
+            // has nothing to say about it.
+            @if !vm.switched_off.is_empty() {
+                h3.admin-sub { "Switched off" }
+                @if vm.switched_off_more > 0 {
+                    p.admin-quiet {
+                        "and "
+                        (thousands(u64::from(vm.switched_off_more)))
+                        " more, older than these."
+                    }
+                }
+                @for source in &vm.switched_off {
+                    (attention_row(source))
+                }
+                p.admin-quiet {
+                    "A switched-off copy is neither polled nor read; the chapters it \
+                     already brought stay. Enable one to poll it again."
+                }
+            }
         }
     }
 }
@@ -811,8 +846,9 @@ fn attention_row(source: &SourceVm) -> Markup {
                 }
             }
             div.mrow__actions {
-                (source_action(source, "check-now", "Check now"))
+                // A switched-off copy has nothing to check until it is on.
                 @if source.enabled {
+                    (source_action(source, "check-now", "Check now"))
                     (source_action(source, "disable", "Disable"))
                 } @else {
                     (source_action(source, "enable", "Enable"))
@@ -860,6 +896,7 @@ fn jobs_section(vm: &JobsVm) -> Markup {
                                 th scope="col" { "State" }
                                 th scope="col" class="num" { "Attempts" }
                                 th scope="col" { "Run time" }
+                                th scope="col" { "Here" }
                             }
                         }
                         tbody {
@@ -870,9 +907,9 @@ fn jobs_section(vm: &JobsVm) -> Markup {
                     }
                 }
                 p.admin-quiet {
-                    "The queue retries a failing job itself, up to what its attempts say; \
-                     what it gave up on stays here with its error. There is no retry or \
-                     cancel from the page — the queue's own schedule is the treatment."
+                    "The queue retries a failing job itself, up to what its attempts say. \
+                     One it gave up on can be tried again from here, and one still waiting \
+                     can be withdrawn; a job that is running is left to finish."
                 }
             }
         }
@@ -903,6 +940,23 @@ fn job_row(job: &JobVm) -> Markup {
             }
             td class="num" { (job.attempts) }
             td { (job.run_label) }
+            td {
+                div.mrow__actions {
+                    @if job.state == "dead" {
+                        button.btn.btn--quiet.btn--sm type="button"
+                            data-job-action="retry" data-job-id=(job.id)
+                        {
+                            "Try again"
+                        }
+                    } @else if job.state == "queued" {
+                        button.btn.btn--quiet.btn--sm type="button"
+                            data-job-action="cancel" data-job-id=(job.id)
+                        {
+                            "Withdraw"
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -1085,14 +1139,30 @@ fn accounts_section(vm: &AccountsVm) -> Markup {
                 }
             }
             p.admin-quiet {
-                "A password is set when the account is created and changed from the \
-                 command line: "
+                "Another account's password is changed from the command line: "
                 code.setting-key { "webfictionpoller user set-password <name>" }
+            }
+            h3.admin-sub { "Your password" }
+            div.setting-add {
+                input.input id="password-current" type="password"
+                    placeholder="current password" autocomplete="current-password"
+                    aria-label="Your current password";
+                input.input id="password-new" type="password"
+                    placeholder="new password, 8 characters or more" autocomplete="new-password"
+                    aria-label="The new password";
+                button.btn.btn--secondary type="button" data-password-action="change" {
+                    "Change the password"
+                }
+            }
+            p.admin-quiet {
+                "Changing it signs out every other browser and reader signed in as \
+                 you: a password is changed when something else may have it."
             }
             h3.admin-sub { "API tokens" }
             p.admin-quiet.admin-quiet--lead {
                 "A token is a password for a reader or a script. Its plaintext is shown \
-                 once, when it is issued; afterwards only its prefix is kept."
+                 once, when it is issued; afterwards only its prefix is kept. One revoked \
+                 by mistake can be restored for a moment afterwards, where it was revoked."
             }
             @if vm.tokens.is_empty() {
                 p.admin-quiet { "No token is active." }
@@ -1338,6 +1408,7 @@ pub fn demo_endpoints() -> (
         JobsEndpoints {
             data: "/admin/data/jobs",
             events: "/api/demo/events",
+            actions: "/api/demo/admin/jobs".to_owned(),
         },
         StorageEndpoints {
             data: "/admin/data/storage",
@@ -1351,6 +1422,8 @@ pub fn demo_endpoints() -> (
             users: "/api/demo/admin/users",
             tokens: "/api/demo/admin/tokens",
             token_revoke: "/api/demo/admin/tokens",
+            token_restore: "/api/demo/admin/tokens",
+            password: "/api/demo/admin/password",
             data: "/admin/data/accounts",
         },
         ProvidersEndpoints {
@@ -1540,7 +1613,7 @@ impl EnginesVm {
                       enabled: bool,
                       primary: bool| {
             SourceVm {
-                id: format!("s{id}"),
+                id: id.to_string(),
                 work: work.to_owned(),
                 provider_label: label.to_owned(),
                 lead,
@@ -1607,6 +1680,19 @@ impl EnginesVm {
             engines,
             attention,
             attention_more: 2,
+            switched_off: vec![source(
+                2318,
+                "Worth the Candle",
+                "SpaceBattles",
+                SourceLead::SpaceBattles,
+                "disabled",
+                "switched off",
+                "",
+                Some(relative_time(now, now - 9 * hour)),
+                false,
+                false,
+            )],
+            switched_off_more: 0,
             endpoints,
         }
     }
@@ -1630,7 +1716,7 @@ impl JobsVm {
                    run_at: i64,
                    error: Option<&str>| {
             JobVm {
-                id: format!("j{id}"),
+                id: id.to_string(),
                 kind: kind.to_owned(),
                 kind_label: kind_label.to_owned(),
                 target: target.to_owned(),
@@ -1969,6 +2055,9 @@ pub fn demo_admin_router() -> axum::Router {
             "/api/demo/admin/sources/{id}/{action}",
             post(demo_source_action),
         )
+        .route("/api/demo/admin/jobs/{id}/{action}", post(demo_job_action))
+        .route("/api/demo/admin/password", post(demo_password))
+        .route("/api/demo/admin/tokens/{id}/restore", post(demo_ok))
         .route(
             "/api/demo/admin/settings",
             post(demo_ok).put(demo_ok).delete(demo_ok),
@@ -2073,12 +2162,12 @@ async fn demo_ok() -> axum::response::Response {
 }
 
 /// A source action confirms — unless the demonstration wants the failure
-/// path visible: source `s404` always fails.
+/// path visible: source `404` always fails.
 #[allow(clippy::unused_async)]
 async fn demo_source_action(
     axum::extract::Path((id, action)): axum::extract::Path<(String, String)>,
 ) -> axum::response::Response {
-    if id == "s404" {
+    if id == "404" {
         use axum::response::IntoResponse as _;
         return (
             axum::http::StatusCode::INTERNAL_SERVER_ERROR,
@@ -2091,6 +2180,20 @@ async fn demo_source_action(
     }
     let _ = action;
     json_demo(serde_json::json!({ "ok": true }))
+}
+
+/// A job action answers as the queue does: tried again, or withdrawn.
+#[allow(clippy::unused_async)]
+async fn demo_job_action(
+    axum::extract::Path((id, action)): axum::extract::Path<(String, String)>,
+) -> axum::response::Response {
+    json_demo(serde_json::json!({ "ok": true, "id": id, "action": action }))
+}
+
+/// A password change answers as the API does: how many other sessions ended.
+#[allow(clippy::unused_async)]
+async fn demo_password() -> axum::response::Response {
+    json_demo(serde_json::json!({ "ok": true, "message": "password changed", "sessions_ended": 0 }))
 }
 
 /// A token issue answers a plaintext once — demonstration text.
@@ -2236,8 +2339,173 @@ mod tests {
         assert!(!html.contains("id=\"engines\""), "{html}");
         assert!(html.contains("Given up"), "{html}");
         assert!(
-            html.contains("There is no retry or cancel"),
-            "the queue says what will happen to a failed job"
+            html.contains("can be tried again from here"),
+            "the queue says what can be done about a failed job: {html}"
+        );
+    }
+
+    /// One row's markup: from `start` to the next row, or the end.
+    fn row_of(html: &str, start: usize) -> String {
+        let rest = &html[start..];
+        let end = ["<div class=\"mrow\"", "<tr "]
+            .iter()
+            .filter_map(|needle| rest[1..].find(needle).map(|at| at + 1))
+            .min()
+            .unwrap_or(rest.len());
+        rest[..end].to_owned()
+    }
+
+    #[test]
+    fn a_job_the_queue_gave_up_on_is_offered_again_and_a_waiting_one_withdrawn() {
+        let jobs = demo().jobs.clone();
+        let html = admin_section_shell(
+            ThemePref::Auto,
+            "",
+            Jobs,
+            false,
+            None,
+            &SectionVm::Jobs(jobs.clone()),
+        )
+        .into_string();
+        for job in &jobs.jobs {
+            let at = html
+                .find(&format!("<tr data-job-id=\"{}\"", job.id))
+                .expect("the job has a row");
+            let row = row_of(&html, at);
+            match job.state.as_str() {
+                "dead" => {
+                    assert!(row.contains("data-job-action=\"retry\""), "{row}");
+                    assert!(row.contains("Try again"), "{row}");
+                    assert!(!row.contains("cancel"), "{row}");
+                }
+                "queued" => {
+                    assert!(row.contains("data-job-action=\"cancel\""), "{row}");
+                    assert!(row.contains("Withdraw"), "{row}");
+                    assert!(!row.contains("retry"), "{row}");
+                }
+                _ => assert!(
+                    !row.contains("data-job-action"),
+                    "{} is left to the queue: {row}",
+                    job.state
+                ),
+            }
+            // The id is the queue's own: what its routes take.
+            assert!(
+                job.id.chars().all(|c| c.is_ascii_digit()),
+                "{} is sent back as the job's id",
+                job.id
+            );
+        }
+        assert!(html.contains("is left to finish"), "{html}");
+        let payload: serde_json::Value =
+            serde_json::from_str(&section_json(Jobs, &SectionVm::Jobs(jobs.clone()), true))
+                .expect("the payload is JSON");
+        assert_eq!(payload["endpoints"]["actions"], "/api/demo/admin/jobs");
+    }
+
+    #[test]
+    fn the_copies_switched_off_are_listed_to_be_switched_back_on() {
+        let engines = demo().engines.clone();
+        let html = admin_section_shell(
+            ThemePref::Auto,
+            "",
+            Engines,
+            false,
+            None,
+            &SectionVm::Engines(engines.clone()),
+        )
+        .into_string();
+        assert!(html.contains("Switched off"), "{html}");
+        assert_eq!(engines.switched_off.len(), 1);
+        let off = &engines.switched_off[0];
+        assert_eq!((off.state.as_str(), off.enabled), ("disabled", false));
+        let at = html
+            .find(&format!("data-source-id=\"{}\"", off.id))
+            .expect("the switched-off copy has a row");
+        let row = row_of(&html, at);
+        assert!(row.contains("data-source-action=\"enable\""), "{row}");
+        assert!(row.contains("Enable"), "{row}");
+        assert!(
+            !row.contains("check-now") && !row.contains("data-source-action=\"disable\""),
+            "nothing to check, nothing to switch off again: {row}"
+        );
+        assert!(html.contains("neither polled nor read"), "{html}");
+
+        // With none switched off, the page says nothing about it.
+        let mut none = engines.clone();
+        none.switched_off.clear();
+        let quiet = admin_section_shell(
+            ThemePref::Auto,
+            "",
+            Engines,
+            false,
+            None,
+            &SectionVm::Engines(none),
+        )
+        .into_string();
+        assert!(!quiet.contains("Switched off"), "{quiet}");
+
+        // Every id is the API's own, and the payload says where to send it.
+        assert!(
+            engines
+                .attention
+                .iter()
+                .chain(&engines.switched_off)
+                .all(|source| source.id.chars().all(|c| c.is_ascii_digit())),
+            "the page hands the island the ids the API's routes take"
+        );
+        let payload: serde_json::Value = serde_json::from_str(&section_json(
+            Engines,
+            &SectionVm::Engines(engines.clone()),
+            true,
+        ))
+        .expect("the payload is JSON");
+        assert_eq!(payload["switchedOff"].as_array().map(Vec::len), Some(1));
+        assert_eq!(payload["switchedOff"][0]["state"], "disabled");
+        assert_eq!(payload["switchedOffMore"], 0);
+    }
+
+    #[test]
+    fn the_password_is_changed_here_and_a_revocation_can_be_taken_back() {
+        let accounts = demo().accounts.clone();
+        let html = admin_section_shell(
+            ThemePref::Auto,
+            "",
+            Accounts,
+            false,
+            None,
+            &SectionVm::Accounts(accounts.clone()),
+        )
+        .into_string();
+        assert!(html.contains("Your password"), "{html}");
+        assert!(html.contains("id=\"password-current\""), "{html}");
+        assert!(html.contains("id=\"password-new\""), "{html}");
+        assert_eq!(html.matches("type=\"password\"").count(), 2, "{html}");
+        assert!(
+            html.contains("autocomplete=\"current-password\"")
+                && html.contains("autocomplete=\"new-password\""),
+            "the browser is told which is which: {html}"
+        );
+        assert!(html.contains("Change the password"), "{html}");
+        assert!(
+            html.contains("signs out every other browser"),
+            "what it costs is said: {html}"
+        );
+        // Not a form: a password must never ride a URL, and a typed one is
+        // never left on the page.
+        assert!(!html.contains("<form"), "{html}");
+        assert!(html.contains("restored"), "{html}");
+
+        let payload: serde_json::Value = serde_json::from_str(&section_json(
+            Accounts,
+            &SectionVm::Accounts(accounts.clone()),
+            true,
+        ))
+        .expect("the payload is JSON");
+        assert_eq!(payload["endpoints"]["password"], "/api/demo/admin/password");
+        assert_eq!(
+            payload["endpoints"]["tokenRestore"],
+            "/api/demo/admin/tokens"
         );
     }
 

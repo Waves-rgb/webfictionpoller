@@ -153,6 +153,14 @@ impl JobControl for Queue {
     async fn get(&self, id: JobId) -> Result<Option<JobView>> {
         Ok(self.sync.store().jobs().get(id).await?.map(view))
     }
+
+    async fn retry(&self, id: JobId) -> Result<bool> {
+        self.sync.retry_job(id).await
+    }
+
+    async fn cancel(&self, id: JobId) -> Result<bool> {
+        self.sync.cancel_job(id).await
+    }
 }
 
 /// Metasearch over every engine that can search.

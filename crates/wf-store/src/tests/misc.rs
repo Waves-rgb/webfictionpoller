@@ -489,3 +489,157 @@ async fn concurrent_writers_never_hit_lock_errors() {
         "all workers toggled everything back to unread"
     );
 }
+
+#[tokio::test]
+async fn other_sessions_end_and_a_revoked_token_comes_back() {
+    let t = test_store().await;
+    let uid = t
+        .store
+        .users()
+        .create(
+            &crate::NewUser {
+                username: "admin".into(),
+                password_hash: "argon2id$...".into(),
+            },
+            ts(0),
+        )
+        .await
+        .unwrap();
+    let other = t
+        .store
+        .users()
+        .create(
+            &crate::NewUser {
+                username: "second".into(),
+                password_hash: "argon2id$...".into(),
+            },
+            ts(0),
+        )
+        .await
+        .unwrap();
+    let session = |token_hash: &str, user_id| NewSession {
+        token_hash: token_hash.into(),
+        user_id,
+        csrf_token: "csrf".into(),
+        data: serde_json::json!({}),
+        created_at: ts(0),
+        expires_at: ts(60),
+        last_seen_at: ts(0),
+    };
+    for hash in ["asking", "other-browser"] {
+        t.store.sessions().put(&session(hash, uid)).await.unwrap();
+    }
+    t.store
+        .sessions()
+        .put(&session("someone-else", other))
+        .await
+        .unwrap();
+
+    // The one asking stays; the account's others go; nobody else's does.
+    assert_eq!(
+        t.store
+            .sessions()
+            .delete_others(uid, Some("asking"))
+            .await
+            .unwrap(),
+        1
+    );
+    assert!(t.store.sessions().get("asking").await.unwrap().is_some());
+    assert!(
+        t.store
+            .sessions()
+            .get("other-browser")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        t.store
+            .sessions()
+            .get("someone-else")
+            .await
+            .unwrap()
+            .is_some()
+    );
+
+    // With none kept, every one of the account's goes.
+    assert_eq!(
+        t.store.sessions().delete_others(uid, None).await.unwrap(),
+        1
+    );
+    assert!(t.store.sessions().get("asking").await.unwrap().is_none());
+    assert!(
+        t.store
+            .sessions()
+            .get("someone-else")
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        t.store.sessions().delete_others(uid, None).await.unwrap(),
+        0
+    );
+
+    // A token that was revoked comes back for its own user, once.
+    let tid = t
+        .store
+        .tokens()
+        .issue(
+            &NewApiToken {
+                user_id: uid,
+                token_hash: "sha256hex".into(),
+                prefix: "wfp_".into(),
+                label: "phone".into(),
+                device_id: "dev-1".into(),
+                legacy_bcrypt: None,
+                expires_at: None,
+            },
+            ts(0),
+        )
+        .await
+        .unwrap();
+    assert!(
+        !t.store.tokens().restore(tid, uid).await.unwrap(),
+        "not revoked yet"
+    );
+    assert!(t.store.tokens().revoke(tid, ts(5)).await.unwrap());
+    assert_eq!(
+        t.store
+            .tokens()
+            .by_hash("sha256hex")
+            .await
+            .unwrap()
+            .unwrap()
+            .revoked_at,
+        Some(ts(5)),
+        "the row stays, marked"
+    );
+    assert!(
+        !t.store.tokens().restore(tid, other).await.unwrap(),
+        "not theirs"
+    );
+    assert_eq!(
+        t.store
+            .tokens()
+            .by_hash("sha256hex")
+            .await
+            .unwrap()
+            .unwrap()
+            .revoked_at,
+        Some(ts(5)),
+        "and is still marked"
+    );
+    assert!(t.store.tokens().restore(tid, uid).await.unwrap());
+    let back = t
+        .store
+        .tokens()
+        .by_hash("sha256hex")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(back.id, tid);
+    assert_eq!(back.revoked_at, None);
+    assert_eq!(t.store.tokens().list_for_user(uid).await.unwrap().len(), 1);
+    assert!(!t.store.tokens().restore(tid, uid).await.unwrap(), "once");
+}

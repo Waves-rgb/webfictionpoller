@@ -17,6 +17,7 @@ use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use serde::Deserialize;
 use url::Url;
+use wf_store::{LibraryQuery, LibrarySort, Store};
 use wf_ui::pages::{DiscoverEndpoints, DiscoverVm, EngineVm, LIBRARY_LIMIT, LibHit, UrlTarget};
 use wf_web::ports::{JobRequest, job_keys, job_kinds};
 
@@ -27,6 +28,7 @@ use super::shared::{PageQuery, SignedIn, csrf_of, gone_wrong, html, json_err, js
 pub(super) fn routes() -> Router<Arc<Pages>> {
     Router::new()
         .route("/discover", get(discover_page))
+        .route("/discover/library", get(discover_library))
         .route("/discover/resolve", get(discover_resolve))
         .route("/discover/track", post(discover_track))
 }
@@ -78,20 +80,11 @@ async fn discover_page(
     let url_target = url_target(trimmed, &pages.web.registry);
 
     // The owner's own shelves answer first, and on the page.
-    let mut library = Vec::new();
-    if !trimmed.is_empty() && url_target.is_none() {
-        match pages.web.store.works().search(trimmed, LIBRARY_LIMIT).await {
-            Ok(works) => {
-                library = works
-                    .into_iter()
-                    .map(|work| LibHit {
-                        work_id: work.id.0,
-                        title: work.title,
-                        author: work.author,
-                        kind: work.kind.as_str().to_owned(),
-                    })
-                    .collect();
-            }
+    let (library, library_more) = if trimmed.is_empty() || url_target.is_some() {
+        (Vec::new(), false)
+    } else {
+        match library_hits(&pages.web.store, trimmed).await {
+            Ok(answer) => answer,
             Err(err) => {
                 tracing::error!(error = %err, "the library search failed");
                 return gone_wrong(
@@ -101,7 +94,7 @@ async fn discover_page(
                 );
             }
         }
-    }
+    };
 
     let vm = DiscoverVm {
         q,
@@ -110,10 +103,12 @@ async fn discover_page(
         engines,
         url_target,
         started: matches!(query.started.as_deref(), Some("1" | "true")),
+        library_more,
         endpoints: DiscoverEndpoints {
             search: "/api/v2/search".to_owned(),
             resolve: "/discover/resolve".to_owned(),
             track: "/discover/track".to_owned(),
+            library: "/discover/library".to_owned(),
         },
     };
     html(
@@ -121,6 +116,64 @@ async fn discover_page(
         StatusCode::OK,
         cookie,
     )
+}
+
+/// The shelf's answers to `q`: the shelf narrowed by its words — the search
+/// the Library page runs, in title order — and whether more of the shelf
+/// answers than one page of this one shows. The rest are the shelf's own.
+async fn library_hits(store: &Store, q: &str) -> wf_core::Result<(Vec<LibHit>, bool)> {
+    let mut items = store
+        .library()
+        .list(&LibraryQuery {
+            search: Some(q.to_owned()),
+            sort: LibrarySort::Title,
+            limit: LIBRARY_LIMIT + 1,
+            ..LibraryQuery::default()
+        })
+        .await?;
+    let more = i64::try_from(items.len()).unwrap_or(i64::MAX) > LIBRARY_LIMIT;
+    items.truncate(usize::try_from(LIBRARY_LIMIT).unwrap_or(items.len()));
+    let hits = items
+        .into_iter()
+        .map(|item| LibHit {
+            work_id: item.work_id.0,
+            title: item.title,
+            author: item.author,
+            kind: item.kind.as_str().to_owned(),
+        })
+        .collect();
+    Ok((hits, more))
+}
+
+/// `GET /discover/library?q=` — the same answers as JSON, for a search the
+/// island runs: the library's half of the metasearch follows what is typed,
+/// as the sites' half does.
+async fn discover_library(
+    State(pages): State<Arc<Pages>>,
+    _auth: SignedIn,
+    Query(query): Query<ShelfQuery>,
+) -> Response {
+    let q = query.q.unwrap_or_default();
+    let trimmed = q.trim();
+    // An address is not searched, and neither is nothing.
+    let answer = if trimmed.is_empty() || url_target(trimmed, &pages.web.registry).is_some() {
+        Ok::<_, wf_core::Error>((Vec::new(), false))
+    } else {
+        library_hits(&pages.web.store, trimmed).await
+    };
+    match answer {
+        Ok((hits, more)) => json_ok(serde_json::json!({
+            "q": q,
+            "hits": hits.iter().map(LibHit::as_json).collect::<Vec<_>>(),
+            "more": more,
+        })),
+        Err(err) => json_err(err),
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct ShelfQuery {
+    q: Option<String>,
 }
 
 /// The engine that owns `input`, when `input` is the address of a story.

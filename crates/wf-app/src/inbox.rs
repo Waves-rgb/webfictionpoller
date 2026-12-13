@@ -196,6 +196,7 @@ async fn reading_now(store: &Store) -> Result<Option<LibraryItem>> {
     let recent = store
         .library()
         .list(&LibraryQuery {
+            search: None,
             status: None,
             kind: None,
             provider: None,

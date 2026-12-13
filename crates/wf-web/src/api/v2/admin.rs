@@ -12,8 +12,10 @@ use serde::Deserialize;
 use serde_json::json;
 use wf_core::Error;
 use wf_core::Result as CoreResult;
-use wf_core::ids::UserId;
+use wf_core::ids::{JobId, UserId};
 use wf_core::time::Timestamp;
+
+use crate::error::code;
 
 use crate::error::ApiError;
 use crate::middleware::RequiredAuth;
@@ -126,6 +128,61 @@ pub async fn jobs(
         .await
         .map_err(ApiError::from)?;
     Ok((StatusCode::OK, Json(json!({ "jobs": views }))).into_response())
+}
+
+/// `POST /api/v2/admin/jobs/{id}/retry` — puts a job that gave up back in
+/// the queue as a fresh attempt. `409` when the job is in any other state.
+pub async fn retry_job(
+    State(state): State<Arc<WebState>>,
+    Path(id): Path<i64>,
+) -> Result<Response, ApiError> {
+    let port = state
+        .ports
+        .jobs
+        .clone()
+        .ok_or_else(|| ApiError::port_unavailable("JobControl"))?;
+    let job = JobId(id);
+    match port.retry(job).await {
+        Ok(true) => Ok((
+            StatusCode::OK,
+            Json(json!({ "ok": true, "job_id": id, "state": "queued" })),
+        )
+            .into_response()),
+        Ok(false) => Err(ApiError::new(
+            StatusCode::CONFLICT,
+            code::CONFLICT,
+            "only a job that gave up can be tried again",
+            json!({ "job_id": id }),
+        )),
+        Err(err) => Err(ApiError::from(err)),
+    }
+}
+
+/// `POST /api/v2/admin/jobs/{id}/cancel` — withdraws a job that is
+/// waiting. `409` when it is running (left to finish) or finished.
+pub async fn cancel_job(
+    State(state): State<Arc<WebState>>,
+    Path(id): Path<i64>,
+) -> Result<Response, ApiError> {
+    let port = state
+        .ports
+        .jobs
+        .clone()
+        .ok_or_else(|| ApiError::port_unavailable("JobControl"))?;
+    match port.cancel(JobId(id)).await {
+        Ok(true) => Ok((
+            StatusCode::OK,
+            Json(json!({ "ok": true, "job_id": id, "state": "cancelled" })),
+        )
+            .into_response()),
+        Ok(false) => Err(ApiError::new(
+            StatusCode::CONFLICT,
+            code::CONFLICT,
+            "only a job that is waiting can be withdrawn",
+            json!({ "job_id": id }),
+        )),
+        Err(err) => Err(ApiError::from(err)),
+    }
 }
 
 /// Job list parameters.
@@ -365,6 +422,28 @@ pub async fn revoke_token(
         return Err(ApiError::from(Error::NotFound(format!("token {id}"))));
     }
     Ok((StatusCode::OK, Json(json!({ "ok": true }))).into_response())
+}
+
+/// `POST /api/v2/tokens/{id}/restore` — takes a revocation back, for a
+/// token revoked by mistake. The row was kept; the token itself works again
+/// for whoever still holds it. `404` for an active, foreign or unknown id.
+pub async fn restore_token(
+    State(state): State<Arc<WebState>>,
+    auth: RequiredAuth,
+    Path(id): Path<i64>,
+) -> Result<Response, ApiError> {
+    let user_id = auth.0.user_id();
+    let restored = state
+        .store
+        .tokens()
+        .restore(id, user_id)
+        .await
+        .map_err(ApiError::from)?;
+    if !restored {
+        return Err(ApiError::not_found(format!("revoked token {id}")));
+    }
+    tracing::info!(user = user_id.0, token = id, "a revoked token was restored");
+    Ok((StatusCode::OK, Json(json!({ "ok": true, "id": id }))).into_response())
 }
 
 /// `GET /api/v2/sync/accounts` — connected external accounts (no secrets).

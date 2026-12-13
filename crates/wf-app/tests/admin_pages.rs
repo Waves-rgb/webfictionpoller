@@ -276,6 +276,18 @@ async fn seed(app: &App, chapters: u32, read: u32, failing: bool) -> SourceId {
     source
 }
 
+/// One admin section as the page's island reads it.
+async fn section(app: &App, cookie: &str, path: &str) -> serde_json::Value {
+    let (status, _, body) = send(app, get_json_as(path, cookie)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    serde_json::from_str(&body).expect("the section is JSON")
+}
+
+/// A POST with nothing in its body, as the page's buttons send.
+async fn post_empty(app: &App, path: String, cookie: &str, csrf: &str) -> Answer {
+    send(app, post_json_as(&path, cookie, Some(csrf), "{}")).await
+}
+
 // ------------------------------------------------------------------ access ---
 
 #[tokio::test]
@@ -343,7 +355,10 @@ async fn every_section_serves_signed_in_and_names_itself() {
     let expectations: [(&str, &str); 7] = [
         ("/admin/engines", "Needs attention"),
         ("/admin/jobs", "The queue is empty."),
-        ("/admin/storage", "still counting"),
+        // The figures are counted in the background from the first view, so
+        // the page either still says so or already holds them — which one is
+        // a matter of timing, and the loop below waits for the count.
+        ("/admin/storage", "Blobs on disk"),
         ("/admin/settings", "their values are never shown here"),
         ("/admin/accounts", "user set-password"),
         ("/admin/providers", "cookies not set"),
@@ -351,11 +366,8 @@ async fn every_section_serves_signed_in_and_names_itself() {
     ];
     for (path, marker) in expectations {
         let (status, _, page_html) = send(&app, page(path, &cookie)).await;
-        assert_eq!(status, StatusCode::OK, "{path}: {page_html}");
-        assert!(
-            page_html.contains(marker),
-            "{path} should say {marker}: {page_html}"
-        );
+        assert_eq!(status, StatusCode::OK, "{path}");
+        assert!(page_html.contains(marker), "{path} should say {marker}");
         // The section page carries only its own section's anchor.
         let expected = path.trim_start_matches("/admin/");
         for other in [
@@ -375,6 +387,22 @@ async fn every_section_serves_signed_in_and_names_itself() {
             }
         }
     }
+    // The storage figures arrive: the count is started by the first view and
+    // finishes behind it.
+    let mut counted = String::new();
+    for _ in 0..100 {
+        let (status, _, page_html) = send(&app, page("/admin/storage", &cookie)).await;
+        assert_eq!(status, StatusCode::OK);
+        if !page_html.contains("still counting") {
+            counted = page_html;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(
+        counted.contains("Blobs on disk") && !counted.is_empty(),
+        "the figures were never counted"
+    );
     // An unknown section is a plain 404.
     let (status, _, _) = send(&app, page("/admin/nope", &cookie)).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
@@ -663,5 +691,165 @@ async fn the_settings_page_never_carries_an_atsu_value() {
             .as_deref(),
         Some("19")
     );
+    app.store.close().await;
+}
+
+/// The owner's session on an instance with one tracked serial, its fallback
+/// copy failing; and the CSRF token the Admin pages carry.
+async fn failing_owner(dir: &Path) -> (App, String, String) {
+    let (app, cookie) = owners_browser(dir).await;
+    seed(&app, 3, 0, true).await;
+    let (status, _, page_html) = send(&app, page("/admin/engines", &cookie)).await;
+    assert_eq!(status, StatusCode::OK, "{page_html}");
+    let csrf = csrf_of(&page_html);
+    (app, cookie, csrf)
+}
+
+/// What the Engines page hands its island must be what the routes take. The
+/// source rows once carried `s123` and the island sent exactly that, so
+/// every source button on the page could only ever be refused; the preview
+/// answered any id at all, and nothing asked the real routes.
+#[tokio::test]
+async fn the_engines_page_hands_its_island_the_ids_the_source_routes_take() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let (app, cookie, csrf) = failing_owner(dir.path()).await;
+
+    // The failing copy is listed with its own id, a number the routes take.
+    let listed = section(&app, &cookie, "/admin/data/engines").await;
+    let failing = listed["attention"]
+        .as_array()
+        .expect("the attention list")
+        .iter()
+        .find(|row| row["state"] == "failing")
+        .expect("the failing copy needs attention");
+    let id = failing["id"].as_str().expect("the id");
+    assert!(
+        id.chars().all(|c| c.is_ascii_digit()),
+        "not a row label: {id}"
+    );
+    let actions = listed["endpoints"]["sourceActions"]
+        .as_str()
+        .expect("where the source actions go");
+
+    // What the island sends for "Disable" is accepted, and the copy is then
+    // listed as switched off — where it can be found to be switched back on.
+    let (status, _, body) =
+        post_empty(&app, format!("{actions}/{id}/disable"), &cookie, &csrf).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let listed = section(&app, &cookie, "/admin/data/engines").await;
+    let off = listed["switchedOff"]
+        .as_array()
+        .expect("the switched-off list");
+    assert_eq!(off.len(), 1, "{listed}");
+    assert_eq!(off[0]["id"], id);
+    assert_eq!(off[0]["enabled"], false);
+    assert_eq!(off[0]["state"], "disabled");
+    assert_eq!(off[0]["stateLabel"], "switched off");
+    assert!(
+        !listed["attention"]
+            .as_array()
+            .expect("the attention list")
+            .iter()
+            .any(|row| row["id"] == id),
+        "a switched-off copy is not failing: {listed}"
+    );
+    let (status, _, body) =
+        post_empty(&app, format!("{actions}/{id}/enable"), &cookie, &csrf).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let listed = section(&app, &cookie, "/admin/data/engines").await;
+    assert!(
+        listed["switchedOff"]
+            .as_array()
+            .expect("the list")
+            .is_empty()
+    );
+    assert!(
+        listed["attention"]
+            .as_array()
+            .expect("the attention list")
+            .iter()
+            .any(|row| row["id"] == id),
+        "polled again, and failing again as it was: {listed}"
+    );
+
+    // The rest of the row's buttons are the same routes, reached the same
+    // way (a check is queued, so it is accepted rather than done).
+    for (action, accepted) in [
+        ("check-now", StatusCode::ACCEPTED),
+        ("promote", StatusCode::OK),
+    ] {
+        let (status, _, body) =
+            post_empty(&app, format!("{actions}/{id}/{action}"), &cookie, &csrf).await;
+        assert_eq!(status, accepted, "{action}: {body}");
+    }
+    app.store.close().await;
+}
+
+/// The Jobs and Accounts pages name routes that exist and answer: an unknown
+/// job is refused as not being in that state, a password change asks for the
+/// current one, and a token that was never revoked is not restored.
+#[tokio::test]
+async fn the_jobs_and_accounts_pages_name_routes_that_answer() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let (app, cookie, csrf) = failing_owner(dir.path()).await;
+
+    let jobs = section(&app, &cookie, "/admin/data/jobs").await;
+    let actions = jobs["endpoints"]["actions"]
+        .as_str()
+        .expect("where job actions go");
+    assert_eq!(actions, "/api/v2/admin/jobs");
+    for action in ["retry", "cancel"] {
+        let (status, _, body) =
+            post_empty(&app, format!("{actions}/999999/{action}"), &cookie, &csrf).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{action}: {body}");
+    }
+
+    let accounts = section(&app, &cookie, "/admin/data/accounts").await;
+    assert_eq!(accounts["endpoints"]["password"], "/api/v2/auth/password");
+    assert_eq!(accounts["endpoints"]["tokenRestore"], "/api/v2/tokens");
+    let (status, _, body) = send(
+        &app,
+        post_json_as(
+            "/api/v2/auth/password",
+            &cookie,
+            Some(&csrf),
+            r#"{"current_password":"not-the-password","new_password":"another-pass-1"}"#,
+        ),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::UNAUTHORIZED,
+        "the current one is asked for: {body}"
+    );
+    let (status, _, body) = post_empty(
+        &app,
+        "/api/v2/tokens/999999/restore".to_owned(),
+        &cookie,
+        &csrf,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+
+    // And the pages carry what the islands take over (an empty queue says
+    // so; the word about running jobs comes with the jobs).
+    for (path, markers) in [
+        (
+            "/admin/accounts",
+            vec![
+                "Your password",
+                "Change the password",
+                "id=\"password-current\"",
+            ],
+        ),
+        ("/admin/engines", vec!["Needs attention"]),
+        ("/admin/jobs", vec!["The queue is empty."]),
+    ] {
+        let (status, _, page_html) = send(&app, page(path, &cookie)).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        for marker in markers {
+            assert!(page_html.contains(marker), "{path} does not carry {marker}");
+        }
+    }
     app.store.close().await;
 }
