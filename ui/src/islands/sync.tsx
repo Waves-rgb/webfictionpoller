@@ -109,15 +109,16 @@ function connectedCount(data: SyncData): number {
 
 // ---------------------------------------------------------------- saves --
 
-/** The words the page says for a field's state (`set.` / `not set.`). */
-function hintFor(app: AppData, field: string): string {
+/** What the page says under a field about its state: "The client secret
+ * is not set." */
+function hintFor(app: AppData, field: string, label: string): string {
   const isSet =
     field === 'client_id'
       ? app.clientId !== null
       : field === 'client_secret'
         ? app.clientSecretSet
         : app.sessionCookieSet;
-  return isSet ? 'set.' : 'not set.';
+  return `The ${label} is ${isSet ? 'set' : 'not set'}.`;
 }
 
 /** Applies the server's view of the app after a save. The words for what
@@ -357,7 +358,7 @@ function AppField({ field, label, blind }: { field: string; label: string; blind
           <div class="syn-field syn-field--locked">
             <span class="syn-field__label">{label}</span>
             <span class="syn-field__control">
-              <span class="syn-fact-value">{app.clientId ?? hintFor(app, field)}</span>
+              <span class="syn-fact-value">{app.clientId ?? 'not set'}</span>
             </span>
             <span class="syn-field__actions" />
           </div>
@@ -388,7 +389,7 @@ function AppField({ field, label, blind }: { field: string; label: string; blind
           </span>
         </form>
         <p class="syn-hint" data-syn-field-hint={field}>
-          {error !== undefined && error.length > 0 ? error : hintFor(app, field)}
+          {error !== undefined && error.length > 0 ? error : hintFor(app, field, label)}
         </p>
       </>
     );
@@ -444,7 +445,7 @@ function AppField({ field, label, blind }: { field: string; label: string; blind
         </span>
       </form>
       <p class="syn-hint" data-syn-field-hint={field}>
-        {error !== undefined && error.length > 0 ? error : hintFor(app, field)}
+        {error !== undefined && error.length > 0 ? error : hintFor(app, field, label)}
       </p>
     </>
   );

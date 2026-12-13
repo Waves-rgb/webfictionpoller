@@ -411,7 +411,9 @@ fn app_field(
                     }
                 }
             }
-            p.syn-hint data-syn-field-hint=(field) { (format!("{setting_word}.")) }
+            p.syn-hint data-syn-field-hint=(field) {
+                (format!("The {label} is {setting_word}."))
+            }
         }
     }
 }

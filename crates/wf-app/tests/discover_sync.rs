@@ -447,10 +447,10 @@ async fn sync_holds_the_app_the_facts_and_no_account_yet() {
     assert!(page.contains("Write-back — off"), "{page}");
     // No account is connected.
     assert!(page.contains("No account is connected."), "{page}");
-    // A secret is never shown back: the fields say only "not set", and no
-    // password input carries a value.
+    // A secret is never shown back: the fields say only that it is not
+    // set, and no password input carries a value.
     assert!(!page.contains("type=\"password\" value="), "{page}");
-    assert_eq!(page.matches("not set.</p>").count(), 3, "{page}");
+    assert_eq!(page.matches("is not set.</p>").count(), 3, "{page}");
     app.store.close().await;
 }
 
