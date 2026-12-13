@@ -2057,15 +2057,16 @@
 
   .reader-top {
     position: fixed;
-    top: 10px;
+    top: 0;
     left: 0;
     right: 0;
     z-index: 49;
     display: flex;
     align-items: center;
     gap: 6px;
-    padding: 0 14px;
-    pointer-events: none;
+    padding: 8px 14px;
+    background: var(--ground);
+    border-bottom: 1px solid var(--rule-faint);
   }
 
   .reader-top__title {
@@ -2096,6 +2097,8 @@
     flex: 1;
     display: flex;
     flex-direction: column;
+    /* The bar above is fixed; the column starts beneath it. */
+    padding-top: 64px;
   }
 
   /* The reading column: measure and leading leave the newsprint grid for
@@ -2146,7 +2149,7 @@
     width: 100%;
     max-width: var(--reader-measure);
     margin-inline: auto;
-    padding: 56px 20px 96px;
+    padding: 20px 20px 96px;
     font-size: var(--reader-size);
     line-height: var(--reader-lead);
   }
@@ -2303,7 +2306,7 @@
     width: 100%;
     max-width: 96ch;
     margin-inline: auto;
-    padding: 56px 12px 96px;
+    padding: 12px 12px 96px;
   }
 
   .comic-body__title {

@@ -86,6 +86,9 @@ pub fn reader_layout(shell: ReaderShell<'_>) -> Markup {
                 link rel="preload" href=(assets::asset_url("fonts/archivo-var-latin.woff2").unwrap_or_default())
                     as="font" type="font/woff2" crossorigin;
                 script defer src=(assets::js_url()) integrity=[assets::js_integrity()] {}
+                @if let Some(url) = assets::asset_url("demo.js") {
+                    script defer src=(url) {}
+                }
             }
             body {
                 div.reader-root data-rsize="m" data-rlead="m" data-rmeasure="m" data-rspace="m" data-rtheme="auto" {
@@ -216,10 +219,10 @@ fn reading_settings_dialog() -> Markup {
                     span.rsetting__label { "Typeface" }
                     span.rsetting__value { "Archivo" }
                 }
-                (setting_row("Text size", "size", &[("s", "Small"), ("m", "Medium"), ("l", "Large")], "m"))
-                (setting_row("Line height", "lead", &[("t", "Tight"), ("m", "Medium"), ("l", "Loose")], "m"))
-                (setting_row("Measure", "measure", &[("n", "Narrow"), ("m", "Medium"), ("w", "Wide")], "m"))
-                (setting_row("Paragraph space", "space", &[("t", "Tight"), ("m", "Medium"), ("l", "Loose")], "m"))
+                (setting_row("Text size", "rsize", &[("s", "Small"), ("m", "Medium"), ("l", "Large")], "m"))
+                (setting_row("Line height", "rlead", &[("t", "Tight"), ("m", "Medium"), ("l", "Loose")], "m"))
+                (setting_row("Measure", "rmeasure", &[("n", "Narrow"), ("m", "Medium"), ("w", "Wide")], "m"))
+                (setting_row("Paragraph space", "rspace", &[("t", "Tight"), ("m", "Medium"), ("l", "Loose")], "m"))
                 (setting_row("Column", "rtheme", &[("auto", "Match page"), ("night", "Night"), ("day", "Day")], "auto"))
                 p.rsetting__hint {
                     "Settings stay in this browser. The column keeps your place when the type changes."
@@ -328,7 +331,7 @@ mod tests {
     #[test]
     fn settings_offer_every_knob_with_a_default_pressed() {
         let html = reader_layout(shell("9.4", html! { p { "Rain." } }, "{}")).into_string();
-        for setting in ["size", "lead", "measure", "space", "rtheme"] {
+        for setting in ["rsize", "rlead", "rmeasure", "rspace", "rtheme"] {
             assert!(
                 html.contains(&format!("data-setting=\"{setting}\"")),
                 "{setting} missing"

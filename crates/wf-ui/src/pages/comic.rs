@@ -137,9 +137,10 @@ impl ComicVm {
     }
 }
 
-/// The full comic page around a view-model.
+/// The full comic page around a view-model. `preview` names the demo
+/// endpoints, as the Inbox's preview does.
 #[must_use]
-pub fn comic_page(theme: ThemePref, csrf: &str, vm: &ComicVm) -> Markup {
+pub fn comic_page(theme: ThemePref, csrf: &str, vm: &ComicVm, preview: bool) -> Markup {
     let views: Vec<ComicPageView> = vm
         .pages
         .iter()
@@ -165,7 +166,7 @@ pub fn comic_page(theme: ThemePref, csrf: &str, vm: &ComicVm) -> Markup {
         open_page: vm.open_page(),
         theme,
         csrf,
-        island_json: &vm.island_json(csrf.is_empty()),
+        island_json: &vm.island_json(preview),
     };
     comic_layout(&shell)
 }
@@ -262,7 +263,7 @@ mod tests {
 
     #[test]
     fn the_page_renders_the_strip_and_stays_csp_clean() {
-        let html = comic_page(ThemePref::Fixed(Theme::Day), "tok", &vm()).into_string();
+        let html = comic_page(ThemePref::Fixed(Theme::Day), "tok", &vm(), false).into_string();
         assert!(html.contains("data-theme=\"day\""));
         assert!(html.contains("src=\"/img/p0\""));
         assert!(html.contains("not downloaded"), "{html}");

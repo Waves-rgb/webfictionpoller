@@ -125,6 +125,9 @@ pub fn comic_layout(shell: &ComicShell<'_>) -> Markup {
                 link rel="stylesheet" href=(assets::css_url()) integrity=[assets::css_integrity()] crossorigin="anonymous";
                 link rel="preload" href=(assets::js_url()) as="script" crossorigin="anonymous";
                 script defer src=(assets::js_url()) integrity=[assets::js_integrity()] {}
+                @if let Some(url) = assets::asset_url("demo.js") {
+                    script defer src=(url) {}
+                }
             }
             body {
                 div.reader-root.comic-root data-cmode="v" data-czoom="w"

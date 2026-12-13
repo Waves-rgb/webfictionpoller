@@ -182,9 +182,16 @@ pub fn prose_block(stored: &str) -> Markup {
     }
 }
 
-/// The full reading page around a view-model.
+/// The full reading page around a view-model. `preview` names the demo
+/// endpoints, as the Inbox's preview does.
 #[must_use]
-pub fn reader_page(theme: ThemePref, csrf: &str, vm: &ReaderVm, content: ReaderContent) -> Markup {
+pub fn reader_page(
+    theme: ThemePref,
+    csrf: &str,
+    vm: &ReaderVm,
+    content: ReaderContent,
+    preview: bool,
+) -> Markup {
     let facts = vm.facts();
     let fact_refs: Vec<&str> = facts.iter().map(String::as_str).collect();
     let body = match content {
@@ -204,7 +211,7 @@ pub fn reader_page(theme: ThemePref, csrf: &str, vm: &ReaderVm, content: ReaderC
         facts: &fact_refs,
         theme,
         csrf,
-        island_json: &vm.island_json(csrf.is_empty()),
+        island_json: &vm.island_json(preview),
         content: body,
     };
     reader_layout(shell)
@@ -297,6 +304,7 @@ mod tests {
             "tok",
             &vm(),
             ReaderContent::Stored("<p>Rain walked across the roof.</p>".to_string()),
+            false,
         )
         .into_string();
         assert!(html.contains("Rain walked across the roof."));
@@ -314,7 +322,7 @@ mod tests {
         let mut chapter = vm();
         chapter.has_content = false;
         let html =
-            reader_page(ThemePref::Auto, "", &chapter, ReaderContent::Fetching).into_string();
+            reader_page(ThemePref::Auto, "", &chapter, ReaderContent::Fetching, true).into_string();
         assert!(html.contains("Fetching the chapter"));
         assert!(html.contains("data-fetch-state=\"pending\""));
     }

@@ -73,10 +73,10 @@ const ANCHOR_CHARS = 80;
 
 /** The typographic settings, kept per browser (never per chapter). */
 const settings = segmented(SETTINGS_KEY, [
-  { name: 'size', fallback: 'm' },
-  { name: 'lead', fallback: 'm' },
-  { name: 'measure', fallback: 'm' },
-  { name: 'space', fallback: 'm' },
+  { name: 'rsize', fallback: 'm' },
+  { name: 'rlead', fallback: 'm' },
+  { name: 'rmeasure', fallback: 'm' },
+  { name: 'rspace', fallback: 'm' },
   { name: 'rtheme', fallback: 'auto' },
 ]);
 
