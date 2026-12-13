@@ -188,12 +188,45 @@ pub fn discover_layout(theme: ThemePref, csrf: &str, vm: &DiscoverVm, preview: b
             div.roll id="discover-results" {
                 (island_data("discover", &vm.island_json(preview)))
                 div data-island-target="discover" {
+                    // What the island re-renders: the address block and the
+                    // engine strip. The library's answers and the word to a
+                    // browser without JavaScript stand outside, where the
+                    // island never touches them.
                     (results_region(vm, csrf))
+                }
+                @if vm.started {
+                    (started_notice())
+                }
+                noscript {
+                    div.notice.notice--degraded role="status" {
+                        span.notice__sq aria-hidden="true" {}
+                        span.notice__body {
+                            "Searching the sites runs in this browser: enable JavaScript to \
+                             search them. Your library matches are on the page."
+                        }
+                    }
+                }
+                @if vm.has_query() {
+                    (library_section(vm))
                 }
             }
         },
         extra_scripts: &["demo.js"],
     })
+}
+
+/// Tracking was started here by the form fallback; only the island could
+/// have followed the job, so the page says where things stand.
+#[must_use]
+fn started_notice() -> Markup {
+    html! {
+        (Notice::new(
+            NoticeTone::Success,
+            "Tracking has started — the chapter list is being fetched. Without JavaScript this \
+             page does not follow it; reload in a moment.",
+        )
+        .role("status"))
+    }
 }
 
 /// The page head: what this page is, and how far a search reaches.
@@ -245,36 +278,16 @@ fn search_form(vm: &DiscoverVm) -> Markup {
     }
 }
 
-/// What is on the page before the island runs: the address block when the
-/// query is one, the engine strip as it stands before a search, the library
-/// matches, and the word to a browser without JavaScript.
+/// What the island takes over: the address block when the query is one, and
+/// the engine strip as it stands before a search. The library's answers and
+/// the word to a browser without JavaScript are the page's own, outside.
 #[must_use]
 fn results_region(vm: &DiscoverVm, csrf_token: &str) -> Markup {
     html! {
-        @if vm.started {
-            (Notice::new(
-                NoticeTone::Success,
-                "Tracking has started — the chapter list is being fetched. Without JavaScript \
-                 this page does not follow it; reload in a moment.",
-            )
-            .role("status"))
-        }
         @if let Some(target) = &vm.url_target {
             (url_target_block(target, csrf_token))
         }
         (engine_strip(vm))
-        noscript {
-            div.notice.notice--degraded role="status" {
-                span.notice__sq aria-hidden="true" {}
-                span.notice__body {
-                    "Searching the sites runs in this browser: enable JavaScript to search them. \
-                     Your library matches are on the page."
-                }
-            }
-        }
-        @if vm.has_query() {
-            (library_section(vm))
-        }
     }
 }
 

@@ -20,6 +20,7 @@ pub use inbox::{
 pub use login::{Gate, gate_shell};
 pub use styleguide::{styleguide_shell, styleguide_shell_at};
 pub use sync::{
-    AtsuAccountVm, AtsuAppVm, LockedVm, SyncEndpoints, SyncFacts, SyncOutcome, SyncVm,
-    demonstration_sync, direction_word, interval_label, status_word, sync_layout, sync_shell,
+    AtsuAccountVm, AtsuAppVm, LockedVm, SyncDemoState, SyncEndpoints, SyncFacts, SyncOutcome,
+    SyncVm, demonstration_sync, direction_word, interval_label, status_word, sync_layout,
+    sync_shell,
 };

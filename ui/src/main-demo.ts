@@ -4,14 +4,18 @@
  */
 
 import { boot } from './runtime/boot';
+import { discoverIsland } from './islands/discover';
 import { inboxIsland } from './islands/inbox';
 import { styleguideIsland } from './islands/styleguide';
+import { syncIsland } from './islands/sync';
 import { toastRegionIsland } from './islands/toast-region';
 
 boot({
   islands: [
     ['toasts', toastRegionIsland],
     ['inbox', inboxIsland],
+    ['discover', discoverIsland],
+    ['sync', syncIsland],
     ['styleguide', styleguideIsland],
   ],
 });
