@@ -381,6 +381,11 @@ function missing(): number {
   return chapter.pages.filter((page) => page.href === null).length;
 }
 
+/** One page is, two are: the line is read aloud. */
+function notYet(left: number, total: number): string {
+  return `${String(left)} of ${String(total)} pages ${left === 1 ? 'is' : 'are'} not downloaded yet.`;
+}
+
 function stopWatching(): void {
   if (watchTimer !== null) window.clearTimeout(watchTimer);
   watchTimer = null;
@@ -458,7 +463,7 @@ function sayFetch(text: string, button: string, enabled: boolean): void {
 function watchPages(): void {
   stopWatching();
   const eps = endpoints;
-  if (eps === null || eps.pages.includes('/api/demo/')) return;
+  if (eps === null) return;
   const url = eps.pages;
   const started = Date.now();
   const tick = (): void => {
@@ -504,14 +509,14 @@ function watchPages(): void {
       if (Date.now() - started > WATCH_MAX_MS) {
         stopWatching();
         sayFetch(
-          `${String(left)} of ${String(total)} pages are still being downloaded.`,
+          `${String(left)} of ${String(total)} pages ${left === 1 ? 'is' : 'are'} still being downloaded.`,
           'Check again',
           true,
         );
         return;
       }
       sayFetch(
-        `Downloading… ${String(total - left)} of ${String(total)} pages are here.`,
+        `Downloading… ${String(total - left)} of ${String(total)} pages ${total - left === 1 ? 'is' : 'are'} here.`,
         'Downloading…',
         false,
       );
@@ -538,18 +543,10 @@ function offerFetch(): void {
   fetchLine = line;
   fetchText = text;
   fetchButton = button;
-  sayFetch(
-    `${String(left)} of ${String(chapter.pages.length)} pages are not downloaded yet.`,
-    'Download the missing pages',
-    true,
-  );
+  sayFetch(notYet(left, chapter.pages.length), 'Download the missing pages', true);
   button.addEventListener('click', () => {
     if (endpoints === null || chapter === null) return;
-    sayFetch(
-      `${String(missing())} of ${String(chapter.pages.length)} pages are not downloaded yet.`,
-      'Downloading…',
-      false,
-    );
+    sayFetch(notYet(missing(), chapter.pages.length), 'Downloading…', false);
     const eps = endpoints;
     void (async () => {
       try {
@@ -561,7 +558,7 @@ function offerFetch(): void {
         watchPages();
       } catch {
         sayFetch(
-          `${String(missing())} of ${String(chapter?.pages.length ?? 0)} pages are not downloaded yet.`,
+          notYet(missing(), chapter?.pages.length ?? 0),
           'Download the missing pages',
           true,
         );

@@ -223,6 +223,7 @@ async fn comic_route(
     headers: HeaderMap,
 ) -> Response {
     let pref = theme_of(&query, &headers);
+    MANIFEST_READS.store(0, std::sync::atomic::Ordering::Relaxed);
     let vm = comic_vm();
     wf_ui::http::page(comic_page(pref, "preview-csrf-token", &vm, true)).into_response()
 }
@@ -256,6 +257,31 @@ async fn demo_content(
         StatusCode::OK,
         [(header::CACHE_CONTROL, "no-store")],
         Json(body),
+    )
+        .into_response()
+}
+
+/// How many times the manifest has been read since the comic page was
+/// opened: the first read finds the last page still pending and every later
+/// one finds it there, so the preview shows the strip filling in.
+static MANIFEST_READS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// The page manifest the preview's comic island reads while a fetch runs.
+async fn demo_pages(
+    AxumQuery(query): AxumQuery<std::collections::HashMap<String, String>>,
+) -> Response {
+    let _ = query;
+    let reads = MANIFEST_READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let page = if reads == 0 {
+        json!({ "page_index": 5, "url": "https://example.com/comic/6", "blob_key": null,
+                "width": null, "height": null, "content_type": "image/svg+xml", "state": "pending" })
+    } else {
+        json!({ "page_index": 5, "url": "https://example.com/comic/6", "blob_key": "demo/comic/p6",
+                "width": 800, "height": 1_150, "content_type": "image/svg+xml", "state": "ready" })
+    };
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(json!({ "chapter_id": 900, "pages": vec![page] })),
     )
         .into_response()
 }
@@ -312,6 +338,7 @@ async fn main() {
         .route("/read/demo", get(read_route))
         .route("/comic/demo", get(comic_route))
         .route("/api/demo/content", get(demo_content))
+        .route("/api/demo/pages", get(demo_pages))
         .route("/img/demo/comic/{page}", get(demo_page))
         .route("/img/demo/scene.svg", get(demo_scene))
         .merge(router())
