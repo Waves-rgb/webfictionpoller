@@ -1,5 +1,6 @@
 //! Inbox: newly discovered (non-backlog) chapters, newest first, keyset
-//! paginated on `(first_seen_at, id)`.
+//! paginated on `(first_seen_at, id)`, and the slim page of unread arrivals
+//! a front page folds by work.
 
 use wf_core::Result;
 
@@ -51,6 +52,23 @@ crate::repo! {
         b.push(" ORDER BY c.first_seen_at DESC, c.id DESC LIMIT ");
         b.push_bind(query.limit);
         let rows = b.build_query_as::<InboxItem>().fetch_all(pool).await.map_err(sql_err)?;
+        Ok(rows)
+    }
+
+    /// The unread arrivals, newest first, at most `limit`: only what a page
+    /// that folds them by work needs, joined with nothing but the source
+    /// that owns each. [`Inbox::page`] is the full feed.
+    async fn arrivals(pool: &Pool, limit: i64) -> Result<Vec<InboxArrival>> {
+        let mut b = builder();
+        b.push("SELECT c.id AS chapter_id, c.source_id AS source_id, s.work_id AS work_id, \
+            c.ch_number AS ch_number, c.published_at AS published_at, \
+            c.first_seen_at AS first_seen_at \
+            FROM chapters c JOIN sources s ON s.id = c.source_id \
+            WHERE c.is_backlog = ");
+        b.push_bind(false);
+        b.push(" AND c.read_at IS NULL ORDER BY c.first_seen_at DESC, c.id DESC LIMIT ");
+        b.push_bind(limit);
+        let rows = b.build_query_as::<InboxArrival>().fetch_all(pool).await.map_err(sql_err)?;
         Ok(rows)
     }
 }

@@ -15,7 +15,7 @@ use wf_core::kinds::PublishStatus;
 use wf_core::time::Timestamp;
 use wf_engine::Registry;
 use wf_store::{
-    InboxItem, InboxQuery, KeyVal, KeysetCursor, LibraryItem, LibraryQuery, LibraryRow,
+    InboxArrival, InboxQuery, KeyVal, KeysetCursor, LibraryItem, LibraryQuery, LibraryRow,
     LibrarySort, Source, Store, Work,
 };
 use wf_sync::Sync;
@@ -40,7 +40,7 @@ const ROW_PREFIX: &str = "w";
 struct Waiting {
     parts: u32,
     /// The newest arrival, by publication and then by discovery.
-    newest: InboxItem,
+    newest: InboxArrival,
 }
 
 /// What one row says about a serial's arrivals.
@@ -160,7 +160,7 @@ fn serial(
     }
 }
 
-fn arrived_at(chapter: &InboxItem) -> i64 {
+fn arrived_at(chapter: &InboxArrival) -> i64 {
     chapter
         .published_at
         .unwrap_or(chapter.first_seen_at)
@@ -169,15 +169,7 @@ fn arrived_at(chapter: &InboxItem) -> i64 {
 
 /// The page of unread arrivals, newest first, folded by work.
 async fn waiting(store: &Store) -> Result<BTreeMap<WorkId, Waiting>> {
-    let arrivals = store
-        .inbox()
-        .page(&InboxQuery {
-            unread_only: true,
-            kind: None,
-            cursor: None,
-            limit: ARRIVALS,
-        })
-        .await?;
+    let arrivals = store.inbox().arrivals(ARRIVALS).await?;
     let mut waiting: BTreeMap<WorkId, Waiting> = BTreeMap::new();
     for chapter in arrivals {
         let entry = waiting.entry(chapter.work_id).or_insert_with(|| Waiting {
@@ -261,29 +253,24 @@ async fn rows(
     {
         ids.push(item.work_id);
     }
-    let mut works: BTreeMap<WorkId, Work> = store
-        .works()
-        .by_ids(&ids)
-        .await?
-        .into_iter()
-        .map(|work| (work.id, work))
-        .collect();
-    let sources: BTreeMap<WorkId, Source> = store
-        .sources()
-        .primary_of(&ids)
-        .await?
+    // Three queries, one answer each however many serials there are, all
+    // three asked at once. Looked up a serial at a time, this was most of
+    // what the issue cost.
+    let works = store.works();
+    let sources = store.sources();
+    let library = store.library();
+    let (found, primaries, shelves) = tokio::try_join!(
+        works.by_ids(&ids),
+        sources.primary_of(&ids),
+        library.for_works(&ids)
+    )?;
+    let mut works: BTreeMap<WorkId, Work> = found.into_iter().map(|work| (work.id, work)).collect();
+    let sources: BTreeMap<WorkId, Source> = primaries
         .into_iter()
         .map(|source| (source.work_id, source))
         .collect();
-    // One query for every serial's library row: looked up one at a time,
-    // this was most of what the issue cost.
-    let tracked: BTreeMap<WorkId, LibraryRow> = store
-        .library()
-        .for_works(&ids)
-        .await?
-        .into_iter()
-        .map(|row| (row.work_id, row))
-        .collect();
+    let tracked: BTreeMap<WorkId, LibraryRow> =
+        shelves.into_iter().map(|row| (row.work_id, row)).collect();
 
     let mut rows = Vec::with_capacity(waiting.len() + 1);
     for (work_id, entry) in &waiting {
@@ -374,11 +361,15 @@ async fn figures(
 
 /// The current issue, from the store.
 pub async fn load(store: &Store, registry: &Registry, now: i64) -> Result<InboxVm> {
-    let waiting = waiting(store).await?;
-    let reading = reading_now(store).await?;
+    // The roll's arrivals, the serial being read and the figures under the
+    // masthead depend on nothing of each other: they are read at once.
+    let (waiting, reading, figures) = tokio::try_join!(
+        waiting(store),
+        reading_now(store),
+        figures(store, registry, now)
+    )?;
     let rows = rows(store, registry, waiting, reading, now).await?;
-    let (watched, first_tracked, next_check_min, degraded, unread) =
-        figures(store, registry, now).await?;
+    let (watched, first_tracked, next_check_min, degraded, unread) = figures;
     let mut vm = assemble_inbox(now, first_tracked, watched, next_check_min, degraded, rows);
     // The rail's count is every unread arrival, not only those on the roll.
     vm.unread_total = unread;

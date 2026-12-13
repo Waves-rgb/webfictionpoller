@@ -1001,6 +1001,20 @@ impl Default for InboxQuery {
 }
 
 row! {
+    /// A waiting arrival as a page that folds them by work needs it: the
+    /// chapter, and the work it belongs to.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct InboxArrival {
+        pub chapter_id: ChapterId = "chapter_id" viai parse_id_i,
+        pub source_id: SourceId = "source_id" viai parse_id_i,
+        pub work_id: WorkId = "work_id" viai parse_id_i,
+        pub ch_number: Option<f64> = "ch_number",
+        pub published_at: Option<Timestamp> = "published_at" viai_opt parse_ts_opt_i,
+        pub first_seen_at: Timestamp = "first_seen_at" viai parse_ts_i,
+    }
+}
+
+row! {
     /// One inbox entry: a discovered chapter with its work and source context.
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct InboxItem {

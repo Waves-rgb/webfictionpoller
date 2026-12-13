@@ -391,3 +391,67 @@ async fn the_rows_of_many_works_come_in_one_answer() {
         "nothing asked, nothing answered"
     );
 }
+
+#[tokio::test]
+async fn the_unread_arrivals_come_newest_first_and_fold_by_work() {
+    use crate::InboxItem;
+
+    let t = test_store().await;
+    let (first, first_source) = tracked(&t.store, "arrivals-a", Kind::Text).await;
+    let (second, second_source) = tracked(&t.store, "arrivals-b", Kind::Text).await;
+    // Backlog chapters are catch-up reading, never arrivals.
+    seed_chapters(&t.store, first_source, 3, ts(0), true).await;
+    for (source, key, at) in [
+        (first_source, "a-old", 10),
+        (first_source, "a-new", 11),
+        (second_source, "b-new", 12),
+    ] {
+        let mut row = super::common::chapter(source, at, key.to_owned(), ts(at), false);
+        row.published_at = Some(ts(at));
+        t.store
+            .chapters()
+            .upsert_batch(source, &[row], ts(20))
+            .await
+            .unwrap();
+    }
+    let read = t
+        .store
+        .chapters()
+        .list_for_source(first_source)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|chapter| chapter.ch_key == "a-old")
+        .unwrap();
+    t.store.progress().mark_read(read.id, ts(30)).await.unwrap();
+
+    // The chapters the full feed lists, in its order, with the work of each.
+    let page: Vec<InboxItem> = t
+        .store
+        .inbox()
+        .page(&InboxQuery {
+            unread_only: true,
+            kind: None,
+            cursor: None,
+            limit: 50,
+        })
+        .await
+        .unwrap();
+    let arrivals = t.store.inbox().arrivals(50).await.unwrap();
+    assert_eq!(
+        arrivals
+            .iter()
+            .map(|arrival| arrival.chapter_id)
+            .collect::<Vec<_>>(),
+        page.iter().map(|item| item.chapter_id).collect::<Vec<_>>(),
+    );
+    assert_eq!(
+        arrivals.len(),
+        2,
+        "the read one and the backlog ones are not waiting"
+    );
+    assert_eq!(arrivals[0].work_id, second, "newest first");
+    assert_eq!(arrivals[1].work_id, first);
+    assert_eq!(arrivals[0].ch_number, Some(12.0));
+    assert_eq!(t.store.inbox().arrivals(1).await.unwrap().len(), 1);
+}
