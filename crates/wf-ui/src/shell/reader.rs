@@ -39,6 +39,8 @@ pub struct ReaderShell<'a> {
     pub facts: &'a [&'a str],
     /// Theme preference.
     pub theme: ThemePref,
+    /// The session's CSRF token, for the page's `<meta name="csrf-token">`.
+    pub csrf: &'a str,
     /// The island's JSON payload (see `pages::reader`).
     pub island_json: &'a str,
     /// Sanitised chapter HTML (or the fetching state), which the caller
@@ -61,6 +63,7 @@ pub fn reader_layout(shell: ReaderShell<'_>) -> Markup {
         source_href,
         facts,
         theme,
+        csrf,
         island_json,
         content,
     } = shell;
@@ -74,7 +77,7 @@ pub fn reader_layout(shell: ReaderShell<'_>) -> Markup {
                 meta name="viewport" content="width=device-width, initial-scale=1";
                 title { (title) }
                 meta name="description" content=(format!("Read {chapter_title} — {work_title}"));
-                meta name="csrf-token" content="";
+                meta name="csrf-token" content=(csrf);
                 meta name="theme-color" content=(theme.resolved_for_chrome().chrome_color());
                 meta property="og:type" content="article";
                 link rel="icon" href="/assets/icons/favicon.svg" type="image/svg+xml";
@@ -246,6 +249,7 @@ mod tests {
             source_href: Some("https://example.com/chapter"),
             facts: &["part 10", "8,102 words"],
             theme: ThemePref::Auto,
+            csrf: "tok",
             island_json,
             content,
         }

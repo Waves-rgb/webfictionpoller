@@ -82,6 +82,8 @@ pub struct ComicShell<'a> {
     pub open_page: usize,
     /// Theme preference.
     pub theme: ThemePref,
+    /// The session's CSRF token, for the page's `<meta name="csrf-token">`.
+    pub csrf: &'a str,
     /// The island's JSON payload (see `pages::comic`).
     pub island_json: &'a str,
 }
@@ -102,6 +104,7 @@ pub fn comic_layout(shell: &ComicShell<'_>) -> Markup {
         pages,
         open_page,
         theme,
+        csrf,
         island_json,
     } = shell;
     let title = format!("{chapter_title} · {work_title}");
@@ -115,7 +118,7 @@ pub fn comic_layout(shell: &ComicShell<'_>) -> Markup {
                 meta name="viewport" content="width=device-width, initial-scale=1";
                 title { (title) }
                 meta name="description" content=(format!("Read {chapter_title} — {work_title}"));
-                meta name="csrf-token" content="";
+                meta name="csrf-token" content=(csrf);
                 meta name="theme-color" content=(theme.resolved_for_chrome().chrome_color());
                 meta property="og:type" content="article";
                 link rel="icon" href="/assets/icons/favicon.svg" type="image/svg+xml";
@@ -291,6 +294,7 @@ mod tests {
             pages,
             open_page: 1,
             theme: ThemePref::Auto,
+            csrf: "tok",
             island_json: json,
         }
     }

@@ -164,6 +164,7 @@ pub fn comic_page(theme: ThemePref, csrf: &str, vm: &ComicVm) -> Markup {
         pages: &views,
         open_page: vm.open_page(),
         theme,
+        csrf,
         island_json: &vm.island_json(csrf.is_empty()),
     };
     comic_layout(&shell)

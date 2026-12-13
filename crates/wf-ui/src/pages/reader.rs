@@ -203,6 +203,7 @@ pub fn reader_page(theme: ThemePref, csrf: &str, vm: &ReaderVm, content: ReaderC
         source_href: vm.source_href.as_deref(),
         facts: &fact_refs,
         theme,
+        csrf,
         island_json: &vm.island_json(csrf.is_empty()),
         content: body,
     };
