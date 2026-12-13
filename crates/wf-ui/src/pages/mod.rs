@@ -10,7 +10,8 @@ pub mod styleguide;
 pub mod sync;
 
 pub use discover::{
-    DiscoverEndpoints, DiscoverVm, EngineVm, LibHit, UrlTarget, discover_layout, lead_of,
+    DiscoverEndpoints, DiscoverVm, EngineVm, LIBRARY_LIMIT, LibHit, UrlTarget, discover_layout,
+    lead_of,
 };
 pub use inbox::{
     DegradedVm, InboxQuery, InboxState, InboxVm, RowVm, Serial, assemble_inbox, inbox_layout,
@@ -20,5 +21,5 @@ pub use login::{Gate, gate_shell};
 pub use styleguide::{styleguide_shell, styleguide_shell_at};
 pub use sync::{
     AtsuAccountVm, AtsuAppVm, LockedVm, SyncEndpoints, SyncFacts, SyncOutcome, SyncVm,
-    demonstration_sync, sync_layout, sync_shell,
+    demonstration_sync, direction_word, interval_label, status_word, sync_layout, sync_shell,
 };

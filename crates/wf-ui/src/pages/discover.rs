@@ -11,13 +11,15 @@
 use maud::{Markup, html};
 use serde::Serialize;
 
-use crate::components::{Checkbox, SourceLead, SourceSquare, TextInput, island_data};
+use crate::components::{
+    Checkbox, Notice, NoticeTone, SourceLead, SourceSquare, TextInput, island_data,
+};
 use crate::shell::{NavItem, Shell, layout};
 use crate::theme::ThemePref;
 
 /// How many library matches a page shows. A search that matches more of the
 /// owner's shelves than this has bigger things to say than this page can.
-pub const LIBRARY_LIMIT: usize = 20;
+pub const LIBRARY_LIMIT: i64 = 20;
 
 /// A work of the owner's library that answers the query.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -100,6 +102,9 @@ pub struct DiscoverVm {
     pub library: Vec<LibHit>,
     pub engines: Vec<EngineVm>,
     pub url_target: Option<UrlTarget>,
+    /// Tracking was started for this page's address by the form fallback;
+    /// the page says so, since only the island can follow the job.
+    pub started: bool,
     pub endpoints: DiscoverEndpoints,
 }
 
@@ -132,6 +137,7 @@ impl DiscoverVm {
             "engines": self.engines,
             "library": self.library,
             "urlTarget": self.url_target,
+            "started": self.started,
             "endpoints": self.endpoints,
         })
         .to_string()
@@ -245,6 +251,14 @@ fn search_form(vm: &DiscoverVm) -> Markup {
 #[must_use]
 fn results_region(vm: &DiscoverVm, csrf_token: &str) -> Markup {
     html! {
+        @if vm.started {
+            (Notice::new(
+                NoticeTone::Success,
+                "Tracking has started — the chapter list is being fetched. Without JavaScript \
+                 this page does not follow it; reload in a moment.",
+            )
+            .role("status"))
+        }
         @if let Some(target) = &vm.url_target {
             (url_target_block(target, csrf_token))
         }
@@ -394,6 +408,7 @@ mod tests {
                 },
             ],
             url_target: None,
+            started: false,
             endpoints: DiscoverEndpoints {
                 search: "/api/v2/search".into(),
                 resolve: "/discover/resolve".into(),
@@ -502,6 +517,22 @@ mod tests {
     }
 
     #[test]
+    fn a_started_track_says_so_for_the_browser_that_cannot_follow_it() {
+        let mut vm = vm();
+        vm.q = "https://www.royalroad.com/fiction/21220".into();
+        vm.url_target = Some(UrlTarget {
+            provider: "royalroad".into(),
+            engine: "Royal Road".into(),
+            ext_id: "21220".into(),
+            url: "https://www.royalroad.com/fiction/21220".into(),
+        });
+        vm.started = true;
+        let html = discover_layout(ThemePref::Auto, "tok", &vm, false).into_string();
+        assert!(html.contains("Tracking has started"), "{html}");
+        assert!(html.contains("reload in a moment"), "{html}");
+    }
+
+    #[test]
     fn a_browser_without_javascript_is_told_what_it_gets() {
         let mut vm = vm();
         vm.q = "mother".into();
@@ -563,6 +594,7 @@ mod tests {
             "engines",
             "library",
             "urlTarget",
+            "started",
             "endpoints",
         ] {
             assert!(payload.get(key).is_some(), "missing {key}: {payload}");
