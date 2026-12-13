@@ -111,25 +111,30 @@ async fn load_work(
         .map(|chapter| chapter_row(&chapter_input(chapter, work.kind)))
         .collect();
 
-    // Where the owner stopped: the library's current chapter, titled.
+    // Where the owner stopped: the library's current chapter and the
+    // library row's own progress (the chapter's `progress` column can read
+    // finished when the reader has already moved the pointer on).
     let resume = match library.as_ref().and_then(|row| row.current_chapter_id) {
-        Some(chapter_id) => chapters
-            .iter()
-            .find(|chapter| chapter.id == chapter_id)
-            .map(|chapter| ResumeVm {
-                href: format!(
-                    "{}/{}",
-                    if work.kind == Kind::Comic {
-                        "/comic"
-                    } else {
-                        "/read"
-                    },
-                    chapter_id.0
-                ),
-                chapter_title: chapter.title.clone(),
-                part: wf_ui::pages::work::part_or_position(chapter.ch_number, chapter.ord),
-                pct: wf_ui::pages::work::resume_percent(chapter.progress),
-            }),
+        Some(chapter_id) => {
+            let progress = library.as_ref().map_or(0.0, |row| row.current_progress);
+            chapters
+                .iter()
+                .find(|chapter| chapter.id == chapter_id)
+                .map(|chapter| ResumeVm {
+                    href: format!(
+                        "{}/{}",
+                        if work.kind == Kind::Comic {
+                            "/comic"
+                        } else {
+                            "/read"
+                        },
+                        chapter_id.0
+                    ),
+                    chapter_title: chapter.title.clone(),
+                    part: wf_ui::pages::work::part_or_position(chapter.ch_number, chapter.ord),
+                    pct: wf_ui::pages::work::resume_percent(progress),
+                })
+        }
         None => None,
     };
 
