@@ -10,7 +10,6 @@
 //! Inbox, `?state=loading|empty|all-read` forces a state.
 
 use crate::pages::{InboxQuery, inbox_shell};
-use crate::shell::{ReaderShell, reader_layout};
 use crate::theme::ThemePref;
 use axum::extract::Query;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -39,7 +38,6 @@ pub fn router() -> Router {
         .route("/", get(inbox_route))
         .route("/inbox", get(inbox_route))
         .route("/styleguide", get(styleguide_route))
-        .route("/reader-demo", get(reader_route))
         .merge(crate::http::assets_router())
         .route("/api/demo/confirm", post(demo_confirm))
         .route("/api/demo/fail", get(demo_fail).post(demo_fail))
@@ -59,7 +57,6 @@ pub async fn serve(router: Router) -> std::io::Result<()> {
     let listener = tokio::net::TcpListener::bind(&addr).await?;
     println!("inbox:        http://{addr}/  (also /inbox; ?state=loading|empty|all-read)");
     println!("styleguide:   http://{addr}/styleguide");
-    println!("reader demo:  http://{addr}/reader-demo");
     println!("themes:       append ?theme=night|day|auto (sets the cookie)");
     axum::serve(listener, router).await
 }
@@ -117,34 +114,6 @@ async fn inbox_route(Query(query): Query<PageQuery>, headers: HeaderMap) -> Resp
 async fn styleguide_route(Query(query): Query<PageQuery>, headers: HeaderMap) -> Response {
     let (pref, cookie) = resolve_theme(&query, &headers);
     let page = crate::pages::styleguide_shell(pref, "preview-csrf-token");
-    finish_page(page, cookie)
-}
-
-async fn reader_route(Query(query): Query<PageQuery>, headers: HeaderMap) -> Response {
-    let (pref, cookie) = resolve_theme(&query, &headers);
-    let page = reader_layout(ReaderShell {
-        chapter_title: "9.4 — Interlude: The Crossing",
-        work_title: "Sentinel",
-        progress: 0.34,
-        prev_href: Some("/reader-demo"),
-        next_href: Some("/reader-demo"),
-        exit_href: "/inbox",
-        theme: pref,
-        content: maud::html! {
-            p { "The ferryman did not look up when she stepped aboard. That was the first wrong thing. The second was the river itself: it ran uphill for exactly one rod, then forgot itself and resumed, like a sentence someone had edited and never reread." }
-            p { "She paid in the old coin, the kind that should have stopped being legal two kings ago, and he bit it anyway — not to test the metal, she understood, but to test the " em { "year" } ". Coins remember where they have been. So did he." }
-            blockquote { "You are the fifth, he said, to cross this week. The river only ever counts five." }
-            p { "Rain arrived without wind, in sheets as straight as ruled lines, and somewhere behind them the tower bell counted an hour that did not exist in any almanac she had read. She pulled her collar up and decided, with the particular stubbornness of the very tired, that today was simply not the day she would die." }
-            h2 { "The crossing" }
-            p { "Halfway across, the water went quiet — not calm, " em { "quiet" } " — and every sound she had brought aboard with her (the creak of her pack straps, the slap of the hull, her own pulse) kept going without her, as if she had stepped out of the room while the room kept talking." }
-            pre { "log 9.4.1: crossing at langford ford
-log 9.4.2: bell counted 13
-log 9.4.3: no wind; rain ruled" }
-            p { "The far bank arrived the way a decision arrives: all at once, and obvious in hindsight. She stepped off. The ferryman was already rowing back. He had not once looked up, and the coin — she checked — was still in her palm, warm as a held hand." }
-            hr;
-            p { "Read on: the bell tolls thirteen again in " a href="#" { "chapter 9.5" } ", and the almanac finally explains itself." }
-        },
-    });
     finish_page(page, cookie)
 }
 
