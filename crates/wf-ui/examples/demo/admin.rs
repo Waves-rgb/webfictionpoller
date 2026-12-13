@@ -7,13 +7,16 @@
 //!
 //! Routes: `/gate/login`, `/gate/setup` (`?refused=1` forces a refusal),
 //! `/admin` and `/admin/{section}` (demonstration data, live actions
-//! against `/api/demo` endpoints). Append `?theme=night|day|auto` to any
-//! URL to set the rendition.
+//! against `/api/demo` endpoints). The forms post to `/login` and `/setup`
+//! as in the application: a sign-in is always refused (no accounts here),
+//! a first-run password under eight characters is refused, and a longer one
+//! opens the Inbox. Append `?theme=night|day|auto` to any URL to set the
+//! rendition.
 
-use axum::extract::Query;
+use axum::extract::{Form, Query};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
-use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::response::{IntoResponse, Redirect, Response};
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use maud::Markup;
 use serde::Deserialize;
@@ -77,11 +80,69 @@ async fn setup_route(Query(query): Query<PageQuery>, headers: HeaderMap) -> Resp
 async fn healthz() -> Response {
     (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response()
 }
+
+/// What the two gate forms post (the other fields are ignored).
+#[derive(Debug, Deserialize)]
+struct GateForm {
+    #[serde(default)]
+    username: String,
+    #[serde(default)]
+    password: String,
+}
+
+/// A refused page under the refusal's own status, as the application serves it.
+fn refused_page(page: Markup, cookie: Option<HeaderValue>, status: StatusCode) -> Response {
+    let mut response = finish_page(page, cookie);
+    *response.status_mut() = status;
+    response
+}
+
+/// A sign-in attempt. The demonstration holds no accounts, so every attempt
+/// is refused the way the application refuses one: 401, the account refilled.
+async fn login_submit(
+    Query(query): Query<PageQuery>,
+    headers: HeaderMap,
+    Form(form): Form<GateForm>,
+) -> Response {
+    let (pref, cookie) = resolve_theme(&query, &headers);
+    let page = gate_shell(
+        pref,
+        Gate::Login,
+        &form.username,
+        Some("invalid credentials"),
+        true,
+    );
+    refused_page(page, cookie, StatusCode::UNAUTHORIZED)
+}
+
+/// A first-run attempt. The application's rule decides: under eight
+/// characters is refused with 400, anything else opens the Inbox.
+async fn setup_submit(
+    Query(query): Query<PageQuery>,
+    headers: HeaderMap,
+    Form(form): Form<GateForm>,
+) -> Response {
+    let (pref, cookie) = resolve_theme(&query, &headers);
+    if form.password.chars().count() < 8 {
+        let page = gate_shell(
+            pref,
+            Gate::Setup,
+            &form.username,
+            Some("password must be at least 8 characters"),
+            true,
+        );
+        return refused_page(page, cookie, StatusCode::BAD_REQUEST);
+    }
+    Redirect::to("/").into_response()
+}
+
 /// The gate, the admin page and the endpoints its islands talk to.
 pub fn routes() -> Router {
     Router::new()
         .route("/gate/login", get(login_route))
         .route("/gate/setup", get(setup_route))
+        .route("/login", post(login_submit))
+        .route("/setup", post(setup_submit))
         .route("/healthz", get(healthz))
         .merge(demo_admin_router())
 }
