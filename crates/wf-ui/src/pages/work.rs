@@ -465,19 +465,20 @@ pub fn masthead(vm: &WorkVm) -> Markup {
     if let Some(publish) = publish_label_of(&vm.work.publish_status) {
         meta.push(publish.to_owned());
     }
+    if vm.work.kind == "comic" {
+        meta.push("comic".to_owned());
+    }
+    let last = meta.len();
     html! {
         header.masthead {
             h1.masthead__no.masthead__no--wrap { (vm.work.title) }
             p.masthead__meta {
                 @for (i, fact) in meta.iter().enumerate() {
-                    @if i > 0 {
-                        span.fact__sep aria-hidden="true" { "·" }
+                    @if i + 1 == last {
+                        span { (fact) }
+                    } @else {
+                        (dotted(fact.clone()))
                     }
-                    span { (fact) }
-                }
-                @if vm.work.kind == "comic" {
-                    span.fact__sep aria-hidden="true" { "·" }
-                    span { "comic" }
                 }
             }
         }
@@ -489,22 +490,37 @@ pub fn masthead(vm: &WorkVm) -> Markup {
 #[must_use]
 fn resume_band(vm: &WorkVm, resume: &ResumeVm) -> Markup {
     let aria = format!("Continue {} — part {}", vm.work.title, resume.part);
+    let mut facts = vec![
+        html! { span.resume-band__lead { "Continue reading" } },
+        html! { span { (format!("part {}", resume.part)) } },
+    ];
+    if let Some(title) = &resume.chapter_title {
+        facts.push(html! { span.resume-band__title { (title) } });
+    }
+    facts.push(html! { span.resume-band__pct { (format!("{}% in", resume.pct)) } });
+    let last = facts.len();
     html! {
         div.sect {
             div.resume-band {
-                span.resume-band__lead { "Continue reading" }
-                span.fact__sep aria-hidden="true" { "·" }
-                span { (format!("part {}", resume.part)) }
-                @if let Some(title) = &resume.chapter_title {
-                    span.fact__sep aria-hidden="true" { "·" }
-                    span.resume-band__title { (title) }
+                @for (i, fact) in facts.iter().enumerate() {
+                    @if i + 1 == last {
+                        (fact.clone())
+                    } @else {
+                        (dotted(fact.clone()))
+                    }
                 }
-                span.fact__sep aria-hidden="true" { "·" }
-                span.resume-band__pct { (format!("{}% in", resume.pct)) }
                 a.btn.btn--primary href=(resume.href) aria-label=(aria) { "Open part" }
             }
         }
     }
+}
+
+/// One fact of a dotted line, carrying the dot that follows it inside the
+/// same element: a line that wraps never opens with the dot (the Inbox's
+/// rows do the same). An inline element, so it sits in a line of text and
+/// in a wrapping row alike.
+fn dotted(text: impl maud::Render) -> Markup {
+    html! { span { (text) span.fact__sep aria-hidden="true" { "·" } } }
 }
 
 /// One labelled control row of the reading band.
@@ -737,8 +753,7 @@ fn chapters_section(vm: &WorkVm) -> Markup {
         div.sect {
             h2.grp-h { "Chapters" }
             p.fact.chap-count data-chap-count {
-                (format!("{} of {} read", read, total))
-                span.fact__sep aria-hidden="true" { "·" }
+                (dotted(format!("{read} of {total} read")))
                 span data-chap-cached {
                     (format!("{} offline", vm.library.cached_count.max(0)))
                 }

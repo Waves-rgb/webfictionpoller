@@ -3,6 +3,10 @@
 //! the application serves them. Append `?theme=night|day|auto` to a URL to
 //! set the theme cookie.
 
+#[path = "demo/admin.rs"]
+mod admin;
+#[path = "demo/discover.rs"]
+mod discover;
 #[path = "demo/library.rs"]
 mod library;
 #[path = "demo/readers.rs"]
@@ -11,6 +15,8 @@ mod readers;
 #[tokio::main]
 async fn main() {
     let own = axum::Router::new()
+        .merge(admin::routes())
+        .merge(discover::routes())
         .merge(library::routes())
         .merge(readers::routes());
     let router = wf_ui::preview::app(own);

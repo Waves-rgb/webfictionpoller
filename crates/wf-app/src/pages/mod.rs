@@ -12,6 +12,7 @@
 //! rules the JSON API applies (the first-run gate included). What a page's
 //! islands post comes back with the session's CSRF token.
 
+mod admin;
 mod comic;
 mod discover;
 mod extras;
@@ -67,6 +68,7 @@ pub fn router(pages: &Arc<Pages>) -> Router {
         .merge(reader::routes())
         .merge(comic::routes())
         .merge(discover::routes())
+        .merge(admin::routes())
         .merge(sync_page::routes())
         .merge(extras::routes())
         .layer(axum::middleware::from_fn_with_state(

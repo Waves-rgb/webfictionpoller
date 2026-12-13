@@ -333,6 +333,9 @@ async fn demo_scene() -> Response {
 pub fn routes() -> Router {
     Router::new()
         .route("/read/demo", get(read_route))
+        // Every other chapter address opens the same sample, so the pages
+        // that link to chapters (the Work page's rows) reach a reader.
+        .route("/read/{id}", get(read_route))
         .route("/comic/demo", get(comic_route))
         .route("/api/demo/content", get(demo_content))
         .route("/api/demo/pages", get(demo_pages))

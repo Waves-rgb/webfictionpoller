@@ -1038,27 +1038,29 @@ function FactSegments({ row }: { row: ChapterData }) {
   ));
 }
 
+/** One fact of a dotted line, with the dot that follows it inside the
+ * same element: a line that wraps never opens with the dot. */
+function Dot({ className, children }: { className?: string; children: string }) {
+  return (
+    <span>
+      <span class={className}>{children}</span>
+      <span class="fact__sep" aria-hidden="true">
+        ·
+      </span>
+    </span>
+  );
+}
+
 function ResumeBand({ resume, title }: { resume: ResumeData; title: string }) {
   const aria = `Continue ${title} — part ${resume.part}`;
   return (
     <div class="sect">
       <div class="resume-band">
-        <span class="resume-band__lead">Continue reading</span>
-        <span class="fact__sep" aria-hidden="true">
-          ·
-        </span>
-        <span>part {resume.part}</span>
+        <Dot className="resume-band__lead">Continue reading</Dot>
+        <Dot>{`part ${resume.part}`}</Dot>
         {resume.chapterTitle !== null && (
-          <>
-            <span class="fact__sep" aria-hidden="true">
-              ·
-            </span>
-            <span class="resume-band__title">{resume.chapterTitle}</span>
-          </>
+          <Dot className="resume-band__title">{resume.chapterTitle}</Dot>
         )}
-        <span class="fact__sep" aria-hidden="true">
-          ·
-        </span>
         <span class="resume-band__pct">{resume.pct}% in</span>
         <a class="btn btn--primary" href={resume.href} aria-label={aria}>
           Open part
@@ -1365,10 +1367,7 @@ function ChaptersSection() {
     <div class="sect">
       <h2 class="grp-h">Chapters</h2>
       <p class="fact chap-count" data-chap-count>
-        {`${state.readCount} of ${state.chapterCount} read`}
-        <span class="fact__sep" aria-hidden="true">
-          ·
-        </span>
+        <Dot>{`${state.readCount} of ${state.chapterCount} read`}</Dot>
         <span data-chap-cached>{`${state.cachedCount} offline`}</span>
       </p>
       <span class="chap-filter">

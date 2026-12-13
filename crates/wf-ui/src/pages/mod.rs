@@ -1,8 +1,8 @@
 //! Ready-made pages: the Inbox (the surface that establishes the visual
-//! world), the Library, the Work page, the two readers, Discover and Sync,
-//! and the styleguide; the Admin page follows on the same shell and
-//! components.
+//! world), the Library, the Work page, the two readers, Discover, Sync, the
+//! Admin page and the styleguide, all on the same shell and components.
 
+pub mod admin;
 pub mod comic;
 pub mod discover;
 pub mod inbox;
@@ -13,6 +13,10 @@ pub mod styleguide;
 pub mod sync;
 pub mod work;
 
+pub use admin::{
+    AdminSection, AdminVms, SectionVm, admin_section_shell, admin_shell, demo_admin_router,
+    redact_settings, section_json,
+};
 pub use comic::{ComicPageVm, ComicVm, comic_page};
 pub use discover::{
     DiscoverEndpoints, DiscoverVm, EngineVm, LIBRARY_LIMIT, LibHit, UrlTarget, discover_layout,

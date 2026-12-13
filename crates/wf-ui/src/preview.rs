@@ -84,6 +84,10 @@ fn addr_or(default_addr: &str) -> String {
 async fn serve_on(addr: &str, router: Router) -> std::io::Result<()> {
     let listener = tokio::net::TcpListener::bind(addr).await?;
     println!("inbox:        http://{addr}/  (also /inbox; ?state=loading|empty|all-read)");
+    println!("library:      http://{addr}/library   (the Work page at /works/42)");
+    println!("readers:      http://{addr}/read/demo  (the comic at /comic/demo)");
+    println!("discover:     http://{addr}/discover   (sync at /sync)");
+    println!("admin:        http://{addr}/admin   (the gate at /gate/login)");
     println!("styleguide:   http://{addr}/styleguide");
     println!("themes:       append ?theme=night|day|auto (sets the cookie)");
     axum::serve(listener, router).await

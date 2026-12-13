@@ -168,6 +168,8 @@ async function main() {
 const BUNDLE_ENTRIES = [
   { entry: 'src/main.ts', logical: 'app.js' },
   { entry: 'src/main-demo.ts', logical: 'demo.js' },
+  { entry: 'src/main-gate.ts', logical: 'gate.js' },
+  { entry: 'src/main-admin.ts', logical: 'admin.js' },
 ];
 
 async function esbuildBundles() {
