@@ -1,0 +1,5 @@
+version: 1
+bundleID: dev.demonstrated.webfiction
+displayName: webfictionpoller
+iconPath: AppIcon.png
+infoPath: Info.plist

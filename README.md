@@ -135,7 +135,32 @@ Clients written against the Go app keep working:
 The new server-rendered UI and its `/api/v2` JSON API are documented in
 `docs/ARCHITECTURE.md`.
 
-## iOS and mobile (installable PWA)
+## iOS app (native SwiftUI via xtool + installable PWA)
+
+### Native iOS app (`ios/`)
+
+Built with Swift 6 / SwiftUI for iOS 17+ using [xtool](https://github.com/xtool-org/xtool)
+(cross-compiles `arm64-apple-ios` directly from Linux without Xcode):
+
+```bash
+cd ios
+swift test                             # unit tests for WebFictionCore (Linux or macOS)
+xtool dev build                        # builds xtool/WebFiction.app (arm64-apple-ios)
+xtool dev build -c release --ipa       # packages xtool/WebFiction.ipa
+xtool dev run                          # builds, signs and installs to a connected iPhone
+```
+
+Speaks `/api/v2` (with Keychain bearer auth via `/api/v1/auth/login`), live SSE
+`/api/v2/events` sync, Inbox & Library with **Quick Drop** + **Dropped** view,
+Work controls & multi-source management, **Prose reader** (`WKWebView` with
+offline/authenticated `/img/*` scheme handler, text-anchor progress sync,
+headless Cloudflare fetch fallback + server push-cache, and background **TTS
+audiobook** with Lock Screen controls), **Comic/Manga reader** (Vertical, Paged
+LTR & Paged RTL with pinch zoom), **Discover** streaming SSE metasearch,
+on-device offline cache & download manager, durable offline sync outbox, and
+**atsu.moe** / engine / job / token controls.
+
+### Installable Safari PWA
 
 Open webfictionpoller in Safari on iOS (over HTTPS, e.g. via your reverse proxy
 or Tailscale HTTPS) and choose **Share → Add to Home Screen**:
