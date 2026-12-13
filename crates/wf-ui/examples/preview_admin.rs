@@ -3,8 +3,10 @@
 //! demonstration data at a believable scale. The pages say that the data is
 //! illustrative in a strip at the top.
 //!
-//! Routes: `/gate/login`, `/gate/setup` (`?refused=1` forces a refusal).
-//! Append `?theme=night|day|auto` to any URL to set the rendition.
+//! Routes: `/gate/login`, `/gate/setup` (`?refused=1` forces a refusal),
+//! `/admin` and `/admin/{section}` (demonstration data, live actions
+//! against `/api/demo` endpoints). Append `?theme=night|day|auto` to any
+//! URL to set the rendition.
 
 use axum::extract::Query;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -13,6 +15,7 @@ use axum::routing::get;
 use axum::{Json, Router};
 use maud::Markup;
 use serde::Deserialize;
+use wf_ui::pages::admin::demo_admin_router;
 use wf_ui::pages::{Gate, gate_shell};
 use wf_ui::theme::ThemePref;
 
@@ -82,6 +85,7 @@ async fn main() {
         .route("/gate/login", get(login_route))
         .route("/gate/setup", get(setup_route))
         .route("/healthz", get(healthz))
+        .merge(demo_admin_router())
         .merge(wf_ui::preview::router())
         .layer(axum::middleware::from_fn(
             wf_ui::http::content_security_policy,
@@ -89,6 +93,7 @@ async fn main() {
     match tokio::net::TcpListener::bind(ADDR).await {
         Ok(listener) => {
             println!("gate:          http://{ADDR}/gate/login  (also /gate/setup; ?refused=1)");
+            println!("admin:         http://{ADDR}/admin  (also /admin/engines, /admin/jobs, …)");
             println!("themes:        append ?theme=night|day|auto (sets the cookie)");
             if let Err(err) = axum::serve(listener, router).await {
                 eprintln!("the preview stopped: {err}");
