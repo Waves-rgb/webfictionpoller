@@ -192,7 +192,7 @@ One warm paper-and-ink palette per rendition, plus a fixed set of source lead co
 
 ### Primary
 
-- **Plate Red** (`plate`, night `#e5484d` / day `#c8102e`): the one loud colour. Fills the part-number plate and outlines the read plate; also paints the reader's 3px progress bar. `plate-hover` (`#d63e44` / `#b40e29`) is its hover impression; `plate-ink` (`#141210` / `#f6f1e4`) is the numeral printed on it.
+- **Plate Red** (`plate`, night `#e5484d` / day `#c8102e`): the one loud colour. Fills the part-number plate and outlines the read plate. `plate-hover` (`#d63e44` / `#b40e29`) is its hover impression; `plate-ink` (`#141210` / `#f6f1e4`) is the numeral printed on it.
 - **Wayfinding Blue** (`blue`, night `#5b8def` / day `#1d46c8`): links, the current navigation item, the success square, the checked toggle knob. It never fills a surface.
 
 ### Tertiary
@@ -303,7 +303,7 @@ Every component is a maud renderer over the classes below; the Preact island re-
 ### Don't:
 
 - **Don't** add shadows, gradients, cards, pills, or any radius above 2px — depth is a rule, a wash, or a tonal step.
-- **Don't** mint a second accent or fill large surfaces with state colours: red belongs to plates (and the reader progress bar), blue to links, current navigation, the success square and the checked knob.
+- **Don't** mint a second accent or fill large surfaces with state colours: red belongs to plates, blue to links, current navigation, the success square and the checked knob.
 - **Don't** ship spinners, shimmer, icon fonts or icon packages: loading swaps the label or breathes, and the only glyphs are the three authored marks (close, more, chevron-down) where a text label cannot fit — navigation and actions name themselves in text.
 - **Don't** write inline styles or inline scripts (strict CSP); theme hooks travel as `data-*` attributes resolved by the stylesheet.
 - **Don't** stand dashboard furniture in for the roll — no summary tiles, cover cards, unread badges, kickers or eyebrows.

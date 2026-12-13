@@ -155,14 +155,14 @@
     "overview": "The interface is the current issue of a magazine that contains only what the owner follows — heir to the Victorian part-issue and the contents page of a weekly manga anthology. A masthead states the issue and its totals; every serial's new part number lands on a red plate, aligned in one column down the page. The world is print-born: ink on paper stock, structure drawn with rules, figures set in tabular numerals, and nothing that a printing press could not do. With the content removed it is still recognisable — a column of red plates under a masthead.\n\nTwo renditions of the same page ship at equal fidelity, because the owner reads in bed on a phone as often as at a desk in daylight: night (warm charcoal ground, cream ink, a darker rail) and day (aged-newsprint stock, black ink). With no recorded choice the server renders no theme attribute: night is the designed default, and day follows a light prefers-color-scheme; a manual override (Auto / Night / Day) persists in the wf_theme cookie and switches without a reload. The interface keeps the name webfictionpoller — wordmark, <title> suffix, og:site_name — until the owner decides otherwise.\n\nThe world refuses the tracker dashboard (summary tiles, cover cards, unread badges) and the literary reading nook (cream-paper serifs, ornaments) by contract, and refuses the previous redesign's generic output (\"looks like AI slop\": Inter, violet accent, four OKLCH themes, lucide icons) by verdict. There is no icon set: the interface communicates in type, and only three authored SVG marks exist (close, more, chevron-down) where a text label cannot fit.",
     "keyCharacteristics": [
       "Flat paper: no shadows, no gradients, no cards, no pills; depth is tonal (rail, fill, washes) and structural (rules).",
-      "One loud red, reserved for part-number plates (and the reader's progress bar); everything else is ink, rule, or a state colour worn as text and a 10px square.",
+      "One loud red, reserved for part-number plates; everything else is ink, rule, or a state colour worn as text and a 10px square.",
       "Archivo everywhere; Archivo Black only for the wordmark and the issue number.",
       "A six-step type scale — 13 / 15 / 17 / 22 / 30 / 40 px — and tabular numerals for every figure.",
       "Standard web controls only; the world never supplies the layout, the navigation model or the controls.",
       "Nothing reloads: state changes are optimistic with pending, confirmed and failed states, a toast, and undo."
     ],
     "rules": [
-      { "name": "The One Loud Red Rule", "body": "Plate red fills part-number plates and nothing else gets a saturated fill: state colours are worn as text and a 10px square, notices and dialogs are paper bordered by rules, and the only other red on any page is the reader's progress bar.", "section": "colors" },
+      { "name": "The One Loud Red Rule", "body": "Plate red fills part-number plates and nothing else gets a saturated fill: state colours are worn as text and a 10px square, notices and dialogs are paper bordered by rules, and the reader's progress bar is a line of ink like every other rule.", "section": "colors" },
       { "name": "The Ink Inverts Rule", "body": "The primary action of a view is filled with ink on the ground (hover mixes 86% ink / 14% ground) — there is no accent-coloured button in this world.", "section": "colors" },
       { "name": "The Rules Draw the Page Rule", "body": "Structure is lines, not boxes: a 3px + 1px double rule under the masthead, a 3px ink rule over table heads, 1px rules between rows, and the fold between sections is whitespace.", "section": "colors" },
       { "name": "The Six-Step Rule", "body": "The scale is 13 / 15 / 17 / 22 / 30 / 40 px and nothing else; line height never drops below 1.3. Plate numerals are figures, not text: 24px/700 on a 56×40 plate, 18px on the phone's 44×34.", "section": "typography" },
@@ -180,7 +180,7 @@
     ],
     "donts": [
       "Don't add shadows, gradients, cards, pills, or any radius above 2px — depth is a rule, a wash, or a tonal step.",
-      "Don't mint a second accent or fill large surfaces with state colours: red belongs to plates (and the reader progress bar), blue to links, current navigation, the success square and the checked knob.",
+      "Don't mint a second accent or fill large surfaces with state colours: red belongs to plates, blue to links, current navigation, the success square and the checked knob.",
       "Don't ship spinners, shimmer, icon fonts or icon packages: loading swaps the label or breathes, and the only glyphs are the three authored marks (close, more, chevron-down) where a text label cannot fit — navigation and actions name themselves in text.",
       "Don't write inline styles or inline scripts (strict CSP); theme hooks travel as data-* attributes resolved by the stylesheet.",
       "Don't stand dashboard furniture in for the roll — no summary tiles, cover cards, unread badges, kickers or eyebrows.",
