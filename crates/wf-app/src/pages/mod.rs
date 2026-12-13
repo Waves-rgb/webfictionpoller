@@ -15,8 +15,10 @@
 mod extras;
 mod gate;
 mod inbox_page;
+mod library;
 mod shared;
 mod sync_page;
+mod work;
 
 use std::sync::Arc;
 
@@ -52,6 +54,8 @@ pub fn router(pages: &Arc<Pages>) -> Router {
     let open = gate::open_routes(pages).fallback(extras::not_found);
     let private = Router::new()
         .merge(inbox_page::routes())
+        .merge(library::routes())
+        .merge(work::routes())
         .merge(sync_page::routes())
         .merge(extras::routes())
         .layer(axum::middleware::from_fn_with_state(
