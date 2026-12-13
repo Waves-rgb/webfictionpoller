@@ -1,7 +1,7 @@
 //! Durable job queue: dedupe on enqueue, atomic claim, retry with exponential
 //! backoff, dead-lettering and stale-claim recovery.
 //!
-//! `claim` is backend-specific by necessity (DESIGN.md §6 keeps locking
+//! `claim` is backend-specific by necessity (ARCHITECTURE.md §6 keeps locking
 //! dialects out of the portable core): `FOR UPDATE SKIP LOCKED` on Postgres,
 //! a single `UPDATE ... WHERE id = (SELECT ...)` on SQLite.
 
@@ -72,7 +72,7 @@ const JOB_BRING_FORWARD: &str = "UPDATE jobs SET run_at = ?, \
     priority = CASE WHEN priority > 0 THEN 0 ELSE priority END, updated_at = ? \
     WHERE id = ? AND state = 'queued' AND (run_at > ? OR priority > 0)";
 
-/// Claim statements. The locking dialect is backend-specific (DESIGN.md §6):
+/// Claim statements. The locking dialect is backend-specific (ARCHITECTURE.md §6):
 /// `FOR UPDATE SKIP LOCKED` on Postgres, a plain single UPDATE on SQLite
 /// where the serialized writer already makes it atomic. The inner SELECT
 /// picks the oldest due job (priority first, then id).

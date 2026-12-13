@@ -1,4 +1,4 @@
-//! Grouping hits from many providers into cards (DESIGN.md §9).
+//! Grouping hits from many providers into cards (ARCHITECTURE.md §9).
 //!
 //! Merge keys, tried in order for every hit against every card so far:
 //!

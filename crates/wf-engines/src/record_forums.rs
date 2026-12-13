@@ -12,7 +12,7 @@
 //! recorded response must reflect) and stores the response through
 //! [`wf_engine::testing::write_fixture`].
 //!
-//! Online etiquette (docs/DESIGN.md §13): anonymous GET only, at most 8
+//! Online etiquette (docs/ARCHITECTURE.md §13): anonymous GET only, at most 8
 //! requests per host per session, at least 2 s apart, stop immediately on
 //! 403/429 — except that an *expected* 403 (a restricted thread, a guest wall,
 //! a Cloudflare challenge) is itself the fixture being collected.

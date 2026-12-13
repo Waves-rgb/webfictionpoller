@@ -9,7 +9,7 @@ use unicode_normalization::UnicodeNormalization;
 
 /// Normalises a title for comparison.
 ///
-/// The rule (DESIGN.md §9): Unicode compatibility decomposition (NFKD, which
+/// The rule (ARCHITECTURE.md §9): Unicode compatibility decomposition (NFKD, which
 /// also folds full-width characters and ligatures), combining marks stripped
 /// (so accents fold: `é` → `e`), lowercased, punctuation and symbols removed,
 /// whitespace runs collapsed to one space, and one leading English article

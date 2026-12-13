@@ -4,7 +4,7 @@
 //! holding text fiction, comics, users, tokens, provider credentials,
 //! settings and failover health, with a schema that grew by additive
 //! migrations (docs/breakdown/02 §1). This crate reads such a database
-//! read-only and maps it onto the new data model (DESIGN.md §6) through the
+//! read-only and maps it onto the new data model (ARCHITECTURE.md §6) through the
 //! [`wf_store`] facade, writing nothing that polling would duplicate: chapter
 //! identity is the site engine's `chapter_key` of the chapter URL, exactly
 //! what a poll computes afterwards.

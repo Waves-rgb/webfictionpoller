@@ -1,7 +1,7 @@
 //! The metasearch service: one query, every provider, merged cards.
 //!
 //! [`SearchService::search`] fans the query out to every engine in the
-//! [`Registry`] that can search (DESIGN.md §9):
+//! [`Registry`] that can search (ARCHITECTURE.md §9):
 //!
 //! - one spawned task per provider, running under a bounded concurrency;
 //! - a per-provider timeout (4–8 s, configurable) so one slow site cannot

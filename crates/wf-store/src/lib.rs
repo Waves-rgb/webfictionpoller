@@ -1,5 +1,5 @@
 //! Storage for webfictionpoller: SQLite and Postgres 16 behind one portable
-//! SQL core (DESIGN.md §6).
+//! SQL core (ARCHITECTURE.md §6).
 //!
 //! Every query is written once in a repository module and instantiated for
 //! both backends by the [`repo`] macro; the [`Store`] facade dispatches to the
