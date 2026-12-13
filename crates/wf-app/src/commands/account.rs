@@ -165,6 +165,11 @@ pub async fn provider(config: &Config, action: ProviderCommand) -> Result<()> {
             }
             let (was_cookies, was_username, was_secret, was_options) =
                 configured(store.providers().get(&provider).await?.as_ref());
+            // Cookies are sealed before they are stored, like the password.
+            let cookies = match cookies {
+                Some(cookies) => Some(Vault::open(&config.paths.secret_key)?.seal(&cookies)?),
+                None => Some(was_cookies),
+            };
             let secret = if password_stdin {
                 let password = secret_from_stdin("password")?;
                 Vault::open(&config.paths.secret_key)?.seal(&password)?
@@ -177,7 +182,7 @@ pub async fn provider(config: &Config, action: ProviderCommand) -> Result<()> {
                 .providers()
                 .upsert(&NewProviderConfig {
                     provider: provider.clone(),
-                    cookies: cookies.unwrap_or(was_cookies),
+                    cookies: cookies.unwrap_or_default(),
                     username: username.unwrap_or(was_username),
                     secret,
                     options: was_options,
