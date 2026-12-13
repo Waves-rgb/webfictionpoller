@@ -2356,7 +2356,7 @@
     width: 100%;
     min-width: 240px;
     padding: 14px 16px;
-    border: 1px dashed var(--rule);
+    border: 1px solid var(--rule);
     background: var(--fill);
     text-align: left;
   }

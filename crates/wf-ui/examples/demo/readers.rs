@@ -285,9 +285,10 @@ async fn demo_pages(
 
 /// The comic sample's drawn pages: line and neutral wash on the issue's
 /// night stock, a different layout from page to page. Nothing here is a
-/// saturated fill — red belongs to the part plates (DESIGN.md) — and the
-/// pages carry no lettering: an SVG loaded as an image cannot use the
-/// page's fonts, so its text would come in a system face.
+/// saturated fill — red belongs to the part plates (DESIGN.md) — and
+/// nothing is a picture: the pages are ruled panels and plain geometry
+/// (the floor's line for stand-in art), with no lettering, because an SVG
+/// loaded as an image cannot use the page's fonts.
 async fn demo_page(Path(name): Path<String>) -> Response {
     let number: u32 = name
         .trim_end_matches(".svg")
@@ -304,7 +305,7 @@ async fn demo_page(Path(name): Path<String>) -> Response {
         1 => page_town(paper),
         2 => page_stairs(paper),
         3 => page_water(paper),
-        4 => page_eye(paper),
+        4 => page_dial(paper),
         5 => page_four(paper),
         _ => page_road(paper),
     };
@@ -331,23 +332,30 @@ fn panel(x: i32, y: i32, w: i32, h: i32, fill: &str) -> String {
     )
 }
 
-/// A sky over rooftops, a door, and a figure with something to say. The
-/// balloon is drawn over its tail, so the tail is closed by the balloon.
+/// A sky over rooftops, a door, and a tiled floor.
 fn page_town(paper: &str) -> String {
     let [near, _mid, far] = WASH;
+    // Four rows of four tiles; the even ones take the near wash.
+    let mut tiles: Vec<String> = Vec::new();
+    for row in 0..4_i32 {
+        for col in 0..4_i32 {
+            if (row + col) % 2 == 0 {
+                tiles.push(format!(
+                    "<rect x='{}' y='{}' width='85' height='140' fill='{near}'/>",
+                    420 + col * 85,
+                    480 + row * 140
+                ));
+            }
+        }
+    }
     [
         panel(40, 40, 720, 420, near),
         format!("<circle cx='600' cy='150' r='46' fill='none' stroke='{LINE}' stroke-width='3'/>"),
+        format!("<path d='M120 120 L250 120 M300 92 L400 92' stroke='{PALE}' stroke-width='3'/>"),
         format!(
             "<path d='M60 420 L60 330 L130 330 L130 280 L200 280 L200 360 L270 360 L270 310 \
              L350 310 L350 390 L430 390 L430 340 L500 340 L500 280 L570 280 L570 370 L650 370 \
              L650 320 L740 320 L740 420 Z' fill='{far}'/>"
-        ),
-        format!(
-            "<path d='M300 150 q20 -20 40 0 q20 -20 40 0' fill='none' stroke='{LINE}' stroke-width='3'/>"
-        ),
-        format!(
-            "<path d='M420 210 q16 -16 32 0 q16 -16 32 0' fill='none' stroke='{LINE}' stroke-width='3'/>"
         ),
         panel(40, 480, 340, 560, paper),
         format!(
@@ -355,16 +363,7 @@ fn page_town(paper: &str) -> String {
              stroke='{LINE}' stroke-width='3'/><circle cx='250' cy='780' r='7' fill='{LINE}'/>"
         ),
         panel(420, 480, 340, 560, paper),
-        format!("<path d='M640 598 L668 660 L676 596' fill='none' stroke='{LINE}' stroke-width='3'/>"),
-        format!(
-            "<ellipse cx='590' cy='560' rx='140' ry='42' fill='{paper}' stroke='{LINE}' stroke-width='3'/>"
-        ),
-        format!("<path d='M530 550 L650 550 M545 572 L635 572' stroke='{PALE}' stroke-width='3'/>"),
-        format!("<circle cx='590' cy='760' r='52' fill='{far}' stroke='{LINE}' stroke-width='3'/>"),
-        format!(
-            "<path d='M470 1038 Q470 850 590 832 Q710 850 710 1038 Z' fill='{far}' \
-             stroke='{LINE}' stroke-width='3'/>"
-        ),
+        tiles.concat(),
     ]
     .concat()
 }
@@ -429,10 +428,34 @@ fn page_water(paper: &str) -> String {
     .concat()
 }
 
-/// A close look, a clock, and lines that hurry.
-fn page_eye(paper: &str) -> String {
-    let [near, _mid, far] = WASH;
-    let hurry: String = (0..7_u16)
+/// A dial of rings, a clock, and lines that hurry.
+fn page_dial(paper: &str) -> String {
+    let [near, _mid, _far] = WASH;
+    [
+        panel(40, 40, 720, 620, paper),
+        format!("<circle cx='400' cy='350' r='200' fill='{near}'/>"),
+        format!(
+            "<circle cx='400' cy='350' r='200' fill='none' stroke='{LINE}' stroke-width='4'/>\
+             <circle cx='400' cy='350' r='140' fill='none' stroke='{LINE}' stroke-width='3'/>\
+             <circle cx='400' cy='350' r='80' fill='none' stroke='{LINE}' stroke-width='3'/>\
+             <path d='M400 150 L400 550 M200 350 L600 350' stroke='{LINE}' stroke-width='3'/>\
+             <circle cx='400' cy='350' r='14' fill='{LINE}'/>"
+        ),
+        panel(40, 700, 340, 340, near),
+        format!(
+            "<circle cx='210' cy='870' r='120' fill='none' stroke='{LINE}' stroke-width='4'/>\
+             <path d='M210 870 L210 782 M210 870 L278 898' stroke='{LINE}' stroke-width='4'/>"
+        ),
+        panel(420, 700, 340, 340, paper),
+        hurry(),
+    ]
+    .concat()
+}
+
+/// Seven lines leaving one point: the figure the eye was is gone, the hurry
+/// stays.
+fn hurry() -> String {
+    (0..7_u16)
         .map(|step| {
             let angle = std::f32::consts::TAU * f32::from(step) / 7.0;
             let (sin, cos) = angle.sin_cos();
@@ -445,29 +468,10 @@ fn page_eye(paper: &str) -> String {
             )
         })
         .collect::<Vec<_>>()
-        .concat();
-    [
-        panel(40, 40, 720, 620, paper),
-        format!(
-            "<path d='M160 350 Q400 180 640 350 Q400 520 160 350 Z' fill='{near}' stroke='{LINE}' stroke-width='4'/>\
-             <circle cx='400' cy='350' r='84' fill='{far}' stroke='{LINE}' stroke-width='3'/>\
-             <circle cx='400' cy='350' r='40' fill='{near}' stroke='{LINE}' stroke-width='3'/>\
-             <circle cx='426' cy='322' r='10' fill='{LINE}'/>\
-             <path d='M250 299 L236 266 M330 273 L322 238 M470 273 L478 238 M550 299 L564 266' \
-             stroke='{LINE}' stroke-width='3'/>"
-        ),
-        panel(40, 700, 340, 340, near),
-        format!(
-            "<circle cx='210' cy='870' r='120' fill='none' stroke='{LINE}' stroke-width='4'/>\
-             <path d='M210 870 L210 782 M210 870 L278 898' stroke='{LINE}' stroke-width='4'/>"
-        ),
-        panel(420, 700, 340, 340, paper),
-        hurry,
-    ]
-    .concat()
+        .concat()
 }
 
-/// Four small things, one to a panel.
+/// Four small things, one to a panel: a tree, a mug, a key, a letter.
 fn page_four(paper: &str) -> String {
     let [near, mid, far] = WASH;
     [
@@ -488,13 +492,12 @@ fn page_four(paper: &str) -> String {
             "<circle cx='160' cy='744' r='50' fill='none' stroke='{LINE}' stroke-width='5'/>\
              <path d='M206 744 L334 744 M292 744 L292 796 M324 744 L324 782' stroke='{LINE}' stroke-width='5'/>"
         ),
-        panel(420, 560, 340, 460, near),
+        panel(420, 560, 340, 460, paper),
         format!(
-            "<path d='M478 862 q-64 -20 -30 -96' fill='none' stroke='{LINE}' stroke-width='5'/>\
-             <ellipse cx='586' cy='846' rx='110' ry='60' fill='{far}' stroke='{LINE}' stroke-width='3'/>\
-             <path d='M650 744 L640 700 L676 728 Z M692 728 L716 692 L718 740 Z' fill='{far}' stroke='{LINE}' stroke-width='3'/>\
-             <circle cx='682' cy='776' r='46' fill='{far}' stroke='{LINE}' stroke-width='3'/>\
-             <circle cx='668' cy='770' r='5' fill='{LINE}'/><circle cx='698' cy='770' r='5' fill='{LINE}'/>"
+            "<rect x='470' y='700' width='220' height='150' fill='{mid}' stroke='{LINE}' stroke-width='3'/>\
+             <path d='M470 700 L580 790 L690 700' fill='none' stroke='{LINE}' stroke-width='3'/>\
+             <rect x='640' y='720' width='34' height='34' fill='{paper}' stroke='{LINE}' stroke-width='3'/>\
+             <path d='M496 930 L704 930 M496 960 L664 960' stroke='{PALE}' stroke-width='3'/>"
         ),
     ]
     .concat()

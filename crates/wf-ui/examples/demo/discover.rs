@@ -29,10 +29,11 @@ use wf_ui::pages::{
 use wf_ui::theme::ThemePref;
 
 /// Cover images, as data URIs (the demo loads nothing from the network):
-/// drawn covers in line and neutral wash, one per work that has one. A
-/// result without a cover is not given one: the island draws the page's
-/// fill and a 10px square in the first engine's lead colour (DESIGN.md's
-/// rule for a state colour), which is the one stand-in the page knows.
+/// drawn covers in line and neutral wash — ruled panels and wash blocks,
+/// never a picture — one per work that has one. A result without a cover
+/// is not given one: the island draws the page's fill and a 10px square in
+/// the first engine's lead colour (DESIGN.md's rule for a state colour),
+/// which is the one stand-in the page knows.
 const COVERS: [&str; 3] = [
     // A mountain under a ring of a moon: "A Fire Endless".
     "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='160'%3E\
@@ -42,11 +43,13 @@ const COVERS: [&str; 3] = [
      %3Cpath d='M8 126 L112 126' stroke='%23d9d2c0' stroke-width='1.5'/%3E\
      %3Crect x='18' y='136' width='72' height='5' fill='%23d9d2c0'/%3E\
      %3Crect x='18' y='146' width='44' height='4' fill='%23b3ab97'/%3E%3C/svg%3E",
-    // A figure, shoulders squared: "Kaiju No. 8".
+    // A stack of wash blocks under a rule: "Kaiju No. 8".
     "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='160'%3E\
      %3Crect width='120' height='160' fill='%231a1815'/%3E\
-     %3Ccircle cx='60' cy='62' r='20' fill='%233a352d' stroke='%23d9d2c0' stroke-width='1.5'/%3E\
-     %3Cpath d='M26 122 Q26 88 60 86 Q94 88 94 122 Z' fill='%233a352d' stroke='%23d9d2c0' stroke-width='1.5'/%3E\
+     %3Crect x='14' y='14' width='92' height='46' fill='%233a352d'/%3E\
+     %3Crect x='14' y='66' width='92' height='30' fill='%232b2823'/%3E\
+     %3Crect x='14' y='102' width='60' height='22' fill='%2324211d'/%3E\
+     %3Crect x='14' y='14' width='92' height='110' fill='none' stroke='%23d9d2c0' stroke-width='1.5'/%3E\
      %3Crect x='18' y='136' width='60' height='5' fill='%23d9d2c0'/%3E\
      %3Crect x='18' y='146' width='70' height='4' fill='%23b3ab97'/%3E%3C/svg%3E",
     // A sail over water: the translated edition.
