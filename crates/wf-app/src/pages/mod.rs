@@ -16,9 +16,11 @@ mod comic;
 mod extras;
 mod gate;
 mod inbox_page;
+mod library;
 mod reader;
 mod shared;
 mod sync_page;
+mod work;
 
 use std::sync::Arc;
 
@@ -59,6 +61,8 @@ pub fn router(pages: &Arc<Pages>) -> Router {
     let open = gate::open_routes(pages).fallback(extras::not_found);
     let private = Router::new()
         .merge(inbox_page::routes())
+        .merge(library::routes())
+        .merge(work::routes())
         .merge(reader::routes())
         .merge(comic::routes())
         .merge(sync_page::routes())

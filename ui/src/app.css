@@ -2611,3 +2611,398 @@
     transition: none !important;
   }
 }
+
+/* ------------------------------------------------------------ the shelf and
+ * the work page (wave 4: the Library and the Work). Everything above is the
+ * shared vocabulary; these classes only compose it. */
+
+@layer components {
+  /* A long title in the display voice wraps (the Inbox's issue number does
+   * not; a serial's title must). */
+  .masthead__no--wrap {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  /* The paste-a-URL line under the shelf's toolbar. */
+  .addline {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 0 28px 14px;
+  }
+
+  @media (width < 64rem) {
+    .addline {
+      padding: 0 16px 12px;
+    }
+  }
+
+  .addline__field {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .addline .input {
+    width: 100%;
+  }
+
+  /* The add flow's stage line: what the job is doing right now. */
+  .stage-slot:empty {
+    display: none;
+  }
+
+  .addstage {
+    margin: 0;
+    padding: 0 28px 12px;
+    font-size: var(--text-13);
+    color: var(--ink-2);
+    line-height: 1.3;
+  }
+
+  @media (width < 64rem) {
+    .addstage {
+      padding: 0 16px 10px;
+    }
+  }
+
+  .addstage[aria-busy="true"] {
+    animation: breathe 1.4s ease-in-out infinite alternate;
+  }
+
+  .addstage--ok {
+    color: var(--ink);
+  }
+
+  .addstage--failed {
+    color: var(--failure);
+  }
+
+  .addstage--failed .btn {
+    color: var(--failure);
+  }
+
+  /* "Show more" sits centred under the roll. */
+  .more-line {
+    display: flex;
+    justify-content: center;
+    padding: 18px 0 8px;
+  }
+
+  /* A page section below the roll: same gutters, tighter foot. */
+  .sect {
+    padding: 0 28px;
+  }
+
+  @media (width < 64rem) {
+    .sect {
+      padding: 0 16px;
+    }
+  }
+
+  /* The continue band: where the owner stopped, and the part to open. */
+  .resume-band {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px 4px;
+    padding: 14px 0;
+    border-bottom: 1px solid var(--rule-faint);
+    font-size: var(--text-15);
+  }
+
+  .resume-band__lead {
+    font-weight: 600;
+    color: var(--ink);
+    margin-right: 4px;
+  }
+
+  .resume-band__title {
+    color: var(--ink-2);
+    overflow-wrap: anywhere;
+  }
+
+  .resume-band__pct {
+    color: var(--ink-2);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .resume-band .btn {
+    margin-left: 12px;
+  }
+
+  /* Labelled control rows (the reading band). */
+  .fieldrows {
+    margin-top: 4px;
+  }
+
+  .fieldrow {
+    display: flex;
+    align-items: baseline;
+    gap: 16px;
+    min-height: 44px;
+    padding: 8px 0;
+    border-bottom: 1px solid var(--rule-faint);
+  }
+
+  .fieldrow__label {
+    flex: none;
+    width: 92px;
+    font-size: var(--text-13);
+    font-weight: 600;
+    color: var(--ink-2);
+  }
+
+  @media (width < 22.5rem) {
+    .fieldrow {
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .fieldrow__label {
+      width: auto;
+    }
+  }
+
+  .fieldrow__control {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+    min-width: 0;
+    flex: 1;
+  }
+
+  /* Notes: a quiet text block with an inline editor. */
+  .notes {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+    flex: 1;
+  }
+
+  .notes__text {
+    margin: 0;
+    font-size: var(--text-13);
+    line-height: 1.4;
+    color: var(--ink);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .notes__empty {
+    font-size: var(--text-13);
+    color: var(--ink-2);
+  }
+
+  .notes__actions {
+    display: flex;
+    gap: 8px;
+  }
+
+  .notes__editor {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    width: 100%;
+    max-width: 60ch;
+  }
+
+  .notes__buttons {
+    display: flex;
+    gap: 8px;
+  }
+
+  /* A textarea in the input's voice, tall enough to write in. */
+  .textarea {
+    display: block;
+    width: 100%;
+    min-height: 88px;
+    padding: 8px 12px;
+    border: 1px solid var(--rule);
+    border-radius: var(--radius-ctl);
+    background: var(--fill);
+    color: var(--ink);
+    font-size: var(--text-13);
+    line-height: 1.4;
+    resize: vertical;
+  }
+
+  .textarea::placeholder {
+    color: var(--ink-2);
+    opacity: 1;
+  }
+
+  .textarea:hover {
+    border-color: var(--ink-2);
+  }
+
+  .textarea:disabled {
+    opacity: 0.7;
+    cursor: not-allowed;
+  }
+
+  /* Source rows ("Also on"): lead square, name, health, trailing actions. */
+  .sources {
+    margin-top: 4px;
+  }
+
+  .src-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px 10px;
+    min-height: 44px;
+    padding: 8px 0;
+    border-bottom: 1px solid var(--rule-faint);
+    font-size: var(--text-13);
+  }
+
+  .src-row__label {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 600;
+    color: var(--ink);
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .src-row__primary {
+    font-weight: 400;
+    font-size: 12px;
+    color: var(--ink-2);
+    border: 1px solid var(--rule);
+    border-radius: var(--radius-ctl);
+    padding: 1px 7px;
+    white-space: nowrap;
+  }
+
+  .src-row__health {
+    color: var(--ink-2);
+  }
+
+  .src-row__health[data-tone="degraded"] {
+    color: var(--degraded);
+  }
+
+  .src-row__health[data-tone="failure"] {
+    color: var(--failure);
+  }
+
+  .src-row__actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 12px;
+    margin-left: auto;
+    white-space: nowrap;
+  }
+
+  .src-row__menu {
+    display: inline-flex;
+  }
+
+  /* Add-another-source form under the source rows. */
+  .addsource {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 14px 0 0;
+  }
+
+  .addsource .input {
+    width: 100%;
+  }
+
+  /* The chapters band's count line and unread filter. */
+  .chap-count {
+    margin: 0;
+  }
+
+  .chap-filter {
+    display: inline-flex;
+    padding: 4px 0 8px;
+  }
+
+  /* The work's description and its danger band. */
+  .work-desc {
+    margin: 0;
+    max-width: 68ch;
+    font-size: var(--text-15);
+    line-height: 1.4;
+    color: var(--ink);
+  }
+
+  .about-actions {
+    display: flex;
+    gap: 12px;
+    padding: 12px 0 48px;
+  }
+
+  /* The shelf toolbar's phone grid: two columns, four rows, primary action
+   * (the Add field) outside this form and last on the page. */
+  @media (width < 64rem) {
+    #library-toolbar {
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    }
+
+    #library-toolbar > span {
+      min-width: 0;
+    }
+
+    .toolbar__search {
+      grid-column: 1 / -1;
+      grid-row: 1;
+      width: 100%;
+    }
+
+    .toolbar__status {
+      grid-column: 1;
+      grid-row: 2;
+    }
+
+    .toolbar__kind {
+      grid-column: 2;
+      grid-row: 2;
+    }
+
+    .toolbar__source {
+      grid-column: 1;
+      grid-row: 3;
+    }
+
+    .toolbar__sort {
+      grid-column: 2;
+      grid-row: 3;
+    }
+
+    .toolbar__pinned {
+      grid-column: 1;
+      grid-row: 4;
+      justify-self: start;
+    }
+
+    .toolbar__spacer {
+      display: none;
+    }
+
+    .toolbar__apply {
+      grid-column: 2;
+      grid-row: 4;
+      justify-self: end;
+    }
+
+    #library-toolbar .select-wrap {
+      display: flex;
+      width: 100%;
+      min-width: 0;
+    }
+
+    #library-toolbar .select {
+      width: 100%;
+      min-width: 0;
+      text-overflow: ellipsis;
+    }
+  }
+}
