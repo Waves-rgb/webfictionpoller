@@ -3006,3 +3006,532 @@
     }
   }
 }
+
+/* ------------------------------------------------------------ discover
+ * The metasearch: a page head in the masthead's voice, a search row, the
+ * engine strip (one entry per engine, its truth as the stream reports it),
+ * the library's own answers, and the merged result cards — a cover box
+ * that reserves its place, a fact line, the source badges that say a story
+ * lives on several sites. */
+
+@layer components {
+  .dsc-head {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 6px 18px;
+    padding: 24px 28px 16px;
+  }
+
+  .dsc-head__title {
+    font-size: var(--text-22);
+    font-weight: 700;
+    line-height: 1.3;
+    color: var(--ink);
+    text-wrap: balance;
+  }
+
+  .dsc-head__fact {
+    color: var(--ink-2);
+    font-size: var(--text-15);
+  }
+
+  .dsc-search {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 12px;
+    padding: 14px 28px;
+  }
+
+  .dsc-search__field {
+    flex: 1 1 18rem;
+    min-width: 0;
+  }
+
+  .dsc-search__field .input {
+    width: 100%;
+  }
+
+  /* The engine strip: a wrapping line of entries, each a lead square, the
+   * engine's name, and its state as the stream last said it. */
+  .dsc-engines {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 22px;
+    padding: 4px 28px 2px;
+    font-size: var(--text-13);
+    color: var(--ink-2);
+  }
+
+  .dsc-engine {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 8px;
+    min-height: 24px;
+  }
+
+  .dsc-engine .sq {
+    align-self: center;
+  }
+
+  .dsc-engine__name {
+    color: var(--ink);
+    font-weight: 600;
+  }
+
+  .dsc-engine__state {
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+  }
+
+  .dsc-engine__state[aria-busy='true'] {
+    animation: breathe 1.4s ease-in-out infinite alternate;
+  }
+
+  .dsc-engine__state--failed {
+    color: var(--failure);
+  }
+
+  /* The address the query was: the url under the sentence. */
+  .dsc-url-target__url {
+    display: block;
+    margin-top: 2px;
+    color: var(--ink-2);
+    overflow-wrap: anywhere;
+  }
+
+  .dsc-url-target__track {
+    margin-top: 8px;
+  }
+
+  /* The library's own answers: lighter than the roll's rows — no plate,
+   * a title that is the link, a fact line, Open at the end. */
+  .dsc-librows {
+    display: block;
+  }
+
+  .dsc-librow {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    min-height: 48px;
+    padding: 10px 0;
+    border-bottom: 1px solid var(--rule-faint);
+  }
+
+  .dsc-librow__col {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .dsc-librow__title {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    font-size: var(--text-17);
+    font-weight: 600;
+    line-height: 1.3;
+    color: var(--ink);
+  }
+
+  .dsc-librow__link {
+    color: inherit;
+    text-decoration: none;
+    overflow-wrap: anywhere;
+  }
+
+  .dsc-librow__link:hover {
+    text-decoration: underline;
+    text-decoration-color: color-mix(in oklab, var(--ink) 45%, transparent);
+    text-underline-offset: 2px;
+  }
+
+  .dsc-librow__go {
+    flex: none;
+    opacity: 0;
+    transition: opacity 120ms ease-out;
+  }
+
+  .dsc-librow:hover .dsc-librow__go,
+  .dsc-librow:focus-within .dsc-librow__go {
+    opacity: 1;
+  }
+
+  /* The row action stays visible where hover is not: touch and keyboard. */
+  @media (hover: none) {
+    .dsc-librow__go {
+      opacity: 1;
+    }
+  }
+
+  .dsc-libnone {
+    padding: 18px 0 6px;
+    color: var(--ink-2);
+    font-size: var(--text-15);
+  }
+
+  /* Result cards. The cover reserves its box so nothing jumps; a story
+   * with no cover keeps a plain lead square in the space. */
+  .dsc-cards {
+    display: block;
+  }
+
+  .dsc-card {
+    display: flex;
+    align-items: flex-start;
+    gap: 16px;
+    min-height: 48px;
+    padding: 14px 0;
+    border-bottom: 1px solid var(--rule-faint);
+  }
+
+  .dsc-cover {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 72px;
+    height: 96px;
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    background: var(--fill);
+    overflow: hidden;
+  }
+
+  .dsc-cover img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+
+  .dsc-cover .sq {
+    width: 10px;
+    height: 10px;
+  }
+
+  .dsc-card__col {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .dsc-card__title {
+    font-size: var(--text-17);
+    font-weight: 600;
+    line-height: 1.3;
+    color: var(--ink);
+  }
+
+  .dsc-card__link {
+    color: inherit;
+    text-decoration: none;
+    overflow-wrap: anywhere;
+  }
+
+  .dsc-card__link:hover {
+    text-decoration: underline;
+    text-decoration-color: color-mix(in oklab, var(--ink) 45%, transparent);
+    text-underline-offset: 2px;
+  }
+
+  .dsc-card__summary {
+    margin: 4px 0 0;
+    color: var(--ink-2);
+    font-size: var(--text-13);
+    line-height: 1.4;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    text-wrap: pretty;
+  }
+
+  .dsc-sources {
+    margin: 6px 0 0;
+    font-size: var(--text-13);
+    color: var(--ink-2);
+  }
+
+  .dsc-sources__item {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .dsc-card__tracked {
+    margin: 6px 0 0;
+  }
+
+  .dsc-card__actions {
+    flex: none;
+    align-self: center;
+  }
+
+  /* The per-card track chooser: a rule-bordered slip under the card's fact
+   * line, checkboxes for the sources (the best-known preselected), one
+   * primary action. */
+  .dsc-track {
+    margin-top: 10px;
+    padding: 12px 14px;
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    background: var(--fill);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .dsc-track__title {
+    font-size: var(--text-13);
+    font-weight: 600;
+    color: var(--ink);
+  }
+
+  .dsc-track .checkbox {
+    align-items: flex-start;
+  }
+
+  .dsc-track .checkbox input {
+    margin-top: 3px;
+  }
+
+  .dsc-track__url {
+    color: var(--ink-2);
+    font-size: var(--text-13);
+    overflow-wrap: anywhere;
+  }
+
+  .dsc-track__actions {
+    display: flex;
+    gap: 8px;
+  }
+
+  @media (width < 64rem) {
+    .dsc-head {
+      padding: 18px 16px 12px;
+    }
+
+    .dsc-search {
+      padding: 12px 16px;
+    }
+
+    .dsc-search .btn {
+      min-height: 44px;
+    }
+
+    .dsc-engines {
+      padding: 4px 16px 2px;
+      gap: 6px 16px;
+    }
+
+    .dsc-engines {
+      flex-direction: column;
+      flex-wrap: nowrap;
+      gap: 4px 0;
+    }
+
+    .dsc-engine {
+      align-items: flex-start;
+    }
+
+    .dsc-librow {
+      gap: 12px;
+      min-height: 44px;
+    }
+
+    .dsc-card {
+      gap: 12px;
+      min-height: 44px;
+    }
+
+    .dsc-cover {
+      width: 56px;
+      height: 75px;
+    }
+
+    .dsc-card__actions {
+      display: none;
+    }
+  }
+
+  /* -- sync ----------------------------------------------------------------
+   * The account sync: label/control/action rows for the developer app's
+   * fields, account rows in the roll's voice, and the configuration's
+   * facts as one dotted line. */
+
+  .syn-prose {
+    padding: 0 28px;
+    max-width: 68ch;
+    color: var(--ink);
+    font-size: var(--text-15);
+    line-height: 1.4;
+    text-wrap: pretty;
+  }
+
+  .syn-field {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+    padding: 10px 28px 0;
+  }
+
+  .syn-field__label {
+    flex: none;
+    width: 9.5rem;
+    color: var(--ink-2);
+    font-size: var(--text-13);
+    font-weight: 600;
+  }
+
+  .syn-field__control {
+    flex: 1 1 14rem;
+    min-width: 0;
+  }
+
+  .syn-field__control .input {
+    width: 100%;
+  }
+
+  .syn-field__actions {
+    display: flex;
+    gap: 6px;
+  }
+
+  .syn-field--locked .syn-fact-value {
+    color: var(--ink);
+    font-size: var(--text-15);
+    overflow-wrap: anywhere;
+  }
+
+  .syn-hint {
+    padding: 4px 28px 0 calc(28px + 9.5rem + 12px);
+    color: var(--ink-2);
+    font-size: var(--text-13);
+    overflow-wrap: anywhere;
+  }
+
+  .syn-hint[data-syn-field-hint] {
+    min-height: 1.3em;
+  }
+
+  .syn-connect {
+    padding: 16px 28px 0;
+  }
+
+  .syn-none {
+    padding: 18px 28px 6px;
+    color: var(--ink-2);
+    font-size: var(--text-15);
+  }
+
+  .syn-accounts {
+    display: block;
+  }
+
+  .syn-account {
+    display: flex;
+    align-items: flex-start;
+    gap: 16px;
+    min-height: 48px;
+    padding: 14px 28px;
+    border-bottom: 1px solid var(--rule-faint);
+  }
+
+  .syn-account__col {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .syn-account__title {
+    font-size: var(--text-17);
+    font-weight: 600;
+    line-height: 1.3;
+    color: var(--ink);
+  }
+
+  .syn-account__col .notice {
+    margin-top: 8px;
+  }
+
+  .syn-account__actions {
+    flex: none;
+    display: flex;
+    gap: 8px;
+    align-self: center;
+  }
+
+  .syn-fact {
+    margin: 0;
+  }
+
+  .syn-fact__where {
+    color: var(--ink-2);
+  }
+
+  @media (width < 64rem) {
+    .syn-prose {
+      padding: 0 16px;
+    }
+
+    .syn-field {
+      padding: 10px 16px 0;
+    }
+
+    .syn-field__label {
+      width: 100%;
+    }
+
+    .syn-field__control {
+      flex: 1 1 100%;
+    }
+
+    .syn-field__actions {
+      flex: 1 1 100%;
+    }
+
+    .syn-field__actions .btn {
+      flex: 1 1 auto;
+      min-height: 44px;
+    }
+
+    .syn-hint {
+      padding: 4px 16px 0;
+    }
+
+    .syn-connect {
+      padding: 16px 16px 0;
+    }
+
+    .syn-connect .btn {
+      width: 100%;
+      min-height: 44px;
+    }
+
+    .syn-none {
+      padding: 18px 16px 6px;
+    }
+
+    .syn-account {
+      padding: 14px 16px;
+      gap: 12px;
+      min-height: 44px;
+    }
+
+    .syn-account__actions {
+      flex-direction: column;
+      align-self: stretch;
+    }
+
+    .syn-account__actions .btn {
+      min-height: 44px;
+    }
+
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .dsc-engine__state[aria-busy='true'] {
+      animation: none !important;
+    }
+  }
+}

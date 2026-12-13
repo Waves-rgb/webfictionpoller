@@ -40,20 +40,20 @@
    "integrity": "sha384-fh2VU7UVJnUgKq1Zo/xhIL8Ycl7liAyfTIkR1jIFC2/P/Lpa1pGIkp4E8n+WBt+n"
   },
   "demo.js": {
-   "path": "demo.23aa14d99d.js",
-   "bytes": 106581,
-   "hash": "23aa14d99d",
-   "brotli": "demo.23aa14d99d.js.br",
-   "zstd": "demo.23aa14d99d.js.zst",
-   "integrity": "sha384-VYwRn+7FZ6R2lVbGed7vrwor6Wxxvwd1zBDeH2GZQG2KBlVf8aCN8+jWehSOoWti"
+   "path": "demo.af223a9bec.js",
+   "bytes": 134312,
+   "hash": "af223a9bec",
+   "brotli": "demo.af223a9bec.js.br",
+   "zstd": "demo.af223a9bec.js.zst",
+   "integrity": "sha384-VoejCy7x/pzRUMDtpbcb2eTjYSGk9VRjRY4wV7Z47kCIrMwqpysuLXdtzc3p2pnq"
   },
   "app.css": {
-   "path": "app.e0df87fb42.css",
-   "bytes": 94473,
-   "hash": "e0df87fb42",
-   "brotli": "app.e0df87fb42.css.br",
-   "zstd": "app.e0df87fb42.css.zst",
-   "integrity": "sha384-8bhaHUFQox8zx3Hp4XcJN0liY4Op5DLt5RAtMHc8crheuDBwk0n5SG8DpplaJSkF"
+   "path": "app.0fab3d6909.css",
+   "bytes": 100950,
+   "hash": "0fab3d6909",
+   "brotli": "app.0fab3d6909.css.br",
+   "zstd": "app.0fab3d6909.css.zst",
+   "integrity": "sha384-IdJtx7XmlE9ZZLoCGwyTNMBCZxiUizoIEx3PN9Phsd5k8oO+InL9unjWI9BidY5f"
   },
   "sw.js": {
    "path": "sw.js",

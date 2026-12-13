@@ -13,6 +13,7 @@
 //! islands post comes back with the session's CSRF token.
 
 mod comic;
+mod discover;
 mod extras;
 mod gate;
 mod inbox_page;
@@ -65,6 +66,7 @@ pub fn router(pages: &Arc<Pages>) -> Router {
         .merge(work::routes())
         .merge(reader::routes())
         .merge(comic::routes())
+        .merge(discover::routes())
         .merge(sync_page::routes())
         .merge(extras::routes())
         .layer(axum::middleware::from_fn_with_state(
