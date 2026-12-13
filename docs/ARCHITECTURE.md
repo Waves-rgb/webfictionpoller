@@ -494,4 +494,5 @@ fetched on request and takes its place in the strip as it arrives; "Continue rea
   and dead links (88 captures after the last merge, none); the pages were also driven with real
   input. Each surface then went through the design finish pass (`DESIGN.md`): the Inbox closed
   with `ship`; the eight pages built after it were handed to a fresh reviewer with sixteen
-  captures from one build.
+  captures from one build, which came back `fix` with eight material fixes and then `ship` on a
+  verdict pass (all eight resolved, and the two regressions its own batch introduced with them).
