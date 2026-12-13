@@ -37,7 +37,7 @@ async fn login_form(
     }
     let (theme, cookie) = theme_of(&query, &headers);
     html(
-        gate_shell(theme, Gate::Login, "", None),
+        gate_shell(theme, Gate::Login, "", None, false),
         StatusCode::OK,
         cookie,
     )
@@ -53,7 +53,7 @@ async fn setup_form(
     }
     let (theme, cookie) = theme_of(&query, &headers);
     html(
-        gate_shell(theme, Gate::Setup, "", None),
+        gate_shell(theme, Gate::Setup, "", None, false),
         StatusCode::OK,
         cookie,
     )
@@ -70,7 +70,7 @@ fn refused(
 ) -> Response {
     let (theme, cookie) = theme_of(query, headers);
     html(
-        gate_shell(theme, gate, username, Some(err.message.as_str())),
+        gate_shell(theme, gate, username, Some(err.message.as_str()), false),
         err.status,
         cookie,
     )
