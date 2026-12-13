@@ -37,27 +37,35 @@ run on start-up; `postgres:16` is the supported server.
 
 ## Import and cutover
 
-Bring a legacy database along rather than starting over:
+Bring a legacy database along rather than starting over. The new store is a
+**new, empty database**: the two schemas share table names, so the importer
+will not carry anything into the legacy app's live database. Connection
+strings go through the environment, so no password lands on a command line:
 
 ```bash
-export WFP_LEGACY_URL=postgres://…    # or a path to the legacy SQLite file
+export WFP_LEGACY_URL=postgres://…    # the legacy database (or a path to its SQLite file)
+export WFP_TARGET_URL=postgres://…    # the new one; default: this instance's own store
+export WFP_BLOB_DIR=/data/blobs       # default: this instance's own blobs
 ./webfictionpoller import --dry-run   # counts everything it would carry
 ./webfictionpoller import             # works, sources, chapters, read flags,
-                                      # tokens (bcrypt, upgraded on first use),
-                                      # provider passwords (re-sealed)
+                                      # accounts, tokens, provider passwords
 ./webfictionpoller import --verify-only
 ```
 
-Point the new store at a *new* database — the schemas share table names, and
-the importer refuses to run into the legacy app's live database. Comic page
-files are taken from the old blob root with `--legacy-blobs`.
+Comic page files are taken from the old blob root with `--legacy-blobs DIR`,
+and `--json FILE` keeps the full report. Passwords are verified against the
+legacy hashes and re-hashed on the first sign-in; tokens likewise on first
+use; a provider password is sealed again with this server's key.
 
-Cutover from the running compose stack: stop the old container, start the new
-one against the same Postgres (or run an `import` first if you were on
-SQLite), keep `SECRET_KEY_PATH` on its volume, and roll back by starting the
-old image again — the legacy binary ignores the new tables and the new binary
-never writes to the tables the legacy binary owns until you point it at the
-same database deliberately.
+Cutover of the compose stack, in order:
+
+1. Create the new database beside the legacy one (`createdb -O wfp webfictionpoller_next`).
+2. Run the import from the new image, once as a dry run, then for real, then `--verify-only`.
+3. Move `secret.key` onto a volume before anything else is recreated: it is the only thing that opens sealed secrets, and in the legacy image it lives in the container's writable layer.
+4. Point the `app` service at the new image with `DATABASE_URL` naming the new database, and start it in place of the old one.
+
+To roll back, start the old image again: the legacy database was never
+written to.
 
 ## Commands
 

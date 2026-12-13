@@ -155,6 +155,20 @@ fn print_verification(verification: &Verification) {
     }
 }
 
+/// Whether two locations name the same database: the same connection
+/// string, or the same file. Another spelling of one server (an alias of
+/// its host) is not seen here, and is caught by the migration instead.
+fn same_database(first: &str, second: &str) -> bool {
+    let (first, second) = (first.trim(), second.trim());
+    if first.contains("://") || second.contains("://") {
+        return first.eq_ignore_ascii_case(second);
+    }
+    match (std::fs::canonicalize(first), std::fs::canonicalize(second)) {
+        (Ok(first), Ok(second)) => first == second,
+        _ => std::path::Path::new(first) == std::path::Path::new(second),
+    }
+}
+
 /// Carries (or checks) the legacy database into the target.
 ///
 /// # Errors
@@ -175,6 +189,12 @@ pub async fn run(config: &Config, args: Args) -> Result<()> {
     };
     let registry: Registry = wf_engines::build_registry(options.providers_dir.as_deref())?.registry;
     let (target_url, blob_dir) = targets(config);
+    if same_database(&legacy_url, &target_url) {
+        return Err(Error::invalid(
+            "the target is the legacy database itself: carry it into a new, empty store \
+             (WFP_TARGET_URL)",
+        ));
+    }
 
     if args.verify_only {
         let store = open_target(&target_url)
@@ -206,10 +226,18 @@ pub async fn run(config: &Config, args: Args) -> Result<()> {
     let store = open_target(&target_url)
         .await
         .map_err(|err| Error::invalid(format!("opening the target: {err}")))?;
-    store
-        .migrate()
-        .await
-        .map_err(|err| Error::invalid(format!("migrating the target: {err}")))?;
+    store.migrate().await.map_err(|err| {
+        let text = err.to_string();
+        // The legacy schema has tables of the same names: pointed at it,
+        // the migration stops on the first, and nothing was written.
+        let hint = if text.contains("already exists") {
+            ". If this is the legacy app's database, it cannot be the target: carry it into a \
+             new, empty store (WFP_TARGET_URL)"
+        } else {
+            ""
+        };
+        Error::invalid(format!("migrating the target: {text}{hint}"))
+    })?;
     let blobs = BlobStore::open(&blob_dir)
         .map_err(|err| Error::invalid(format!("opening the blob store: {err}")))?;
     let report = wf_import::import(&store, &blobs, &legacy, &options, &registry)
@@ -241,5 +269,38 @@ pub async fn run(config: &Config, args: Args) -> Result<()> {
         Err(Error::invalid(
             "the target does not match the legacy database",
         ))
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::same_database;
+
+    #[test]
+    fn the_legacy_database_is_never_its_own_target() {
+        let legacy = "postgres://wfp:pw@db/webfictionpoller";
+        assert!(same_database(
+            legacy,
+            " POSTGRES://WFP:pw@db/webfictionpoller "
+        ));
+        assert!(!same_database(
+            legacy,
+            "postgres://wfp:pw@db/webfictionpoller_next"
+        ));
+
+        // The same file by two names is the same database; the cwd makes it exist.
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("legacy.db");
+        std::fs::write(&file, b"sqlite format 3").unwrap();
+        let name = file.to_str().unwrap();
+        assert!(same_database(
+            name,
+            &format!("{}/./legacy.db", dir.path().display())
+        ));
+        assert!(!same_database(
+            name,
+            dir.path().join("next.db").to_str().unwrap()
+        ));
     }
 }
