@@ -80,6 +80,11 @@ const CHAPTER_BUMP_LAST_UPDATE: &str = "UPDATE library SET last_update_at = ?, \
 const CHAPTER_MARK_BACKLOG: &str = "UPDATE chapters SET is_backlog = ? \
     WHERE is_backlog = ? AND source_id IN (SELECT id FROM sources WHERE work_id = ?)";
 
+const CHAPTERS_WAITING: &str = "UPDATE chapters SET is_backlog = ? WHERE is_backlog = ? \
+    AND id IN (SELECT id FROM chapters WHERE read_at IS NULL \
+    AND source_id IN (SELECT id FROM sources WHERE work_id = ?) \
+    ORDER BY ord DESC, id DESC LIMIT ?)";
+
 row! {
     /// One known chapter key of a source (for in-memory diffing during polls).
     #[derive(Debug, Clone)]
@@ -339,6 +344,32 @@ crate::repo! {
         recount_work_tx(&mut tx, work_id.0, now.as_micros()).await?;
         tx.commit().await.map_err(sql_err)?;
         Ok(())
+    }
+
+    /// Makes the newest `at_most` chapters of a work that are unread into
+    /// arrivals — as each had been discovered after the work was tracked —
+    /// and refreshes the library counters. What the legacy app left unread
+    /// in a serial the owner follows is what they are waiting for; older
+    /// unread chapters stay catch-up reading. Answers how many changed.
+    async fn waiting_arrivals(
+        pool: &Pool,
+        work_id: WorkId,
+        at_most: i64,
+        now: Timestamp,
+    ) -> Result<u64> {
+        let mut tx = begin(pool).await?;
+        let changed = q(CHAPTERS_WAITING)
+            .bind(false)
+            .bind(true)
+            .bind(work_id.0)
+            .bind(at_most.max(0))
+            .execute(&mut *tx)
+            .await
+            .map_err(sql_err)?
+            .rows_affected();
+        recount_work_tx(&mut tx, work_id.0, now.as_micros()).await?;
+        tx.commit().await.map_err(sql_err)?;
+        Ok(changed)
     }
 
     /// Updates chapter metadata. `None` leaves a field untouched;

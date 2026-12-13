@@ -1,4 +1,34 @@
-data/
-*.db
+# What the image build never needs. The build context is the repository: the
+# Go tree, the sources of the islands and every local artefact stay out. What
+# the build embeds stays in: crates, migrations, and the example provider
+# definition that the engines compile in.
 .git
+.worktrees
+.zcode
+.impeccable
+.github
+data
+**/data/*.db
+*.db
+*.db-*
+*.db-wal
+*.db-shm
 .env
+.env.*
+!.env.example
+target
+**/target
+ui/node_modules
+docs/*
+!docs/provider.example.toml
+*.md
+scripts
+internal
+cmd
+go.mod
+go.sum
+package.json
+package-lock.json
+input.css
+tailwind.config.js
+*.log

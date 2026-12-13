@@ -556,3 +556,59 @@ async fn mark_backlog_turns_existing_chapters_into_backlog() {
         "adding a 20-chapter story must not flood the inbox"
     );
 }
+
+#[tokio::test]
+async fn waiting_arrivals_are_the_newest_unread_and_only_so_many() {
+    let t = test_store().await;
+    let (work_id, source_id) = tracked(&t.store, "waiting", Kind::Text).await;
+    // Eight chapters that predate tracking: backlog, none read.
+    seed_chapters(&t.store, source_id, 8, ts(0), true).await;
+    let chapters = t.store.chapters().list_for_source(source_id).await.unwrap();
+    assert!(chapters.iter().all(|chapter| chapter.is_backlog));
+
+    // The newest three become arrivals; the rest stay catch-up reading, and
+    // the counters follow.
+    assert_eq!(
+        t.store
+            .chapters()
+            .waiting_arrivals(work_id, 3, ts(1))
+            .await
+            .unwrap(),
+        3
+    );
+    let lib = t.store.library().get(work_id).await.unwrap().unwrap();
+    assert_eq!(
+        (lib.chapter_count, lib.unread_count, lib.new_unread_count),
+        (8, 8, 3)
+    );
+    let arrivals = t.store.inbox().arrivals(50).await.unwrap();
+    let arrived: Vec<_> = arrivals.iter().map(|arrival| arrival.chapter_id).collect();
+    let newest: Vec<_> = chapters
+        .iter()
+        .rev()
+        .take(3)
+        .map(|chapter| chapter.id)
+        .collect();
+    assert_eq!(arrived.len(), 3);
+    for id in &newest {
+        assert!(arrived.contains(id), "the newest chapters are the arrivals");
+    }
+
+    // Asked again, nothing more changes; nothing asked, nothing changes.
+    assert_eq!(
+        t.store
+            .chapters()
+            .waiting_arrivals(work_id, 3, ts(2))
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        t.store
+            .chapters()
+            .waiting_arrivals(work_id, 0, ts(3))
+            .await
+            .unwrap(),
+        0
+    );
+}

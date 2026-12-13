@@ -339,33 +339,36 @@ impl Config {
             .map_err(|err| Error::invalid(format!("configuration: {err}")))?;
         // The legacy names, as the Go program read them: `DATABASE_URL`
         // wins over `DB_PATH`.
-        if let Some(addr) = get("ADDR") {
+        // One set to nothing was not set: a compose file that passes an empty
+        // `LOG_DIR=` through must not make the log directory "".
+        let given = |name: &str| get(name).filter(|value| !value.trim().is_empty());
+        if let Some(addr) = given("ADDR") {
             config.server.addr = addr;
         }
-        if let Some(url) = get("DATABASE_URL") {
+        if let Some(url) = given("DATABASE_URL") {
             config.store.database_url = Some(url);
-        } else if let Some(path) = get("DB_PATH") {
+        } else if let Some(path) = given("DB_PATH") {
             config.store.sqlite_path = PathBuf::from(path);
         }
-        if let Some(dir) = get("STORAGE_FS_ROOT") {
+        if let Some(dir) = given("STORAGE_FS_ROOT") {
             config.paths.blobs = PathBuf::from(dir);
         }
-        if let Some(dir) = get("PROVIDERS_DIR") {
+        if let Some(dir) = given("PROVIDERS_DIR") {
             config.paths.providers = Some(PathBuf::from(dir));
         }
-        if let Some(path) = get("SECRET_KEY_PATH") {
+        if let Some(path) = given("SECRET_KEY_PATH") {
             config.paths.secret_key = PathBuf::from(path);
         }
-        if let Some(dir) = get("LOG_DIR") {
+        if let Some(dir) = given("LOG_DIR") {
             config.paths.log_dir = Some(PathBuf::from(dir));
         }
-        if let Some(value) = get("COOKIE_SECURE") {
+        if let Some(value) = given("COOKIE_SECURE") {
             config.server.cookie_secure = match value.trim() {
                 "false" => CookieSecure::Never,
                 _ => CookieSecure::Always,
             };
         }
-        if let Some(value) = get("FLARESOLVERR_URL") {
+        if let Some(value) = given("FLARESOLVERR_URL") {
             config.http.flaresolverr_url = Some(value);
         }
         config.validate()?;
@@ -595,6 +598,23 @@ mod tests {
             config.http.flaresolverr_url.as_deref(),
             Some("http://flaresolverr:8191")
         );
+    }
+
+    #[test]
+    fn a_legacy_name_set_to_nothing_was_not_set() {
+        let config = from_env(&[
+            ("DATABASE_URL", ""),
+            ("LOG_DIR", " "),
+            ("FLARESOLVERR_URL", "\t"),
+        ])
+        .unwrap();
+        assert_eq!(
+            config.database(),
+            Database::Sqlite("data/wfp.db".into()),
+            "an empty URL does not take the place of the SQLite file"
+        );
+        assert_eq!(config.paths.log_dir, None);
+        assert_eq!(config.http.flaresolverr_url, None);
     }
 
     #[test]

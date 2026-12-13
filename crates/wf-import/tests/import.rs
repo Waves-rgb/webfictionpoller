@@ -407,12 +407,21 @@ async fn every_table_carries_over_with_the_right_values() {
     );
     // ords follow the legacy reading order (published_at ASC).
     assert!(chapters[0].ord < chapters[1].ord && chapters[1].ord < chapters[2].ord);
-    // All imported chapters are backlog (they predate the import).
-    assert!(chapters.iter().all(|c| c.is_backlog));
+    // What the owner had not read is the serial's waiting arrival; the
+    // chapters they read are backlog, like every chapter that predates a
+    // carry-over.
+    assert!(!chapters[0].is_backlog, "the unread one waits in the issue");
+    assert!(chapters[1].is_backlog && chapters[2].is_backlog);
+    assert_eq!(
+        store.inbox().arrivals(50).await.unwrap().len(),
+        1,
+        "it is the serial's one arrival"
+    );
 
-    // Read-state counters: 2 read of 3 on series 1.
+    // Read-state counters: 2 read of 3 on series 1, the one unread an arrival.
     let lib = store.library().get(wid1).await.unwrap().unwrap();
     assert_eq!(lib.chapter_count, 3);
+    assert_eq!(lib.new_unread_count, 1);
     assert_eq!(lib.unread_count, 1);
     assert_eq!(lib.read_count, 2);
 

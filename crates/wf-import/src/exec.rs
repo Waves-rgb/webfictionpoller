@@ -87,6 +87,11 @@ const MAPPED_SETTING_PREFIXES: [&str; 2] = ["archive_all", "reader_settings"];
 /// `is_read` flag is the only source of read state.
 const MAX_IMPORTED_PROGRESS: f64 = 0.999_999;
 
+/// How many of a serial's unread chapters become its waiting arrivals when
+/// it is carried over. A serial opened once and abandoned must not fill the
+/// first issue; what is older than this is catch-up reading.
+const WAITING_MAX: i64 = 5;
+
 /// Legacy ids mapped to new ids. On a dry run only entities that already
 /// existed on the target get real ids; planned ones have none yet.
 #[derive(Debug, Default)]
@@ -1102,7 +1107,32 @@ impl Executor<'_> {
         let work_id = self.ids.works.get(&series.id).copied();
         self.import_series_read_state(work_id, &plan, &known)
             .await?;
+        self.import_series_waiting(work_id, &plan).await?;
         self.import_series_progress(series, &plan, &known).await
+    }
+
+    /// What the owner had not read in a serial they follow is what they are
+    /// waiting for: the newest of those chapters (at most [`WAITING_MAX`])
+    /// become the work's arrivals, so the first issue after a carry-over
+    /// shows what the legacy app showed as unread. A serial the owner never
+    /// opened keeps everything as backlog.
+    async fn import_series_waiting(
+        &mut self,
+        work_id: Option<WorkId>,
+        plan: &ChapterPlan,
+    ) -> Result<()> {
+        let Some(work_id) = work_id else {
+            return Ok(());
+        };
+        if self.dry_run() || !plan.all_read.values().any(|read| *read) {
+            return Ok(());
+        }
+        self.store()?
+            .chapters()
+            .waiting_arrivals(work_id, WAITING_MAX, self.now)
+            .await
+            .map_err(|e| Executor::failed("setting the waiting chapters", &e))?;
+        Ok(())
     }
 
     /// What one legacy series' chapters become on the target.
