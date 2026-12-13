@@ -44,6 +44,11 @@ RUN apt-get update \
 WORKDIR /app
 COPY --from=builder /usr/local/bin/webfictionpoller /usr/local/bin/webfictionpoller
 
+# The binary is all the container runs: `docker run IMAGE serve` (the
+# default), `import`, `check`, `user`, `provider`.
+ENTRYPOINT ["/usr/local/bin/webfictionpoller"]
+CMD ["serve"]
+
 # Everything an instance owns lives under /data — the database when it is
 # SQLite, the blobs, the HTTP cache and, above all, the key file: put it on a
 # volume. The names the legacy deployment sets still win over these.
