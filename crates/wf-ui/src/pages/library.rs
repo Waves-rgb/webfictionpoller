@@ -574,7 +574,7 @@ impl LibraryVm {
                 "add": "/api/demo/add",
                 "addFallback": "",
                 "job": "/api/demo/job/",
-                "events": "/api/demo/events",
+                "events": "/api/demo/shelf-events",
                 "chapters": "/api/demo/works/",
             })
         } else {
@@ -653,8 +653,16 @@ pub fn library_shell(
     csrf: &str,
     filters: &LibraryFilters,
     vm: &LibraryVm,
+    preview: bool,
 ) -> Markup {
-    library_shell_at(theme, csrf, filters, vm, crate::pages::inbox::now_unix())
+    library_shell_at(
+        theme,
+        csrf,
+        filters,
+        vm,
+        preview,
+        crate::pages::inbox::now_unix(),
+    )
 }
 
 /// [`library_shell`] with an explicit clock, for tests and the preview.
@@ -664,6 +672,7 @@ pub fn library_shell_at(
     csrf: &str,
     filters: &LibraryFilters,
     vm: &LibraryVm,
+    preview: bool,
     now: i64,
 ) -> Markup {
     layout(Shell {
@@ -673,11 +682,16 @@ pub fn library_shell_at(
         counts: NavCounts::default(),
         csrf,
         content: html! {
+            @if preview {
+                div.preview-note {
+                    span { "Demonstration data — the shelf holds 84 fixture serials of the 684 the masthead counts; every endpoint here is a fixture. A URL containing \u{201c}fail\u{201d} dies on purpose, so the Retry is live." }
+                }
+            }
             (masthead(vm))
             (toolbar(filters, vm))
             (add_line(vm, csrf))
             div.roll id="library-roll-root" {
-                (island_data("library", &vm.island_json(false)))
+                (island_data("library", &vm.island_json(preview)))
                 div data-island-target="library" {
                     (shelf(vm, filters, now))
                 }
@@ -839,7 +853,7 @@ fn add_line(vm: &LibraryVm, csrf: &str) -> Markup {
                     })
                     .aria_label("Address of the story to follow"))
             }
-            button.btn.btn--primary type="submit" data-add-submit {} {
+            button.btn.btn--primary type="submit" data-add-submit {
                 "Add"
             }
         }
@@ -1226,7 +1240,8 @@ mod tests {
         let now = 1_800_000_000;
         let model = vm(vec![serial("w7", "Worm").row(now)]);
         let filters = LibraryFilters::default();
-        let html = library_shell_at(ThemePref::Auto, "tok", &filters, &model, now).into_string();
+        let html =
+            library_shell_at(ThemePref::Auto, "tok", &filters, &model, false, now).into_string();
 
         // Structure.
         assert!(html.contains("Library"), "the masthead names the shelf");
@@ -1267,7 +1282,8 @@ mod tests {
         model.cursor = None;
         model.has_more = false;
         let filters = LibraryFilters::default();
-        let html = library_shell_at(ThemePref::Auto, "", &filters, &model, now).into_string();
+        let html =
+            library_shell_at(ThemePref::Auto, "", &filters, &model, false, now).into_string();
         assert!(html.contains("The shelf is empty."), "{html}");
         assert!(
             html.contains("Paste the address of a story to follow it"),
@@ -1282,7 +1298,8 @@ mod tests {
             status: StatusFilter::Dropped,
             ..LibraryFilters::default()
         };
-        let html = library_shell_at(ThemePref::Auto, "", &filters, &model, now).into_string();
+        let html =
+            library_shell_at(ThemePref::Auto, "", &filters, &model, false, now).into_string();
         assert!(html.contains("No stories match."), "{html}");
         assert!(html.contains("Clear filters"), "{html}");
     }

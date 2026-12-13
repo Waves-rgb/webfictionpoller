@@ -168,7 +168,7 @@ impl WorkVm {
                 "chapterBase": "/api/demo/chapters",
                 "archive": "/api/demo/confirm",
                 "remove": "/api/demo/fail",
-                "events": "/api/demo/events",
+                "events": "/api/demo/shelf-events",
             })
         } else {
             serde_json::json!({
@@ -415,6 +415,11 @@ pub fn work_shell(theme: ThemePref, csrf: &str, vm: &WorkVm, preview: bool) -> M
         counts: NavCounts::default(),
         csrf,
         content: html! {
+            @if preview {
+                div.preview-note {
+                    span { "Demonstration data — the controls land in the fixture, so a reload shows what the island changed; the endpoints are fixtures." }
+                }
+            }
             (masthead(vm))
             div.roll id="work-roll-root" {
                 (island_data("work", &vm.island_json(preview)))

@@ -98,7 +98,7 @@ async fn library_page(
         Ok(vm) => {
             let csrf = csrf_of(&auth.0.0);
             html(
-                wf_ui::pages::library::library_shell_at(theme, &csrf, &filters, &vm, now),
+                wf_ui::pages::library::library_shell_at(theme, &csrf, &filters, &vm, false, now),
                 StatusCode::OK,
                 cookie,
             )

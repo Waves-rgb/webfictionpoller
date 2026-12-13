@@ -118,7 +118,7 @@ async fn load_work(
             .find(|chapter| chapter.id == chapter_id)
             .map(|chapter| ResumeVm {
                 href: format!(
-                    "{}{}",
+                    "{}/{}",
                     if work.kind == Kind::Comic {
                         "/comic"
                     } else {
