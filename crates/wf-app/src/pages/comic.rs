@@ -107,7 +107,7 @@ async fn comic_view(
     let (theme, cookie) = theme_of(&query, &headers);
     let csrf = csrf_of(&auth.0.0);
     html(
-        wf_ui::pages::comic_page(theme, &csrf, &vm),
+        wf_ui::pages::comic_page(theme, &csrf, &vm, false),
         StatusCode::OK,
         cookie,
     )

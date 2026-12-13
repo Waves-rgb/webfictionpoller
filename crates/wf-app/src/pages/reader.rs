@@ -214,7 +214,7 @@ async fn reader_view(
     let (theme, cookie) = theme_of(&query, &headers);
     let csrf = csrf_of(&auth.0.0);
     html(
-        wf_ui::pages::reader_page(theme, &csrf, &vm, content),
+        wf_ui::pages::reader_page(theme, &csrf, &vm, content, false),
         StatusCode::OK,
         cookie,
     )
