@@ -745,6 +745,7 @@ mod tests {
             progress_at: None,
             read_at: None,
             progress_origin: None,
+            progress_anchor: None,
             content_key: None,
             content_hash: None,
             content_at: None,

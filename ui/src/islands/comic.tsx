@@ -2,11 +2,12 @@
  * strip — vertical and paged modes (LTR and RTL) kept per browser, zoom,
  * the neighbours preloaded, progress saved as a fraction and restored as a
  * page, the one explicit mark-read (never on open), and a fetch of the
- * pages that only exist as placeholders.
+ * pages that only exist as placeholders, which fill the strip in as they
+ * land.
  */
 
 import { run } from '../runtime/action';
-import { post } from '../runtime/api';
+import { get, post } from '../runtime/api';
 import { toast, toastError } from '../runtime/toast';
 import { segmented, storeJson } from '../runtime/prefs';
 import type { IslandCleanup, IslandFactory } from '../runtime/mount';
@@ -356,51 +357,218 @@ async function markRead(): Promise<void> {
 }
 
 // ------------------------------------------------------- missing pages
+/** One page as the manifest route names it. */
+interface ManifestPage {
+  page_index: number;
+  blob_key: string | null;
+  width: number | null;
+  height: number | null;
+  state: 'pending' | 'ready' | 'error';
+}
+
+/** How often the manifest is read while pages are being fetched, and for
+ * how long at the very most before the button comes back. */
+const WATCH_MS = 3000;
+const WATCH_MAX_MS = 5 * 60 * 1000;
+
+let watchTimer: number | null = null;
+let fetchLine: HTMLElement | null = null;
+let fetchText: HTMLSpanElement | null = null;
+let fetchButton: HTMLButtonElement | null = null;
+
+function missing(): number {
+  if (chapter === null) return 0;
+  return chapter.pages.filter((page) => page.href === null).length;
+}
+
+function stopWatching(): void {
+  if (watchTimer !== null) window.clearTimeout(watchTimer);
+  watchTimer = null;
+}
+
+/** The image the server renders for a downloaded page, so that a page
+ * filled in here is the page the next render would show. */
+function imageOf(index: number, href: string, width: number, height: number): HTMLImageElement {
+  const img = document.createElement('img');
+  img.src = href;
+  img.width = width;
+  img.height = height;
+  img.alt = `Page ${String(index + 1)}`;
+  img.loading = 'lazy';
+  img.decoding = 'async';
+  return img;
+}
+
+/** Puts a page the fetch has landed where its placeholder is — or, for a
+ * page the fetch has only now discovered, in its place among the others.
+ * Says whether anything moved. */
+function fill(page: ManifestPage): boolean {
+  if (
+    root === null ||
+    chapter === null ||
+    page.state !== 'ready' ||
+    page.blob_key === null ||
+    page.width === null ||
+    page.height === null
+  ) {
+    return false;
+  }
+  const index = page.page_index;
+  const href = `/img/${page.blob_key}`;
+  const known = chapter.pages.find((p) => p.i === index);
+  if (known !== undefined && known.href !== null) return false;
+  const figures = [...root.querySelectorAll<HTMLElement>('figure.comic-page')];
+  const figure = root.querySelector<HTMLElement>(`figure.comic-page[data-page="${String(index)}"]`);
+  const el = figure ?? document.createElement('figure');
+  if (figure === null) {
+    el.className = 'comic-page';
+    el.setAttribute('data-page', String(index));
+    el.setAttribute('aria-label', `Page ${String(index + 1)}`);
+    const later = figures.find((f) => Number(f.getAttribute('data-page')) > index);
+    if (later !== undefined) later.before(el);
+    else if (figures.length > 0) figures.at(-1)?.after(el);
+    else root.insertBefore(el, root.firstChild);
+  }
+  el.replaceChildren(imageOf(index, href, page.width, page.height));
+  if (known === undefined) {
+    chapter.pages.push({ i: index, href, w: page.width, h: page.height });
+    chapter.pages.sort((a, b) => a.i - b.i);
+  } else {
+    known.href = href;
+    known.w = page.width;
+    known.h = page.height;
+  }
+  return true;
+}
+
+/** What the line above the strip says, and whether its button can be
+ * pressed. */
+function sayFetch(text: string, button: string, enabled: boolean): void {
+  if (fetchText !== null) fetchText.textContent = text;
+  if (fetchButton !== null) {
+    fetchButton.textContent = button;
+    fetchButton.disabled = !enabled;
+    fetchButton.setAttribute('aria-busy', enabled ? 'false' : 'true');
+  }
+}
+
+/** Reads the manifest until every page is there, the fetch has given up on
+ * some, or long enough has passed. The strip fills in as pages land; nothing
+ * is reloaded, and the reader's page does not move. */
+function watchPages(): void {
+  stopWatching();
+  const eps = endpoints;
+  if (eps === null || eps.pages.includes('/api/demo/')) return;
+  const url = eps.pages;
+  const started = Date.now();
+  const tick = (): void => {
+    watchTimer = null;
+    void (async () => {
+      let pages: ManifestPage[] = [];
+      try {
+        const answer = await get<{ pages: ManifestPage[] }>(url);
+        pages = answer.data?.pages ?? [];
+      } catch {
+        // A moment of the server's absence is not the fetch's failure; the
+        // next read comes shortly.
+      }
+      let moved = false;
+      for (const page of pages) moved = fill(page) || moved;
+      if (moved) applyPage(current);
+      const left = missing();
+      const total = chapter?.pages.length ?? 0;
+      const listed = pages.length >= pageTotal();
+      const gaveUp =
+        left > 0 &&
+        listed &&
+        pages.some((page) => page.state === 'error') &&
+        !pages.some((page) => page.state === 'pending');
+      if (left === 0) {
+        stopWatching();
+        fetchLine?.remove();
+        fetchLine = null;
+        fetchText = null;
+        fetchButton = null;
+        toast('ok', 'Every page is here', { timeoutMs: 4000 });
+        return;
+      }
+      if (gaveUp) {
+        stopWatching();
+        sayFetch(
+          `${String(left)} of ${String(total)} pages could not be downloaded.`,
+          'Try again',
+          true,
+        );
+        return;
+      }
+      if (Date.now() - started > WATCH_MAX_MS) {
+        stopWatching();
+        sayFetch(
+          `${String(left)} of ${String(total)} pages are still being downloaded.`,
+          'Check again',
+          true,
+        );
+        return;
+      }
+      sayFetch(
+        `Downloading… ${String(total - left)} of ${String(total)} pages are here.`,
+        'Downloading…',
+        false,
+      );
+      watchTimer = window.setTimeout(() => tick(), WATCH_MS);
+    })();
+  };
+  tick();
+}
 
 /** The pages that exist only as placeholders are asked for: the server
- * queues a page materialisation and the strip fills in. */
+ * queues a page materialisation, and the strip fills in as they land. */
 function offerFetch(): void {
   if (chapter === null || root === null || endpoints === null) return;
-  const missing = chapter.pages.filter((page) => page.href === null).length;
-  if (missing === 0) return;
+  const left = missing();
+  if (left === 0) return;
   const line = document.createElement('div');
   line.className = 'comic-fetch';
   line.setAttribute('role', 'status');
   const text = document.createElement('span');
   text.className = 'comic-fetch__text';
-  text.textContent = `${missing} of ${chapter.pages.length} pages are not downloaded yet.`;
   const button = document.createElement('button');
   button.type = 'button';
   button.className = 'btn btn--secondary btn--sm';
-  button.textContent = 'Download the missing pages';
+  fetchLine = line;
+  fetchText = text;
+  fetchButton = button;
+  sayFetch(
+    `${String(left)} of ${String(chapter.pages.length)} pages are not downloaded yet.`,
+    'Download the missing pages',
+    true,
+  );
   button.addEventListener('click', () => {
-    button.disabled = true;
-    button.setAttribute('aria-busy', 'true');
-    button.textContent = 'Downloading…';
+    if (endpoints === null || chapter === null) return;
+    sayFetch(
+      `${String(missing())} of ${String(chapter.pages.length)} pages are not downloaded yet.`,
+      'Downloading…',
+      false,
+    );
     const eps = endpoints;
     void (async () => {
-      if (eps === null) return;
-      const result = await run({
-        attempt: () => post<{ ok: boolean }>(eps.fetch, {}),
-        okToast: false,
-        errToast: false,
-        confirmed: () => {
-          toast('ok', 'The pages are being fetched', {
-            detail: 'The strip fills in as they land; this page reloads shortly.',
-            timeoutMs: 6000,
-          });
-          window.setTimeout(() => window.location.reload(), 2500);
-        },
-        rollback: () => {
-          button.disabled = false;
-          button.setAttribute('aria-busy', 'false');
-          button.textContent = 'Download the missing pages';
-          toastError('The pages could not be queued', {
-            detail: 'The server refused the request; try again shortly.',
-          });
-        },
-      });
-      void result;
+      try {
+        await post<{ ok: boolean }>(eps.fetch, {});
+        toast('ok', 'The pages are being fetched', {
+          detail: 'The strip fills in as they land.',
+          timeoutMs: 4000,
+        });
+        watchPages();
+      } catch {
+        sayFetch(
+          `${String(missing())} of ${String(chapter?.pages.length ?? 0)} pages are not downloaded yet.`,
+          'Download the missing pages',
+          true,
+        );
+        toastError('The pages could not be queued', {
+          detail: 'The server refused the request; try again shortly.',
+        });
+      }
     })();
   });
   line.appendChild(text);
@@ -457,7 +625,11 @@ export const comicIsland: IslandFactory = (target, data): IslandCleanup | void =
     window.removeEventListener('pagehide', onPageHide);
     unwireSettings?.();
     removeKeys();
+    stopWatching();
     if (saveTimer !== null) window.clearTimeout(saveTimer);
+    fetchLine = null;
+    fetchText = null;
+    fetchButton = null;
     root = null;
     chapter = null;
     endpoints = null;

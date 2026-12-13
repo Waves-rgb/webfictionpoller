@@ -136,6 +136,9 @@ fn reader_vm(state: &str) -> ReaderVm {
         part: Some("47".to_owned()),
         words: Some(8_102),
         progress: 0.34,
+        anchor: Some(
+            "The lantern on the stern had gone out; the river was black under the".to_owned(),
+        ),
         read: false,
         premium: state == "premium",
         legacy_px: None,

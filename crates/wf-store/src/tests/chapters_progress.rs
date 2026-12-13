@@ -231,6 +231,68 @@ async fn many_chapters_are_marked_read_a_few_hundred_at_a_time() {
 }
 
 #[tokio::test]
+async fn the_anchor_is_kept_with_the_fraction_the_reader_wrote_beside_it() {
+    let t = test_store().await;
+    let (_work_id, source_id) = tracked(&t.store, "anchored", Kind::Text).await;
+    let mut carried = vec![
+        chapter(source_id, 0, "k0".to_owned(), ts(0), false),
+        chapter(source_id, 1, "k1".to_owned(), ts(0), false),
+    ];
+    // An import left the legacy reader's pixel offset on the first chapter.
+    carried[0].extras = serde_json::json!({ "legacy_scroll_px": 640.0, "premium": true });
+    t.store
+        .chapters()
+        .upsert_batch(source_id, &carried, ts(1))
+        .await
+        .unwrap();
+    let rows = t.store.chapters().list_for_source(source_id).await.unwrap();
+
+    // The reader reports where it is: both are kept, and the offset is not.
+    t.store
+        .progress()
+        .set_position(rows[0].id, 0.4, Some("It was a bright cold day"), ts(1))
+        .await
+        .unwrap();
+    let row = t.store.chapters().get(rows[0].id).await.unwrap().unwrap();
+    assert_eq!(
+        row.progress_anchor.as_deref(),
+        Some("It was a bright cold day")
+    );
+    assert_eq!(row.extras, serde_json::json!({ "premium": true }));
+
+    // Anything else that writes the fraction lets the anchor go with the
+    // one it belonged to.
+    t.store
+        .progress()
+        .set_progress(&[rows[0].id], 0.7, None, crate::ProgressOrigin::Atsu, ts(2))
+        .await
+        .unwrap();
+    let row = t.store.chapters().get(rows[0].id).await.unwrap().unwrap();
+    assert_eq!(row.progress_anchor, None);
+
+    t.store
+        .progress()
+        .set_position(
+            rows[1].id,
+            0.5,
+            Some("A chapter that is marked read"),
+            ts(3),
+        )
+        .await
+        .unwrap();
+    t.store
+        .progress()
+        .mark_unread(rows[1].id, ts(4))
+        .await
+        .unwrap();
+    let row = t.store.chapters().get(rows[1].id).await.unwrap().unwrap();
+    assert_eq!(
+        row.progress_anchor, None,
+        "an unread chapter keeps no place"
+    );
+}
+
+#[tokio::test]
 async fn set_progress_marks_read_at_the_end() {
     let t = test_store().await;
     let (work_id, source_id) = tracked(&t.store, "progress", Kind::Comic).await;

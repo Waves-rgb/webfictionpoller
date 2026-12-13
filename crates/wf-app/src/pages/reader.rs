@@ -191,6 +191,7 @@ async fn reader_view(
             .ok()
             .filter(|w| *w > 0),
         progress: chapter.progress,
+        anchor: chapter.progress_anchor.clone(),
         read: chapter.read_at.is_some(),
         premium: chapter
             .extras
@@ -260,6 +261,7 @@ mod tests {
             progress_at: None,
             read_at: None,
             progress_origin: None,
+            progress_anchor: None,
             content_key: None,
             content_hash: None,
             content_at: None,

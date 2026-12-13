@@ -8,18 +8,33 @@ use wf_core::time::Timestamp;
 
 use crate::row::*;
 use crate::sources::SOURCE_WORK_OF;
-use crate::support::{Scalar, sql_err};
+use crate::support::{Scalar, json_text, sql_err};
 
 /// Chapters per batched statement in [`Progress::set_progress`] (one value
 /// each, under both engines' parameter limits).
 const PROGRESS_CHUNK: usize = 300;
+
+/// What a write of progress does to the chapters' stored text anchors.
+/// Public only because the repository macro makes every function of a group
+/// public; it is not named outside this module.
+pub enum Anchor<'a> {
+    /// Lets them go: the fraction is written without the anchor that went
+    /// with the old one, and that anchor would now name another place.
+    Clear,
+    /// Keeps the given one beside the fraction (a reader that measured both).
+    Set(Option<&'a str>),
+}
+
+const LEGACY_SCROLL_READ: &str = "SELECT extras FROM chapters WHERE id = ?";
+
+const LEGACY_SCROLL_WRITE: &str = "UPDATE chapters SET extras = ? WHERE id = ?";
 
 const PROGRESS_SET_HEAD: &str = "UPDATE chapters SET progress = ";
 
 const PROGRESS_FURTHEST: &str = "SELECT id, ord FROM chapters WHERE id IN (";
 
 const PROGRESS_CLEAR: &str = "UPDATE chapters SET read_at = NULL, progress = 0, \
-    progress_origin = NULL WHERE id = ?";
+    progress_origin = NULL, progress_anchor = NULL WHERE id = ?";
 
 const PROGRESS_RESOLVE_WORK: &str = "SELECT s.work_id FROM sources s \
     JOIN chapters c ON c.source_id = s.id WHERE c.id = ? LIMIT 1";
@@ -31,10 +46,11 @@ const PROGRESS_THROUGH_MARK_READ: &str = "UPDATE chapters SET read_at = ?, progr
     WHERE source_id = ? AND ord <= ? AND read_at IS NULL";
 
 const PROGRESS_THROUGH_MARK_UNREAD: &str = "UPDATE chapters SET read_at = NULL, progress = 0, \
-    progress_origin = NULL WHERE source_id = ? AND ord <= ? AND read_at IS NOT NULL";
+    progress_origin = NULL, progress_anchor = NULL \
+    WHERE source_id = ? AND ord <= ? AND read_at IS NOT NULL";
 
 const PROGRESS_REMOTE: &str = "UPDATE chapters SET progress = ?, progress_at = ?, \
-    progress_origin = ?, read_at = COALESCE(read_at, ?) WHERE id = ?";
+    progress_origin = ?, read_at = COALESCE(read_at, ?), progress_anchor = NULL WHERE id = ?";
 
 const LIBRARY_LAST_READ_REMOTE: &str = "UPDATE library SET last_read_at = CASE \
     WHEN last_read_at IS NULL THEN ? WHEN last_read_at < ? THEN ? ELSE last_read_at END, \
@@ -49,12 +65,87 @@ crate::repo! {
     /// to the furthest given chapter and its counters in the same
     /// transaction.
     ///
+    /// No text anchor is given, so the chapters' anchors are let go: one
+    /// kept beside a fraction written from elsewhere would name another
+    /// place (the reader writes both through [`Progress::set_position`]).
+    ///
     /// The chapters are written a few hundred per statement: a carry-over or
     /// a restored backup names thousands, and each is then not a round trip.
     async fn set_progress(
         pool: &Pool,
         chapter_ids: &[ChapterId],
         progress: f64,
+        read_at: Option<Timestamp>,
+        origin: ProgressOrigin,
+        now: Timestamp,
+    ) -> Result<()> {
+        write_progress(pool, chapter_ids, progress, Anchor::Clear, read_at, origin, now).await
+    }
+
+    /// Sets where the reader is in one chapter: the fraction, and the first
+    /// words of the passage in view. The words still name the place when a
+    /// change of type size has moved every line; they are kept beside the
+    /// fraction, for whichever browser or device opens the chapter next.
+    /// A pixel offset an import carried for the chapter is let go here: the
+    /// reader that reports a place has been there.
+    async fn set_position(
+        pool: &Pool,
+        id: ChapterId,
+        progress: f64,
+        anchor: Option<&str>,
+        now: Timestamp,
+    ) -> Result<()> {
+        write_progress(
+            pool,
+            std::slice::from_ref(&id),
+            progress,
+            Anchor::Set(anchor),
+            None,
+            ProgressOrigin::Local,
+            now,
+        )
+        .await?;
+        forget_legacy_scroll(pool, id).await
+    }
+
+    /// Forgets `legacy_scroll_px`, the offset the legacy reader kept in
+    /// pixels, from a chapter's extras. Nothing else in the extras moves.
+    async fn forget_legacy_scroll(pool: &Pool, id: ChapterId) -> Result<()> {
+        let Some(Scalar(text)) = qs::<String>(LEGACY_SCROLL_READ)
+            .bind(id.0)
+            .fetch_optional(pool)
+            .await
+            .map_err(sql_err)?
+        else {
+            return Ok(());
+        };
+        let Ok(mut extras) = serde_json::from_str::<serde_json::Value>(&text) else {
+            return Ok(());
+        };
+        let Some(object) = extras.as_object_mut() else {
+            return Ok(());
+        };
+        if object.remove("legacy_scroll_px").is_none() {
+            return Ok(());
+        }
+        let text = json_text(&extras)?;
+        q(LEGACY_SCROLL_WRITE)
+            .bind(text)
+            .bind(id.0)
+            .execute(pool)
+            .await
+            .map_err(sql_err)?;
+        Ok(())
+    }
+
+    /// The one body behind [`Progress::set_progress`] and
+    /// [`Progress::set_position`]; not for calling directly.
+    #[doc(hidden)]
+    async fn write_progress(
+        pool: &Pool,
+        chapter_ids: &[ChapterId],
+        progress: f64,
+        anchor: Anchor<'_>,
         read_at: Option<Timestamp>,
         origin: ProgressOrigin,
         now: Timestamp,
@@ -74,7 +165,16 @@ crate::repo! {
                 .push_bind(origin.as_str())
                 .push(", read_at = COALESCE(")
                 .push_bind(effective_read.map(Timestamp::as_micros))
-                .push(", read_at) WHERE id IN (");
+                .push(", read_at)");
+            match anchor {
+                Anchor::Clear => {
+                    b.push(", progress_anchor = NULL");
+                }
+                Anchor::Set(text) => {
+                    b.push(", progress_anchor = ").push_bind(text);
+                }
+            }
+            b.push(" WHERE id IN (");
             let mut sep = b.separated(", ");
             for id in chunk {
                 sep.push_bind(id.0);

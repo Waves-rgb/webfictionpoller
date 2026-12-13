@@ -621,6 +621,9 @@ row! {
         pub progress_at: Option<Timestamp> = "progress_at" viai_opt parse_ts_opt_i,
         pub read_at: Option<Timestamp> = "read_at" viai_opt parse_ts_opt_i,
         pub progress_origin: Option<ProgressOrigin> = "progress_origin" via_opt parse_origin_opt,
+        /// The first words of the passage the reader was in, kept with the
+        /// fraction (`None` once anything else moved the fraction).
+        pub progress_anchor: Option<String> = "progress_anchor",
         pub content_key: Option<String> = "content_key",
         pub content_hash: Option<String> = "content_hash",
         pub content_at: Option<Timestamp> = "content_at" viai_opt parse_ts_opt_i,

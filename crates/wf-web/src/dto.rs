@@ -237,6 +237,10 @@ pub struct ChapterDto {
     pub read_at: Option<String>,
     /// Where the progress came from (`local`, `atsu`, `legacy`).
     pub progress_origin: Option<String>,
+    /// The first words of the passage the reader was in, kept beside the
+    /// progress so that the place survives a change of type size; `null`
+    /// once anything else moved the progress.
+    pub progress_anchor: Option<String>,
     /// Whether an offline copy exists.
     pub has_content: bool,
     /// Whether this chapter existed when the work was added (never in the
@@ -272,6 +276,7 @@ impl ChapterDto {
                 .progress_origin
                 .map(wf_store::ProgressOrigin::as_str)
                 .map(str::to_owned),
+            progress_anchor: chapter.progress_anchor.clone(),
             has_content: chapter.content_key.is_some(),
             is_backlog: chapter.is_backlog,
             first_seen_at: ts_set(chapter.first_seen_at),

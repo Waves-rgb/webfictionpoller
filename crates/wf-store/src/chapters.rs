@@ -17,26 +17,26 @@ const UPSERT_CHUNK: usize = 300;
 
 const CHAPTER_COLS: &str = "id, source_id, ch_key, url, title, ch_number, volume, \
     published_at, word_count, page_count, ord, progress, progress_at, read_at, \
-    progress_origin, content_key, content_hash, content_at, content_error, extras, \
+    progress_origin, progress_anchor, content_key, content_hash, content_at, content_error, extras, \
     first_seen_at, is_backlog";
 
 const CHAPTER_GET: &str = "SELECT id, source_id, ch_key, url, title, ch_number, volume, \
     published_at, word_count, page_count, ord, progress, progress_at, read_at, \
-    progress_origin, content_key, content_hash, content_at, content_error, extras, \
+    progress_origin, progress_anchor, content_key, content_hash, content_at, content_error, extras, \
     first_seen_at, is_backlog FROM chapters WHERE id = ?";
 
 const CHAPTER_BY_KEYS: &str = "SELECT ch_key, id, published_at FROM chapters WHERE source_id = ?";
 
 const CHAPTER_LIST_FOR_SOURCE: &str = "SELECT id, source_id, ch_key, url, title, ch_number, \
     volume, published_at, word_count, page_count, ord, progress, progress_at, read_at, \
-    progress_origin, content_key, content_hash, content_at, content_error, extras, \
+    progress_origin, progress_anchor, content_key, content_hash, content_at, content_error, extras, \
     first_seen_at, is_backlog FROM chapters WHERE source_id = ? ORDER BY ord ASC, id ASC";
 
 /// Chapters of a source discovered after an instant (the poll that runs
 /// after an interrupted one finds what it left behind).
 const CHAPTER_FIRST_SEEN_AFTER: &str = "SELECT id, source_id, ch_key, url, title, ch_number, \
     volume, published_at, word_count, page_count, ord, progress, progress_at, read_at, \
-    progress_origin, content_key, content_hash, content_at, content_error, extras, \
+    progress_origin, progress_anchor, content_key, content_hash, content_at, content_error, extras, \
     first_seen_at, is_backlog FROM chapters WHERE source_id = ? AND first_seen_at > ? \
     ORDER BY first_seen_at ASC, id ASC";
 
@@ -51,7 +51,7 @@ const CHAPTERS_LACKING_CONTENT: &str = "SELECT c.id, c.is_backlog FROM chapters 
 
 const CHAPTER_PREV: &str = "SELECT c2.id, c2.source_id, c2.ch_key, c2.url, c2.title, \
     c2.ch_number, c2.volume, c2.published_at, c2.word_count, c2.page_count, c2.ord, \
-    c2.progress, c2.progress_at, c2.read_at, c2.progress_origin, c2.content_key, \
+    c2.progress, c2.progress_at, c2.read_at, c2.progress_origin, c2.progress_anchor, c2.content_key, \
     c2.content_hash, c2.content_at, c2.content_error, c2.extras, c2.first_seen_at, \
     c2.is_backlog \
     FROM chapters c JOIN chapters c2 ON c2.source_id = c.source_id \
@@ -59,7 +59,7 @@ const CHAPTER_PREV: &str = "SELECT c2.id, c2.source_id, c2.ch_key, c2.url, c2.ti
 
 const CHAPTER_NEXT: &str = "SELECT c2.id, c2.source_id, c2.ch_key, c2.url, c2.title, \
     c2.ch_number, c2.volume, c2.published_at, c2.word_count, c2.page_count, c2.ord, \
-    c2.progress, c2.progress_at, c2.read_at, c2.progress_origin, c2.content_key, \
+    c2.progress, c2.progress_at, c2.read_at, c2.progress_origin, c2.progress_anchor, c2.content_key, \
     c2.content_hash, c2.content_at, c2.content_error, c2.extras, c2.first_seen_at, \
     c2.is_backlog \
     FROM chapters c JOIN chapters c2 ON c2.source_id = c.source_id \

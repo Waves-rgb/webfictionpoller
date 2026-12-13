@@ -303,6 +303,103 @@ async fn uncached_content_goes_through_the_port() {
 }
 
 #[tokio::test]
+async fn progress_keeps_the_anchor_beside_the_fraction() {
+    let app = app().await;
+    let token = bearer(&app).await;
+    let (work_id, source_id) = seed_work(&app, "Anchored", Kind::Text).await;
+    seed_chapters(&app, source_id, 1).await;
+    let id = wf_core::ids::ChapterId(1);
+
+    // The reader sends both; both are kept, the words trimmed.
+    let saved = app
+        .request_json(
+            "POST",
+            "/api/v2/chapters/1/progress",
+            json!({ "progress": 0.4, "anchor": "  It was a bright cold day  " }),
+            &[auth_header(&token)],
+        )
+        .await;
+    assert_eq!(saved.status(), axum::http::StatusCode::OK);
+    let body = read_json(saved).await;
+    assert_eq!(body["anchor"], json!("It was a bright cold day"));
+    let chapter = || async {
+        app.state
+            .store
+            .chapters()
+            .get(id)
+            .await
+            .expect("get")
+            .expect("chapter")
+    };
+    let row = chapter().await;
+    assert_eq!(
+        row.progress_anchor.as_deref(),
+        Some("It was a bright cold day")
+    );
+    assert_eq!(row.progress_origin, Some(wf_store::ProgressOrigin::Local));
+
+    // The chapter as clients read it carries the anchor.
+    let aggregate = app
+        .request_headers(
+            "GET",
+            &format!("/api/v2/works/{work_id}"),
+            &[auth_header(&token)],
+        )
+        .await;
+    let body = read_json(aggregate).await;
+    assert_eq!(
+        body["chapters"]["items"][0]["progress_anchor"],
+        json!("It was a bright cold day")
+    );
+
+    // More than the first words of a passage is refused, and writes nothing.
+    let refused = app
+        .request_json(
+            "POST",
+            "/api/v2/chapters/1/progress",
+            json!({ "progress": 0.6, "anchor": "x".repeat(513) }),
+            &[auth_header(&token)],
+        )
+        .await;
+    assert_eq!(refused.status(), axum::http::StatusCode::BAD_REQUEST);
+    let row = chapter().await;
+    assert!((row.progress - 0.4).abs() < f64::EPSILON);
+
+    // Progress sent without an anchor lets the stored one go: it named the
+    // place of another fraction.
+    let bare = app
+        .request_json(
+            "POST",
+            "/api/v2/chapters/1/progress",
+            json!({ "progress": 0.5 }),
+            &[auth_header(&token)],
+        )
+        .await;
+    assert_eq!(bare.status(), axum::http::StatusCode::OK);
+    let row = chapter().await;
+    assert_eq!(row.progress_anchor, None);
+
+    // A place that is set and then unread is no place.
+    app.request_json(
+        "POST",
+        "/api/v2/chapters/1/progress",
+        json!({ "progress": 0.2, "anchor": "A second beginning" }),
+        &[auth_header(&token)],
+    )
+    .await;
+    app.request_json(
+        "POST",
+        "/api/v2/chapters/1/unread",
+        json!({}),
+        &[auth_header(&token)],
+    )
+    .await;
+    let row = chapter().await;
+    assert_eq!(row.progress_anchor, None);
+    assert_eq!(row.progress_origin, None);
+}
+
+#[tokio::test]
 async fn progress_writes_update_state_and_counters() {
     let app = app().await;
     let token = bearer(&app).await;

@@ -59,6 +59,10 @@ pub struct ReaderVm {
     pub words: Option<u64>,
     /// Reading position, 0.0…1.0, as the store holds it.
     pub progress: f64,
+    /// The first words of the passage the reader was in, as the store holds
+    /// them beside the position; for a browser or device that was not the
+    /// one reading.
+    pub anchor: Option<String>,
     /// Whether the chapter is already marked read.
     pub read: bool,
     /// Whether the source paywalls this chapter (a fetch will be refused).
@@ -124,6 +128,7 @@ impl ReaderVm {
                 "part": self.part,
                 "words": self.words,
                 "progress": self.progress,
+                "anchor": self.anchor,
                 "read": self.read,
                 "premium": self.premium,
                 "legacyPx": self.legacy_px,
@@ -231,6 +236,7 @@ mod tests {
             part: Some("47".to_string()),
             words: Some(8_102),
             progress: 0.34,
+            anchor: None,
             read: false,
             premium: false,
             legacy_px: None,
@@ -273,6 +279,7 @@ mod tests {
         assert_eq!(payload["preview"], false);
         assert_eq!(payload["chapter"]["id"], 4711);
         assert_eq!(payload["chapter"]["progress"], 0.34);
+        assert_eq!(payload["chapter"]["anchor"], serde_json::Value::Null);
         assert_eq!(payload["chapter"]["workHref"], "/works/12");
         assert_eq!(payload["chapter"]["prev"]["href"], "/read/4710");
         assert_eq!(payload["chapter"]["images"][0]["w"], 800);

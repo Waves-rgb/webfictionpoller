@@ -40,6 +40,7 @@ interface ChapterData {
   part: string | null;
   words: number | null;
   progress: number;
+  anchor: string | null;
   read: boolean;
   premium: boolean;
   legacyPx: number | null;
@@ -56,8 +57,9 @@ interface ReaderData {
   endpoints: Endpoints;
 }
 
-/** A saved place: the fraction the server holds, refined here by the first
- * words of the paragraph in view. */
+/** A saved place: the fraction and the first words of the paragraph in
+ * view — kept here for this browser, and sent to the server with every save,
+ * so that another browser or device finds the same place. */
 interface Place {
   fraction: number;
   anchor: string;
@@ -171,10 +173,11 @@ async function saveProgress(): Promise<void> {
   if (chapter === null || endpoints === null) return;
   const fraction = Math.min(fractionNow(), SAVE_CAP);
   const id = chapter.id;
-  storePlace(id, { fraction, anchor: currentAnchor() });
+  const anchor = currentAnchor();
+  storePlace(id, { fraction, anchor });
   dirty = false;
   try {
-    await post(endpoints.progress, { progress: fraction });
+    await post(endpoints.progress, { progress: fraction, anchor });
   } catch {
     if (!warnedSaveFailure) {
       warnedSaveFailure = true;
@@ -501,22 +504,23 @@ export const readerIsland: IslandFactory = (target, data): IslandCleanup | void 
   settings.apply();
   reserveImages();
 
-  // The place: the server's fraction stands until this browser knows a
-  // finer one. The legacy pixel offset (an import's souvenir) is honoured
-  // once — the fraction it lands on is saved over it — then the fraction
-  // and anchor rule.
+  // The place: what this browser saved while reading comes first; for a
+  // browser that was not the one reading, the server's fraction and words.
+  // The legacy pixel offset (an import's souvenir) is honoured once — the
+  // place it lands on is saved over it, and the server lets the offset go
+  // with that first saved place.
   if (!chapter.hasContent) {
     void fetchContent();
   } else {
     const place = loadPlace(chapter.id);
-    savedAnchor = place?.anchor ?? null;
+    savedAnchor = place?.anchor ?? chapter.anchor ?? null;
     if (chapter.legacyPx !== null && chapter.progress === 0 && place === null) {
       window.scrollTo({ top: chapter.legacyPx, behavior: 'auto' });
       window.setTimeout(() => void saveProgress(), 600);
     } else if (place !== null && (place.fraction > 0 || place.anchor.length >= 12)) {
       restorePlace(place.fraction, place.anchor);
     } else if (chapter.progress > 0) {
-      restorePlace(chapter.progress, null);
+      restorePlace(chapter.progress, chapter.anchor);
     }
   }
 

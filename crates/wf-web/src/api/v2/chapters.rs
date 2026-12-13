@@ -283,15 +283,24 @@ pub async fn mark_unread(
     Ok((StatusCode::OK, Json(common::ok_json())).into_response())
 }
 
+/// The most an anchor may be long: the first words of a passage, not the
+/// passage.
+const ANCHOR_MAX: usize = 512;
+
 /// Body of `POST /api/v2/chapters/{id}/progress`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct ProgressBody {
     /// Position inside the chapter, 0..1. Reaching 1 marks the chapter read.
     pub progress: f64,
+    /// The first words of the passage in view. Kept beside the fraction,
+    /// so that the place is found again after a change of type size, on
+    /// whichever browser or device opens the chapter. Optional.
+    pub anchor: Option<String>,
 }
 
-/// `POST /api/v2/chapters/{id}/progress` — sets the scroll/page fraction;
-/// `progress >= 1` marks the chapter read (end of chapter is read).
+/// `POST /api/v2/chapters/{id}/progress` — where the reader is: the
+/// scroll/page fraction, and with it the first words of the passage in
+/// view; `progress >= 1` marks the chapter read (end of chapter is read).
 pub async fn set_progress(
     State(state): State<Arc<WebState>>,
     Path(id): Path<i64>,
@@ -300,25 +309,33 @@ pub async fn set_progress(
     if !(0.0..=1.0).contains(&body.progress) {
         return Err(ApiError::invalid_input("progress must be within 0..1"));
     }
+    if body
+        .anchor
+        .as_ref()
+        .is_some_and(|anchor| anchor.chars().count() > ANCHOR_MAX)
+    {
+        return Err(ApiError::invalid_input(format!(
+            "anchor must be at most {ANCHOR_MAX} characters"
+        )));
+    }
+    let anchor = body
+        .anchor
+        .as_deref()
+        .map(str::trim)
+        .filter(|a| !a.is_empty());
     let chapter = chapter_or_404(&state, ChapterId(id))
         .await
         .map_err(ApiError::from)?;
     state
         .store
         .progress()
-        .set_progress(
-            &[ChapterId(id)],
-            body.progress,
-            None,
-            wf_store::ProgressOrigin::Local,
-            common::now(),
-        )
+        .set_position(ChapterId(id), body.progress, anchor, common::now())
         .await
         .map_err(ApiError::from)?;
     common::announce_progress(&state, &chapter, body.progress, body.progress >= 1.0).await;
     Ok((
         StatusCode::OK,
-        Json(json!({ "ok": true, "progress": body.progress })),
+        Json(json!({ "ok": true, "progress": body.progress, "anchor": anchor })),
     )
         .into_response())
 }
