@@ -235,17 +235,19 @@ pub fn sync_layout(theme: ThemePref, csrf: &str, vm: &SyncVm, preview: bool) -> 
                 p.dsc-head__fact { "Account sync — your library, statuses and progress, with another site." }
             }
             div.masthead__rule aria-hidden="true" {}
-            @if let Some(outcome) = vm.outcome {
-                (outcome_banner(outcome))
-            }
             div.roll id="sync-body" {
+                @if let Some(outcome) = vm.outcome {
+                    (outcome_banner(outcome))
+                }
                 (island_data("sync", &vm.island_json(preview)))
                 div data-island-target="sync" {
                     (app_section(vm, csrf))
                     (accounts_section(vm))
                 }
+                // The configuration's facts are the page's own: the island
+                // never touches them, and they keep the roll's padding.
+                (facts_section(&vm.facts))
             }
-            (facts_section(&vm.facts))
         },
         extra_scripts: &["demo.js"],
     })
@@ -449,6 +451,7 @@ fn accounts_section(vm: &SyncVm) -> Markup {
                                 }
                                 span.dotted__item data-syn-account-status {
                                     span { (status_word(&account.status)) }
+                                    span.fact__sep aria-hidden="true" { "·" }
                                 }
                                 span.dotted__item {
                                     span { (format!("{} works linked", account.links)) }
@@ -514,7 +517,9 @@ fn disconnect_dialog(account: &AtsuAccountVm) -> Markup {
     }
 }
 
-/// The deployment's own settings, as facts with where they are set.
+/// The deployment's own settings, as facts with where they are set. Each
+/// item carries the separator that follows it, so the line breaks only
+/// between facts.
 #[must_use]
 fn facts_section(facts: &SyncFacts) -> Markup {
     html! {
@@ -522,15 +527,18 @@ fn facts_section(facts: &SyncFacts) -> Markup {
         p.fact.syn-fact {
             span.dotted__item {
                 span { "Direction — " (direction_word(&facts.direction)) }
+                span.fact__sep aria-hidden="true" { "·" }
             }
             span.dotted__item {
                 span {
                     "Write-back — "
                     @if facts.write_back { "on" } @else { "off" }
                 }
+                span.fact__sep aria-hidden="true" { "·" }
             }
             span.dotted__item {
                 span { (format!("Interval — {}", facts.interval)) }
+                span.fact__sep aria-hidden="true" { "·" }
             }
             span.dotted__item.syn-fact__where { span { "set in the configuration" } }
         }

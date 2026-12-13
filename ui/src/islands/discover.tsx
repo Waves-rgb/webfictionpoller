@@ -649,7 +649,7 @@ function Cover({ url, provider }: { url: string; provider: string | null }): pre
 
 function SourceBadges({ card }: { card: CardWire }): preact.VNode {
   return (
-    <p class="dsc-sources">
+    <p class="dsc-sources fact">
       {card.sources.map((source, i) => (
         <span class="dotted__item" key={source.url}>
           <span class="dsc-sources__item">
@@ -951,8 +951,17 @@ function Results(): preact.VNode {
 export const discoverIsland: IslandFactory = (root, data) => {
   model.value = data as DiscoverData;
   const form = document.getElementById('discover-search') as HTMLFormElement | null;
+  // What the strip says before anyone searches: off, or on request — the
+  // same words the server rendered, so the takeover is invisible.
   engineStates.value = Object.fromEntries(
-    (model.value?.engines ?? []).map((engine) => [engine.provider, { kind: 'idle' as const }]),
+    (model.value?.engines ?? []).map((engine) => [
+      engine.provider,
+      engine.disabled
+        ? ({ kind: 'off' } as EngineState)
+        : engine.onRequest
+          ? ({ kind: 'onRequest' } as EngineState)
+          : ({ kind: 'idle' } as EngineState),
+    ]),
   );
   // The results region is the island's from here; the library matches
   // outside it were server-rendered and are left alone.

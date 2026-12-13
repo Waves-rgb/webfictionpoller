@@ -546,6 +546,9 @@ function Accounts(): preact.VNode | null {
                   </span>
                   <span class="dotted__item" data-syn-account-status>
                     <span>{statusWord(account.status)}</span>
+                    <span class="fact__sep" aria-hidden="true">
+                      ·
+                    </span>
                   </span>
                   <span class="dotted__item">
                     <span>{`${account.links} works linked`}</span>

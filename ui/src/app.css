@@ -2691,7 +2691,7 @@
   }
 
   .syn-fact {
-    padding: 4px 28px 48px;
+    margin: 0;
   }
 
   .syn-fact__where {
@@ -2756,9 +2756,6 @@
       min-height: 44px;
     }
 
-    .syn-fact {
-      padding: 4px 16px 72px;
-    }
   }
 
   @media (prefers-reduced-motion: reduce) {
