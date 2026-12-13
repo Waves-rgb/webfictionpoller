@@ -64,6 +64,11 @@ Cutover of the compose stack, in order:
 3. Move `secret.key` onto a volume before anything else is recreated: it is the only thing that opens sealed secrets, and in the legacy image it lives in the container's writable layer.
 4. Point the `app` service at the new image with `DATABASE_URL` naming the new database, and start it in place of the old one.
 
+The import takes under a minute for a library of 32,000 chapters, most of
+it the per-row bookkeeping the live updates depend on. Because the old app
+keeps polling until it stops, stop it before the import that counts and run
+that one last: the switch is that import plus a start.
+
 To roll back, start the old image again: the legacy database was never
 written to.
 
@@ -151,6 +156,10 @@ from, and the rewrite lives under `rework/*` branches.
 - Store/sync/import tests run against Postgres 16 when `WFP_TEST_PG` is set to
   a URL; SQLite scratch files otherwise.
 - UI assets: `cd ui && pnpm install && pnpm typecheck && node esbuild.config.mjs`.
+  Commit what it writes under `crates/wf-ui/assets`: the binary embeds those.
+- Every page with demonstration data, without a database:
+  `cargo run -p wf-ui --example preview --locked`, then open
+  <http://127.0.0.1:4300>.
 - Benchmarks (hot read paths at library scale):
   `cargo run -p wf-app --example bench --release --locked`.
 - CI: `.github/workflows/ci.yml` (format, lint, tests on both databases, the UI

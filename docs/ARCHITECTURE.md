@@ -194,6 +194,7 @@ chapters(id PK, source_id → sources ON DELETE CASCADE, ch_key NOT NULL, url, t
          ch_number REAL NULL, volume NULL, published_at NULL, word_count NULL, page_count NULL,
          ord INTEGER NOT NULL DEFAULT 0,                        -- position within the source, 0-based
          progress REAL NOT NULL DEFAULT 0,                      -- 0..1
+         progress_anchor NULL,                                  -- first words of the passage in view
          progress_at NULL, read_at NULL, progress_origin NULL,  -- 'local' | 'atsu' | 'legacy'
          content_key NULL, content_hash NULL, content_at NULL, content_error NULL,
          extras NOT NULL DEFAULT '{}',
@@ -249,7 +250,14 @@ Semantics:
 
 - **Read state.** A chapter is unread iff `read_at IS NULL`. `progress` is the position inside
   the chapter (text: scroll fraction; comics: `(page + frac) / pages`). Marking read sets
-  `read_at` and `progress = 1`; marking unread clears both. Reaching the end marks read.
+  `read_at` and `progress = 1`; marking unread clears both. A save at `progress = 1` marks read.
+- **Reading place.** `progress_anchor` holds the first words of the passage in view, beside the
+  fraction: the words still name the place when a change of type size has moved every line. The
+  reader writes both in one save (`POST /api/v2/chapters/{id}/progress`, `{ "progress", "anchor" }`,
+  the anchor at most 512 characters) and restores them on any browser or device. Any other writer
+  of progress lets the anchors go, because a fraction written elsewhere names another place. The
+  reader's own scroll saves stop at 0.99: a chapter is marked read by its reader's button, which
+  the end of the chapter promotes — never by scrolling to the end, and never by opening it.
 - **Inbox.** The inbox lists chapters discovered *after* the work was added (`is_backlog = 0`),
   newest first, keyset on `(first_seen_at, id)`. Chapters that existed at add time are backlog:
   they count toward `unread_count` but not toward `new_unread_count`, so adding a 300-chapter
@@ -370,11 +378,28 @@ a parity test asserts both backends expose the same tables and columns.
 Server-rendered HTML in Rust (maud) with small TypeScript islands (Preact + signals, built by
 esbuild) and Tailwind v4. No inline scripts, strict CSP.
 
-**Pages**: Inbox · Library · Discover (metasearch) · Work · Text reader · Comic reader · Sync ·
-Admin (engines, activity, storage, tokens, import/export). Left rail on desktop, bottom bar on
-mobile. Two renditions of equal fidelity — night (warm charcoal) and day (aged newsprint);
-legacy `sepia`/`light`/`dark` preferences fold into them; self-hosted fonts; PWA with offline
-reading and a progress outbox.
+**Pages**: Inbox · Library · Work · Text reader · Comic reader · Discover (metasearch) · Sync ·
+Admin (engines and sources, jobs, storage and activity, settings, accounts and API tokens,
+provider credentials, import and export) · the gate (sign-in, and first run). Left rail on
+desktop, bottom bar on phone. Two renditions of equal fidelity — night (warm charcoal) and day
+(aged newsprint); legacy `sepia`/`light`/`dark` preferences fold into them; self-hosted fonts on
+a six-step type scale (13 / 15 / 17 / 22 / 30 / 40 px). `DESIGN.md` at the root is the design's
+record. A service worker precaches the shell and shows an offline page when the network is gone;
+it never intercepts `/api/`. Offline copies are the server's (a work's archive policy), not the
+browser's: nothing is queued in a browser that is offline, and a reading place is not saved
+from one.
+
+**One page bundle**: `demo.js` carries every page's island; the gate and the Admin page have a
+small bundle each. The binary embeds the committed `crates/wf-ui/assets`, so after any change
+under `ui/src` rebuild them (`cd ui && pnpm typecheck && node esbuild.config.mjs`) and commit
+the result; CI fails when they are not what the sources build.
+
+**One preview**: `cargo run -p wf-ui --example preview --locked` serves every surface with
+demonstration data on `127.0.0.1:4300` (`WFP_PREVIEW_ADDR` moves it) — `/`, `/library`,
+`/works/42`, `/read/demo`, `/comic/demo`, `/discover`, `/sync`, `/admin`, `/gate/login` and
+`/styleguide`. Each page's demonstration is a module under `crates/wf-ui/examples/demo/`; the
+`preview_library`, `preview_readers`, `preview_discover` and `preview_admin` examples serve one
+page's surfaces alone on ports 4410 to 4440.
 
 **Saving rules** (the direct fix for "saving is terrible"):
 
@@ -384,13 +409,15 @@ reading and a progress outbox.
 4. Adding a work shows live stages (resolving → fetching chapters n/N → done with the real
    count) and a visible error with retry.
 
-**Text reader**: typographic settings (font, size, line height, measure, theme, spacing),
-progress as a fraction plus a text anchor (survives font changes), keyboard shortcuts,
-next-chapter prefetch, images served locally with reserved dimensions, read-marking on
-completion or on request — never on open.
+**Text reader**: type size, line height, measure, paragraph spacing and its own rendition,
+kept per browser; a reading place that is a fraction and a text anchor kept together on the
+server (above); keyboard shortcuts; the next chapter fetched before it is opened; chapter
+images kept in the blob store and served from there, their dimensions read from the file
+header; marking read is the reader's own button, never a side effect of scrolling or of opening.
 
-**Comic reader**: vertical and paged (LTR/RTL) modes, aspect-ratio placeholders, preload
-settings, zoom, progress that restores; "Continue reading" everywhere.
+**Comic reader**: vertical and paged (LTR and RTL) modes, aspect-ratio placeholders, the
+neighbouring pages preloaded, zoom, progress that restores; a page that is not downloaded yet is
+fetched on request and takes its place in the strip as it arrives; "Continue reading" everywhere.
 
 ## 12. Security and operations
 
@@ -408,6 +435,9 @@ settings, zoom, progress that restores; "Continue reading" everywhere.
   Postgres and FlareSolverr behind profiles. A legacy variable set to nothing means it was not set.
 - **Import** carries a legacy database into a *new, empty* one; pointed at the legacy database
   itself it stops before opening anything.
+- **Logs**: the console output, in the configured format, and — with `LOG_DIR` — a daily file
+  beside it of which the newest 14 are kept. Compose caps the container's log at three files of
+  20 MB.
 
 ## 13. Contributor conventions (binding)
 
@@ -453,3 +483,15 @@ settings, zoom, progress that restores; "Continue reading" everywhere.
   source is switched off before the server starts — and its scripts are kept out of the tree.
 - Import dry run: the Go binary builds a legacy database; the importer must reconcile every
   entity count, every (series, chapter URL) and every read flag.
+- **Carry-over on the production host** (2026-12-12): from its image, the legacy database — 678
+  series, 32,618 chapters, 37 unread — was carried into an empty database beside it in 38 s of
+  wall clock and verified clean (34,105 read rows: 32,800 written, 1,305 merged, none unmapped).
+  About 70% of the time is the per-row data-version bookkeeping on chapters, which the ETag and
+  live-update paths depend on; `synchronous_commit = off` saved about three seconds of it, so it
+  stays on.
+- **The pages, in a browser.** Every page was captured at 1440 × 900 and 390 × 844 in both
+  renditions and checked for horizontal overflow, broken images, unnamed buttons, script errors
+  and dead links (88 captures after the last merge, none); the pages were also driven with real
+  input. Each surface then went through the design finish pass (`DESIGN.md`): the Inbox closed
+  with `ship`; the eight pages built after it were handed to a fresh reviewer with sixteen
+  captures from one build.
