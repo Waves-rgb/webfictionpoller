@@ -498,12 +498,8 @@ function DeveloperApp(): preact.VNode | null {
         atsu.moe. It never leaves this server.
       </p>
       {app.ready ? (
-        <form class="syn-connect" method="post" action={data.endpoints.connect}>
-          <input type="hidden" name="csrf_token" value={document.querySelector<HTMLMetaElement>('meta[name="csrf-token"]')?.content ?? ''} />
-          <button class="btn btn--primary" type="submit" data-syn-connect>
-            Connect atsu.moe
-          </button>
-        </form>
+        // With the action first (the lead band), the form does not repeat it.
+        connectComesFirst(data) ? null : <ConnectForm data={data} />
       ) : (
         <div class="notice notice--degraded" role="status">
           <span class="notice__sq" aria-hidden="true" />
@@ -511,6 +507,37 @@ function DeveloperApp(): preact.VNode | null {
         </div>
       )}
     </>
+  );
+}
+
+/** The form that sends the browser to atsu.moe. */
+function ConnectForm({ data }: { data: SyncData }): preact.VNode {
+  return (
+    <form class="syn-connect" method="post" action={data.endpoints.connect}>
+      <input type="hidden" name="csrf_token" value={document.querySelector<HTMLMetaElement>('meta[name="csrf-token"]')?.content ?? ''} />
+      <button class="btn btn--primary" type="submit" data-syn-connect>
+        Connect atsu.moe
+      </button>
+    </form>
+  );
+}
+
+/** The page's one thing to do: the app is ready and no account is
+ * connected yet. */
+function connectComesFirst(data: SyncData): boolean {
+  return data.app.ready && data.accounts.length === 0;
+}
+
+/** That one thing to do, before the form it belongs to: on a phone the form
+ * runs past the first screen. */
+function ConnectLead(): preact.VNode | null {
+  const data = model.value;
+  if (data === null || !connectComesFirst(data)) return null;
+  return (
+    <div class="syn-lead">
+      <span class="syn-lead__text">The developer app is set up.</span>
+      <ConnectForm data={data} />
+    </div>
   );
 }
 
@@ -677,6 +704,7 @@ function Body(): preact.VNode | null {
   if (data === null) return null;
   return (
     <>
+      <ConnectLead />
       <DeveloperApp />
       <Accounts />
       <AppChangeDialog />

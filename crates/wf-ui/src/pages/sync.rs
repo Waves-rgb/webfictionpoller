@@ -241,6 +241,9 @@ pub fn sync_layout(theme: ThemePref, csrf: &str, vm: &SyncVm, preview: bool) -> 
                 }
                 (island_data("sync", &vm.island_json(preview)))
                 div data-island-target="sync" {
+                    @if connect_comes_first(vm) {
+                        (connect_lead(vm, csrf))
+                    }
                     (app_section(vm, csrf))
                     (accounts_section(vm))
                 }
@@ -334,7 +337,10 @@ fn app_section(vm: &SyncVm, csrf: &str) -> Markup {
             "The session cookie is the unofficial path: the server acts as your browser \
              session at atsu.moe. It never leaves this server."
         }
-        (readiness(vm, csrf))
+        // With the action first, the form does not repeat it.
+        @if !connect_comes_first(vm) {
+            (readiness(vm, csrf))
+        }
     }
 }
 
@@ -406,6 +412,24 @@ fn app_field(
                 }
             }
             p.syn-hint data-syn-field-hint=(field) { (format!("{setting_word}.")) }
+        }
+    }
+}
+
+/// Whether the page's one thing to do is to connect an account: the app is
+/// ready and none is connected yet.
+fn connect_comes_first(vm: &SyncVm) -> bool {
+    vm.app.ready && vm.accounts.is_empty()
+}
+
+/// That one thing to do, said before the form it belongs to: on a phone the
+/// form runs past the first screen.
+#[must_use]
+fn connect_lead(vm: &SyncVm, csrf: &str) -> Markup {
+    html! {
+        div.syn-lead {
+            span.syn-lead__text { "The developer app is set up." }
+            (readiness(vm, csrf))
         }
     }
 }
@@ -714,7 +738,23 @@ mod tests {
     fn a_ready_page_shows_the_redirect_the_app_and_connect() {
         let vm = demonstration_sync(SyncDemoState::Ready);
         let html = sync_layout(ThemePref::Auto, "tok", &vm, false).into_string();
-        assert!(html.contains("Connect atsu.moe"), "{html}");
+        // With accounts connected, the way to connect another stays with the form.
+        let connect = html.find("Connect atsu.moe").unwrap_or_default();
+        assert!(
+            connect > html.find("Developer app</h2>").unwrap_or_default(),
+            "{html}"
+        );
+        // With none connected yet, the one thing to do comes before the
+        // form, and the form does not repeat it.
+        let mut fresh = demonstration_sync(SyncDemoState::Ready);
+        fresh.accounts.clear();
+        let html = sync_layout(ThemePref::Auto, "tok", &fresh, false).into_string();
+        let connect = html.find("Connect atsu.moe").unwrap_or_default();
+        assert!(
+            connect < html.find("Developer app</h2>").unwrap_or_default(),
+            "{html}"
+        );
+        assert_eq!(html.matches("Connect atsu.moe").count(), 1, "{html}");
         assert!(
             html.contains("value=\"https://wfp.example.org/sync/atsu/callback\""),
             "{html}"

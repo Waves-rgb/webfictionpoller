@@ -3544,6 +3544,27 @@
     padding: 16px 28px 0;
   }
 
+  /* The one thing to do while no account is connected: said first, above
+   * the form it belongs to. */
+  .syn-lead {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 18px;
+    margin: 4px 28px 18px;
+    padding: 12px 0 14px;
+    border-bottom: 1px solid var(--rule-faint);
+    font-size: var(--text-15);
+  }
+
+  .syn-lead__text {
+    color: var(--ink);
+  }
+
+  .syn-lead .syn-connect {
+    padding: 0;
+  }
+
   .syn-none {
     padding: 18px 28px 6px;
     color: var(--ink-2);
@@ -3626,6 +3647,10 @@
 
     .syn-connect {
       padding: 16px 16px 0;
+    }
+
+    .syn-lead {
+      margin: 4px 16px 16px;
     }
 
     .syn-connect .btn {

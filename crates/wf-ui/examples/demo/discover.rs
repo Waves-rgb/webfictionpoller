@@ -179,13 +179,18 @@ fn library_hits() -> Vec<LibHit> {
 async fn sync(Query(query): Query<PageQuery>, headers: HeaderMap) -> Response {
     let (pref, cookie) = resolve_theme(&query, &headers);
     let state = match query.state.as_deref() {
-        Some("ready") => SyncDemoState::Ready,
+        Some("ready" | "fresh") => SyncDemoState::Ready,
         Some("failed-sync") => SyncDemoState::FailedSync,
         Some("locked") => SyncDemoState::Locked,
         _ => SyncDemoState::NotConfigured,
     };
     let vm = demonstration_sync(state);
     let mut vm = vm;
+    // `fresh`: the app is set up and no account is connected yet — the one
+    // thing to do is to connect.
+    if query.state.as_deref() == Some("fresh") {
+        vm.accounts.clear();
+    }
     vm.outcome = match query.atsu.as_deref() {
         Some("connected") => Some(wf_ui::pages::SyncOutcome::Connected),
         Some("refused") => Some(wf_ui::pages::SyncOutcome::Refused),
