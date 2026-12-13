@@ -2154,14 +2154,16 @@
     line-height: var(--reader-lead);
   }
 
+  /* A step clear of the chapter's own section headings (which follow the
+   * reading size): at 22px the title stood only 1.2x above them. */
   .reader-body__title {
-    font-size: var(--text-22);
+    font-size: var(--text-30);
     font-weight: 700;
-    margin: 0 0 0.6em;
+    margin: 0 0 0.45em;
   }
 
   .reader-root[data-rsize="l"] .reader-body__title {
-    font-size: var(--text-30);
+    font-size: var(--text-40);
   }
 
   .reader-meta {
@@ -2456,7 +2458,7 @@
   }
 
   /* Section headings inside sanitised prose stay below the chapter's own
-   * title (the column's only h1, at 22px): the hierarchy reads top down. */
+   * title (the column's only h1, at 30px): the hierarchy reads top down. */
   .prose-reading h1 {
     font-size: 1.15em;
   }
