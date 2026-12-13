@@ -8,6 +8,8 @@
 
 import { ApiError, get, post } from '../runtime/api';
 import { run } from '../runtime/action';
+import { isOfflineError, queueOffline } from '../runtime/outbox';
+import { cacheUrlsOnDevice } from '../runtime/pwa';
 import { toast, toastError } from '../runtime/toast';
 import { registerShortcut } from '../runtime/shortcuts';
 import { loadJson, segmented, storeJson } from '../runtime/prefs';
@@ -178,7 +180,22 @@ async function saveProgress(): Promise<void> {
   dirty = false;
   try {
     await post(endpoints.progress, { progress: fraction, anchor });
-  } catch {
+  } catch (err) {
+    if (isOfflineError(err)) {
+      queueOffline(`progress:${endpoints.progress}`, endpoints.progress, {
+        progress: fraction,
+        anchor,
+      });
+      if (!warnedSaveFailure) {
+        warnedSaveFailure = true;
+        toast('info', 'Offline — your place is saved on this device', {
+          detail: 'It will sync automatically when you reconnect.',
+          timeoutMs: 4000,
+          coalesce: { key: 'reader-offline-save' },
+        });
+      }
+      return;
+    }
     if (!warnedSaveFailure) {
       warnedSaveFailure = true;
       toastError('Your place could not be saved', {
@@ -413,6 +430,28 @@ async function markRead(): Promise<void> {
         toast('ok', `Marked unread — ${title}`, { timeoutMs: 3000 });
       }
     },
+    failed: (err) => {
+      if (isOfflineError(err)) {
+        if (chapter !== null) chapter.read = !wasRead;
+        setMarkButton(!wasRead);
+        const note = document.getElementById('reader-end-note');
+        if (note !== null) {
+          note.textContent = wasRead
+            ? 'Back to unread (queued offline).'
+            : 'Marked read (queued offline).';
+        }
+        queueOffline(`read:${chapter?.id ?? 0}`, wasRead ? eps.unread : eps.read, {});
+        toast('info', wasRead ? `Marked unread offline — ${title}` : `Marked read offline — ${title}`, {
+          detail: 'Saved on this device; will sync when you reconnect.',
+          timeoutMs: 4500,
+          coalesce: { key: 'reader-offline-mark' },
+        });
+        return;
+      }
+      toastError(wasRead ? 'The chapter is still marked read' : 'Nothing was marked', {
+        detail: 'The server refused the change; the button stays where it was.',
+      });
+    },
     rollback: () => {
       for (const button of document.querySelectorAll<HTMLButtonElement>(
         '[data-reader-action]',
@@ -420,9 +459,6 @@ async function markRead(): Promise<void> {
         button.removeAttribute('aria-busy');
         button.disabled = false;
       }
-      toastError(wasRead ? 'The chapter is still marked read' : 'Nothing was marked', {
-        detail: 'The server refused the change; the button stays where it was.',
-      });
     },
   });
   void result;
@@ -479,16 +515,21 @@ function wireKeyboard(): Array<() => void> {
 // ------------------------------------------------------------ prefetch
 
 /** Warms the next chapter: the API's content route fetches and stores on
- * demand, so the next part opens instantly. The preview has no such route. */
+ * demand, and the device cache keeps the next part's HTML + images so turning
+ * the page offline works seamlessly. The preview has no such route. */
 function prefetchNext(): void {
   if (endpoints === null || chapter === null || chapter.next === null) return;
   if (endpoints.content.includes('/api/demo/')) return;
-  const url = `/api/v2/chapters/${String(chapter.next.id)}/content`;
+  const nextId = chapter.next.id;
+  const nextHref = chapter.next.href;
+  const url = `/api/v2/chapters/${String(nextId)}/content`;
   window.setTimeout(() => {
-    void get(url).then(
-      () => undefined,
-      () => undefined,
-    );
+    void get(url)
+      .then(() => cacheUrlsOnDevice([nextHref]))
+      .then(
+        () => undefined,
+        () => undefined,
+      );
   }, 1500);
 }
 

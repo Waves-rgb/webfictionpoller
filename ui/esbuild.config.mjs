@@ -57,7 +57,15 @@ const FONT_LICENCES = [
 ];
 
 const PUBLIC_FILES = ['sw.js', 'manifest.webmanifest', 'offline.html'];
-const BRAND_ICONS = ['icon.svg', 'icon-maskable.svg', 'favicon.svg'];
+const BRAND_ICONS = [
+  'icon.svg',
+  'icon-maskable.svg',
+  'favicon.svg',
+  'apple-touch-icon.png',
+  'icon-192.png',
+  'icon-512.png',
+  'icon-maskable-512.png',
+];
 
 const HASH_LEN = 10;
 const COMPRESSIBLE = /\.(js|css|svg|html|json|webmanifest|woff2)$/;
@@ -138,9 +146,16 @@ async function main() {
   record('app.css', cssName, cssFinal, { integrity: true });
   console.log(`  css     ${cssName} (${cssFinal.length} B)`);
 
-  // 6. Stable-named public files.
+  // 6. Stable-named public files (offline.html rewrites its stylesheet and
+  //    runtime script links to the hashed filenames, matching CSP).
   for (const name of PUBLIC_FILES) {
-    const buf = readFileSync(join(PUBLIC, name));
+    let buf = readFileSync(join(PUBLIC, name));
+    if (name === 'offline.html') {
+      let text = buf.toString('utf8');
+      text = text.replaceAll('/assets/app.css', `/assets/${files.get('app.css').path}`);
+      text = text.replaceAll('/assets/app.js', `/assets/${files.get('app.js').path}`);
+      buf = Buffer.from(text, 'utf8');
+    }
     writeFileSync(join(ASSETS, name), buf);
     record(name, name, buf, { hashedName: false });
     console.log(`  public  ${name} (${buf.length} B)`);

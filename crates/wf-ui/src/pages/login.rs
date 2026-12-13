@@ -132,15 +132,13 @@ pub fn gate_shell(
         html lang="en" data-theme=[theme.data_theme_attr()] {
             head {
                 meta charset="utf-8";
-                meta name="viewport" content="width=device-width, initial-scale=1";
+                (crate::shell::pwa_head(theme))
                 title { (title) }
                 meta name="description"
                     content="Sign in to webfictionpoller — the current issue of everything you follow.";
-                meta name="theme-color" content=(theme.resolved_for_chrome().chrome_color());
                 meta property="og:site_name" content=(crate::SITE_NAME);
                 meta property="og:title" content=(title);
                 meta property="og:type" content="website";
-                link rel="icon" href="/assets/icons/favicon.svg" type="image/svg+xml";
                 (gate_assets())
             }
             body {

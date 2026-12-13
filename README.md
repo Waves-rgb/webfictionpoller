@@ -135,6 +135,22 @@ Clients written against the Go app keep working:
 The new server-rendered UI and its `/api/v2` JSON API are documented in
 `docs/ARCHITECTURE.md`.
 
+## iOS and mobile (installable PWA)
+
+Open webfictionpoller in Safari on iOS (over HTTPS, e.g. via your reverse proxy
+or Tailscale HTTPS) and choose **Share → Add to Home Screen**:
+
+- Runs full-screen (`standalone`) with Home Screen PNG icons, safe-area insets
+  for the Dynamic Island / Home Indicator, and a theme-matched status bar.
+- Opened chapters, comic pages, inline `/img/*` assets and works saved with
+  **Save to this device** stay readable offline; `/offline.html` lists every
+  locally cached chapter when there is no signal.
+- Scroll progress and mark-read / mark-unread actions made offline queue in a
+  durable on-device outbox and sync automatically on reconnect.
+
+Note: iOS Safari requires HTTPS (or `localhost`) to activate the service worker
+and on-device Cache Storage.
+
 ## Sources
 
 | Site | How |

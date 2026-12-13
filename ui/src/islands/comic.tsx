@@ -8,8 +8,10 @@
 
 import { run } from '../runtime/action';
 import { get, post } from '../runtime/api';
+import { isOfflineError, queueOffline } from '../runtime/outbox';
+import { cacheUrlsOnDevice } from '../runtime/pwa';
 import { toast, toastError } from '../runtime/toast';
-import { segmented, storeJson } from '../runtime/prefs';
+import { loadJson, segmented, storeJson } from '../runtime/prefs';
 import type { IslandCleanup, IslandFactory } from '../runtime/mount';
 
 interface NeighbourData {
@@ -118,15 +120,21 @@ function scrollToFraction(fraction: number): void {
   doc.scrollTop = fraction * maxScroll();
 }
 
-/** Where the reader opens: the stored fraction names a page in paged mode
- * and a scroll in vertical mode. */
+/** Where the reader opens: a locally saved place (e.g. from offline reading)
+ * comes first, then the server's fraction — naming a page in paged mode and a
+ * scroll in vertical mode. */
 function restore(): void {
   if (chapter === null) return;
+  const saved = loadJson<Partial<{ fraction: number }>>(placeKey(chapter.id), {});
+  const fraction =
+    typeof saved.fraction === 'number' && saved.fraction > 0
+      ? Math.min(Math.max(saved.fraction, 0), 1)
+      : chapter.progress;
   if (paged()) {
-    const page = Math.round(chapter.progress * pageTotal()) - 1;
+    const page = Math.round(fraction * pageTotal()) - 1;
     applyPage(Number.isFinite(page) ? page : 0);
-  } else if (chapter.progress > 0) {
-    scrollToFraction(chapter.progress);
+  } else if (fraction > 0) {
+    scrollToFraction(fraction);
   }
 }
 
@@ -158,7 +166,19 @@ async function saveProgress(): Promise<void> {
   dirty = false;
   try {
     await post(endpoints.progress, { progress: fraction });
-  } catch {
+  } catch (err) {
+    if (isOfflineError(err)) {
+      queueOffline(`progress:${endpoints.progress}`, endpoints.progress, { progress: fraction });
+      if (!warnedSaveFailure) {
+        warnedSaveFailure = true;
+        toast('info', 'Offline — your place is saved on this device', {
+          detail: 'It will sync automatically when you reconnect.',
+          timeoutMs: 4000,
+          coalesce: { key: 'comic-offline-save' },
+        });
+      }
+      return;
+    }
     if (!warnedSaveFailure) {
       warnedSaveFailure = true;
       toastError('Your place could not be saved', {
@@ -343,14 +363,33 @@ async function markRead(): Promise<void> {
         toast('ok', `Marked unread — ${title}`, { timeoutMs: 3000 });
       }
     },
+    failed: (err) => {
+      if (isOfflineError(err)) {
+        if (chapter !== null) chapter.read = !wasRead;
+        setMarkButton(!wasRead);
+        const note = document.getElementById('comic-end-note');
+        if (note !== null) {
+          note.textContent = wasRead
+            ? 'Back to unread (queued offline).'
+            : 'Marked read (queued offline).';
+        }
+        queueOffline(`read:${chapter?.id ?? 0}`, wasRead ? eps.unread : eps.read, {});
+        toast('info', wasRead ? `Marked unread offline — ${title}` : `Marked read offline — ${title}`, {
+          detail: 'Saved on this device; will sync when you reconnect.',
+          timeoutMs: 4500,
+          coalesce: { key: 'comic-offline-mark' },
+        });
+        return;
+      }
+      toastError(wasRead ? 'The chapter is still marked read' : 'Nothing was marked', {
+        detail: 'The server refused the change; the button stays where it was.',
+      });
+    },
     rollback: () => {
       for (const button of document.querySelectorAll<HTMLButtonElement>('[data-comic-action]')) {
         button.removeAttribute('aria-busy');
         button.disabled = false;
       }
-      toastError(wasRead ? 'The chapter is still marked read' : 'Nothing was marked', {
-        detail: 'The server refused the change; the button stays where it was.',
-      });
     },
   });
   void result;
@@ -603,6 +642,12 @@ export const comicIsland: IslandFactory = (target, data): IslandCleanup | void =
   restore();
   offerFetch();
   paintProgress();
+  if (chapter.next !== null && !endpoints.pages.includes('/api/demo/')) {
+    const nextHref = chapter.next.href;
+    window.setTimeout(() => {
+      void cacheUrlsOnDevice([nextHref]);
+    }, 1500);
+  }
 
   // The button inside an empty slot asks for the pages like the line's own.
   const slotWires: Array<[HTMLButtonElement, () => void]> = [];

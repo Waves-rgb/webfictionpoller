@@ -52,6 +52,24 @@ pub fn page_title(page: &str) -> String {
     format!("{page} · {SITE_NAME}")
 }
 
+/// Shared mobile/iOS PWA `<head>` tags: full-bleed viewport (`viewport-fit=cover`),
+/// dynamic theme colour, iOS Home Screen standalone flags, apple-touch-icon PNG
+/// (iOS ignores SVG icons) and the web app manifest.
+#[must_use]
+pub(crate) fn pwa_head(theme: ThemePref) -> Markup {
+    html! {
+        meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover";
+        meta name="theme-color" content=(theme.resolved_for_chrome().chrome_color());
+        meta name="apple-mobile-web-app-capable" content="yes";
+        meta name="mobile-web-app-capable" content="yes";
+        meta name="apple-mobile-web-app-title" content=(SITE_NAME);
+        meta name="apple-mobile-web-app-status-bar-style" content="black-translucent";
+        link rel="icon" href="/assets/icons/favicon.svg" type="image/svg+xml";
+        link rel="apple-touch-icon" sizes="180x180" href="/assets/icons/apple-touch-icon.png";
+        link rel="manifest" href="/manifest.webmanifest";
+    }
+}
+
 /// Renders the complete page.
 #[must_use]
 pub fn layout(shell: Shell<'_>) -> Markup {
@@ -70,16 +88,13 @@ pub fn layout(shell: Shell<'_>) -> Markup {
         html lang="en" data-theme=[theme.data_theme_attr()] {
             head {
                 meta charset="utf-8";
-                meta name="viewport" content="width=device-width, initial-scale=1";
+                (pwa_head(theme))
                 title { (title) }
                 meta name="description" content="The current issue of everything you follow — web fiction and comics.";
                 meta name="csrf-token" content=(csrf);
-                meta name="theme-color" content=(theme.resolved_for_chrome().chrome_color());
                 meta property="og:site_name" content=(SITE_NAME);
                 meta property="og:title" content=(title);
                 meta property="og:type" content="website";
-                link rel="icon" href="/assets/icons/favicon.svg" type="image/svg+xml";
-                link rel="manifest" href="/assets/manifest.webmanifest";
                 (asset_preloads())
                 (asset_scripts(extra_scripts))
             }

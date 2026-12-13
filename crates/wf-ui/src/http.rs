@@ -15,9 +15,32 @@ use maud::Markup;
 use crate::CSP;
 use crate::assets;
 
-/// The embedded assets: `/assets/{*path}`.
+/// The embedded assets (`/assets/{*path}`) plus the root-scoped PWA files
+/// (`/sw.js`, `/manifest.webmanifest`, `/offline.html` and the root
+/// `/apple-touch-icon*.png` paths iOS Safari requests automatically).
 pub fn assets_router() -> Router {
-    Router::new().route("/assets/{*path}", get(asset))
+    Router::new()
+        .route("/assets/{*path}", get(asset))
+        .route(
+            "/sw.js",
+            get(|req: Request| async move { serve_embedded("sw.js", &req) }),
+        )
+        .route(
+            "/manifest.webmanifest",
+            get(|req: Request| async move { serve_embedded("manifest.webmanifest", &req) }),
+        )
+        .route(
+            "/offline.html",
+            get(|req: Request| async move { serve_embedded("offline.html", &req) }),
+        )
+        .route(
+            "/apple-touch-icon.png",
+            get(|req: Request| async move { serve_embedded("icons/apple-touch-icon.png", &req) }),
+        )
+        .route(
+            "/apple-touch-icon-precomposed.png",
+            get(|req: Request| async move { serve_embedded("icons/apple-touch-icon.png", &req) }),
+        )
 }
 
 /// A rendered page as an HTML response.
@@ -44,8 +67,12 @@ pub async fn content_security_policy(request: Request, next: Next) -> Response {
 /// every time, or a new build would never reach a browser that has the old
 /// service worker.
 async fn asset(Path(path): Path<String>, request: Request) -> Response {
+    serve_embedded(&path, &request)
+}
+
+fn serve_embedded(path: &str, request: &Request) -> Response {
     // axum already percent-decoded the path.
-    let Some(asset) = assets::asset_by_path(&path) else {
+    let Some(asset) = assets::asset_by_path(path) else {
         return StatusCode::NOT_FOUND.into_response();
     };
     let accept = request
@@ -54,7 +81,7 @@ async fn asset(Path(path): Path<String>, request: Request) -> Response {
         .and_then(|value| value.to_str().ok())
         .unwrap_or_default();
 
-    let logical = assets::logical_for_path(&path);
+    let logical = assets::logical_for_path(path);
     let etag: Cow<'_, str> = assets::asset_etag(&logical)
         .map_or_else(|| assets::fallback_etag(asset.bytes).into(), Cow::Borrowed);
     if request
@@ -77,7 +104,7 @@ async fn asset(Path(path): Path<String>, request: Request) -> Response {
             continue;
         }
         let mut response = Response::new(axum::body::Body::from(compressed.bytes));
-        with_asset_headers(&mut response, &path, asset.mime, &etag);
+        with_asset_headers(&mut response, path, asset.mime, &etag);
         response.headers_mut().insert(
             header::CONTENT_ENCODING,
             HeaderValue::from_static(compressed.encoding),
@@ -86,7 +113,7 @@ async fn asset(Path(path): Path<String>, request: Request) -> Response {
     }
 
     let mut response = Response::new(axum::body::Body::from(asset.bytes));
-    with_asset_headers(&mut response, &path, asset.mime, &etag);
+    with_asset_headers(&mut response, path, asset.mime, &etag);
     response
 }
 
@@ -102,6 +129,12 @@ fn with_asset_headers(response: &mut Response, path: &str, mime: &str, etag: &st
     };
     headers.insert(header::CACHE_CONTROL, cache);
     headers.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+    if path == "sw.js" {
+        headers.insert(
+            header::HeaderName::from_static("service-worker-allowed"),
+            HeaderValue::from_static("/"),
+        );
+    }
     if let Ok(value) = quoted(etag).parse() {
         headers.insert(header::ETAG, value);
     }
@@ -167,16 +200,53 @@ mod tests {
 
     #[tokio::test]
     async fn the_service_worker_is_revalidated_not_kept() {
-        let path = format!("{}sw.js", crate::ASSETS_PREFIX);
-        let response = get_path(&path, &[]).await;
-        assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-cache");
-        let etag = response.headers()[header::ETAG]
-            .to_str()
-            .unwrap()
-            .to_owned();
-        let revalidated = get_path(&path, &[("if-none-match", etag.as_str())]).await;
-        assert_eq!(revalidated.status(), StatusCode::NOT_MODIFIED);
+        for path in [
+            format!("{}sw.js", crate::ASSETS_PREFIX),
+            "/sw.js".to_owned(),
+        ] {
+            let response = get_path(&path, &[]).await;
+            assert_eq!(response.status(), StatusCode::OK, "{path}");
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "no-cache");
+            assert_eq!(response.headers()["service-worker-allowed"], "/");
+            let etag = response.headers()[header::ETAG]
+                .to_str()
+                .unwrap()
+                .to_owned();
+            let revalidated = get_path(&path, &[("if-none-match", etag.as_str())]).await;
+            assert_eq!(revalidated.status(), StatusCode::NOT_MODIFIED);
+        }
+    }
+
+    #[tokio::test]
+    async fn root_pwa_assets_are_served_and_csp_clean() {
+        let icon = get_path("/apple-touch-icon.png", &[]).await;
+        assert_eq!(icon.status(), StatusCode::OK);
+        assert_eq!(icon.headers()[header::CONTENT_TYPE], "image/png");
+
+        let manifest = get_path("/manifest.webmanifest", &[]).await;
+        assert_eq!(manifest.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(manifest.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let parsed: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(parsed["display"], "standalone");
+        assert_eq!(parsed["start_url"], "/inbox");
+
+        let offline = get_path("/offline.html", &[]).await;
+        assert_eq!(offline.status(), StatusCode::OK);
+        let html = String::from_utf8(
+            axum::body::to_bytes(offline.into_body(), 1024 * 1024)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(!html.contains("<style"), "strict CSP: no inline style");
+        assert!(
+            !html.contains("style=\""),
+            "strict CSP: no inline style attr"
+        );
+        assert!(html.contains("data-offline-list"));
     }
 
     #[tokio::test]

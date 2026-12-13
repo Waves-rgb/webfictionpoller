@@ -9,6 +9,8 @@ import { initThemeSwitcher } from './theme';
 import { initShortcuts } from './shortcuts';
 import { initShell } from './shell';
 import { initDots } from './dots';
+import { initPwa } from './pwa';
+import { initOutbox } from './outbox';
 
 export type IslandEntry = readonly [string, IslandFactory];
 
@@ -35,6 +37,8 @@ export function boot(opts: BootOptions = {}): void {
     initShortcuts();
     initShell();
     initDots();
+    initPwa();
+    initOutbox();
   }
 
   const names = new Set(entries.map(([name]) => name));

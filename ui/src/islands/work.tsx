@@ -10,6 +10,7 @@
 import { render } from 'preact';
 import { signal } from '@preact/signals';
 import { get, post, del, ApiError } from '../runtime/api';
+import { cacheUrlsOnDevice, supportsDeviceCache } from '../runtime/pwa';
 import { toast, toastError } from '../runtime/toast';
 import { optimistic, run, describeError } from '../runtime/action';
 import type { IslandFactory } from '../runtime/mount';
@@ -549,6 +550,61 @@ async function archiveNow(): Promise<void> {
   }
 }
 
+async function cacheOnDevice(): Promise<void> {
+  const current = model.value;
+  if (current === null) return;
+  if (!supportsDeviceCache()) {
+    toastError('Device storage needs HTTPS or localhost', {
+      detail: 'Open webfictionpoller over HTTPS to save chapters on this device.',
+    });
+    return;
+  }
+  const button = document.querySelector<HTMLButtonElement>('[data-work-action="cache-device"]');
+  const label = button?.textContent ?? 'Save to this device';
+  if (button !== null) {
+    button.disabled = true;
+    button.setAttribute('aria-busy', 'true');
+    button.textContent = 'Preparing…';
+  }
+  try {
+    const all = await ensureAllChapters();
+    const base = current.work.kind === 'comic' ? '/comic' : '/read';
+    const chapterUrls = all
+      .filter((item) => item.has_content)
+      .map((item) => `${base}/${item.id}`);
+    const urls = [window.location.pathname, ...chapterUrls];
+    if (chapterUrls.length === 0) {
+      toast('info', 'No server-downloaded chapters to cache yet', {
+        detail: 'Download chapters first, then save them to this device.',
+      });
+      return;
+    }
+    const result = await cacheUrlsOnDevice(urls, ({ done, total }) => {
+      if (button !== null) button.textContent = `Saving ${done}/${total}…`;
+    });
+    if (result.failed === 0) {
+      toast('ok', `Saved ${chapterUrls.length} ${chapterUrls.length === 1 ? 'chapter' : 'chapters'} on this device`, {
+        detail: 'Readable offline in the app even without signal.',
+        timeoutMs: 5000,
+      });
+      if (button !== null) button.textContent = 'Saved on this device';
+    } else {
+      toastError(`Saved ${result.cached} of ${urls.length} items on this device`, {
+        detail: `${result.failed} could not be fetched; tap again to retry.`,
+      });
+      if (button !== null) button.textContent = label;
+    }
+  } catch (err) {
+    toastError('Could not save on this device', { detail: describeError(err) });
+    if (button !== null) button.textContent = label;
+  } finally {
+    if (button !== null) {
+      button.disabled = false;
+      button.removeAttribute('aria-busy');
+    }
+  }
+}
+
 function notesEdit(): void {
   const editor = document.querySelector<HTMLTextAreaElement>('#work-notes');
   if (editor !== null) editor.value = lib.value?.notes ?? '';
@@ -950,6 +1006,9 @@ function handleWorkAction(action: string): void {
     case 'archive-now':
       void archiveNow();
       break;
+    case 'cache-device':
+      void cacheOnDevice();
+      break;
     case 'notes-edit':
       notesEdit();
       break;
@@ -1190,6 +1249,15 @@ function ReadingSection({ state }: { state: LibraryState }) {
             >
               Download what is missing
             </button>
+            {state.cachedCount > 0 && (
+              <button
+                type="button"
+                class="btn btn--quiet btn--sm"
+                data-work-action="cache-device"
+              >
+                Save to this device
+              </button>
+            )}
           </div>
         </div>
         <div class="fieldrow">
@@ -1466,21 +1534,23 @@ function ChaptersSection() {
 
 function DroppedBand() {
   return (
-    <div class="notice notice--degraded" role="status" data-work-dropped>
-      <span class="notice__sq" aria-hidden="true" />
-      <span class="notice__body">
-        Dropped — this serial is not checked for updates, and is off your shelves. Your place and
-        what was downloaded are kept.
-        <span class="notice__actions">
-          <button
-            class="btn btn--secondary btn--sm"
-            type="button"
-            data-work-action="restore"
-          >
-            Restore to my shelves
-          </button>
+    <div class="sect">
+      <div class="notice notice--degraded" role="status" data-work-dropped>
+        <span class="notice__sq" aria-hidden="true" />
+        <span class="notice__body">
+          Dropped — this serial is not checked for updates, and is off your shelves. Your place and
+          what was downloaded are kept.
+          <span class="notice__actions">
+            <button
+              class="btn btn--secondary btn--sm"
+              type="button"
+              data-work-action="restore"
+            >
+              Restore to my shelves
+            </button>
+          </span>
         </span>
-      </span>
+      </div>
     </div>
   );
 }

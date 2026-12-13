@@ -630,6 +630,13 @@ fn reading_section(vm: &WorkVm) -> Markup {
                         {
                             "Download what is missing"
                         }
+                        @if vm.library.cached_count > 0 {
+                            button.btn.btn--quiet.btn--sm type="button"
+                                data-work-action="cache-device"
+                            {
+                                "Save to this device"
+                            }
+                        }
                     },
                 ))
                 (fieldrow("Notes", &notes_block(&vm.library.notes)))
@@ -825,14 +832,16 @@ fn chapter_row_view(row: &ChapterRowVm, pending: bool) -> Markup {
 #[must_use]
 fn dropped_band() -> Markup {
     html! {
-        div.notice.notice--degraded role="status" data-work-dropped {
-            span.notice__sq aria-hidden="true" {}
-            span.notice__body {
-                "Dropped — this serial is not checked for updates, and is off your shelves. \
-                 Your place and what was downloaded are kept."
-                span.notice__actions {
-                    button.btn.btn--secondary.btn--sm type="button" data-work-action="restore" {
-                        "Restore to my shelves"
+        div.sect {
+            div.notice.notice--degraded role="status" data-work-dropped {
+                span.notice__sq aria-hidden="true" {}
+                span.notice__body {
+                    "Dropped — this serial is not checked for updates, and is off your shelves. \
+                     Your place and what was downloaded are kept."
+                    span.notice__actions {
+                        button.btn.btn--secondary.btn--sm type="button" data-work-action="restore" {
+                            "Restore to my shelves"
+                        }
                     }
                 }
             }

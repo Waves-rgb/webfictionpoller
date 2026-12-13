@@ -118,13 +118,11 @@ pub fn comic_layout(shell: &ComicShell<'_>) -> Markup {
         html lang="en" data-theme=[theme.data_theme_attr()] {
             head {
                 meta charset="utf-8";
-                meta name="viewport" content="width=device-width, initial-scale=1";
+                (crate::shell::pwa_head(*theme))
                 title { (title) }
                 meta name="description" content=(format!("Read {chapter_title} — {work_title}"));
                 meta name="csrf-token" content=(csrf);
-                meta name="theme-color" content=(theme.resolved_for_chrome().chrome_color());
                 meta property="og:type" content="article";
-                link rel="icon" href="/assets/icons/favicon.svg" type="image/svg+xml";
                 link rel="stylesheet" href=(assets::css_url()) integrity=[assets::css_integrity()] crossorigin="anonymous";
                 link rel="preload" href=(assets::js_url()) as="script" crossorigin="anonymous";
                 script defer src=(assets::js_url()) integrity=[assets::js_integrity()] {}
