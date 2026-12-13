@@ -254,7 +254,12 @@ Semantics:
   newest first, keyset on `(first_seen_at, id)`. Chapters that existed at add time are backlog:
   they count toward `unread_count` but not toward `new_unread_count`, so adding a 300-chapter
   story does not flood the inbox. The UI shows "N new" from `new_unread_count` and "Not started"
-  when nothing has been read.
+  when nothing has been read. **Carried over from the legacy app**, the rule reads the owner's
+  intent: in a serial they have started, the newest five unread chapters become arrivals — what
+  the legacy app showed as unread is what waits in the first issue — while older unread chapters,
+  and everything of a serial never opened, stay backlog. The choice is of the newest unread
+  chapters regardless of the flag, so carrying a database over twice changes nothing the second
+  time.
 - **Counters** in `library` are maintained in the same transaction as the chapter/read change.
   Never compute them with `COUNT(*)` for a list.
 - **Sources.** A work has exactly one `is_primary` source; alternates are polled too and serve
@@ -290,7 +295,11 @@ a parity test asserts both backends expose the same tables and columns.
   `ChaptersAdded` event. If a tail window contains no previously known key, a `Full` listing is
   scheduled to backfill the gap.
 - **Events** go to the `events` table and an in-process broadcast bus; `wf-web` streams them as
-  SSE with `Last-Event-ID` replay.
+  SSE with `Last-Event-ID` replay. The routes that change reading progress say so too
+  (`progress_changed`, through the `EventSink` port). Pages follow the stream by reading again
+  rather than by patching: the Inbox after a chapter, library or progress change, at most every
+  fifteen seconds while a sweep runs, and when the page comes back after a minute away; while
+  one of the owner's own changes is in flight it is left alone.
 - **Offline policies** per work (`none` / `new` / `all`) enqueue `fetch_content` jobs that run
   through the same queue at the engine's allowed rate — no fixed sleeps.
 - **Content on demand.** When a reader opens an uncached chapter the request awaits a
@@ -312,12 +321,27 @@ a parity test asserts both backends expose the same tables and columns.
 - **Churn watch**: poll `GET /api` (`buildVersion`) periodically; when it changes, re-run a
   cheap RPC smoke check and surface "atsu integration needs attention" instead of failing
   silently. The internal RPC is unversioned.
+- **The developer app** (client id, and the client secret of a confidential one) and the rich
+  path's session cookie come from one of two places. The deployment's configuration (`atsu.client_id`,
+  `WFP_ATSU_CLIENT_SECRET`, `WFP_ATSU_SESSION_COOKIE`, or a `_FILE` form) provides them at startup,
+  and the Sync page shows them as fixed. Otherwise the Sync page keeps them as settings — the
+  secret and the cookie sealed by the vault (`atsu.client_id`, `atsu.client_secret`,
+  `atsu.session_cookie`) — and a change takes effect at once, with nothing restarted. Changing the
+  developer app forgets the accounts connected with the previous one: their tokens were issued
+  to it. The round trip needs `server.public_url` (or `atsu.redirect_uri`) for its way back, and
+  is bound to the session that started it for ten minutes.
 
 ## 9. Metasearch and linking (`wf-search`)
 
 - One query fans out to all enabled engines in parallel (per-engine timeout 4–8 s; AO3 only on
   explicit request) and streams hits as they arrive, then merges duplicates into one card with
   source badges.
+- **The stream** (`GET /api/v2/search?q=…`, SSE) says what is true: one `hits` event per engine
+  with its hits and `error` (null when it answered, the reason when it failed or ran out of
+  time), then one `cards` event, then `done`. A card carries what the engines know — a summary,
+  a chapter count, a last update — and, when the story is already tracked, the work it is.
+  `?ao3=true` takes AO3 into the fan-out. The search port lists the engines a search can reach
+  (`Search::engines`), with those switched off in the configuration.
 - Merge keys, in order: shared external IDs (`anilist` → `mal` → `manga_updates`), normalised
   title (NFKC, lowercase, punctuation and leading articles stripped), then fuzzy title
   (nucleo-matcher) gated by author-surname match.
@@ -370,11 +394,20 @@ settings, zoom, progress that restores; "Continue reading" everywhere.
 
 ## 12. Security and operations
 
-- One sanitisation policy (`wf-content`) for all chapter HTML on every path.
-- Provider passwords and cookies are encrypted at rest and write-only from the browser.
-- No Docker socket unless self-update is explicitly enabled.
-- Multi-stage Dockerfile (pnpm assets → rust build → slim runtime), non-root, healthcheck.
-  Compose keeps Postgres; FlareSolverr is an optional profile.
+- One sanitisation policy (`wf-content`) for every path chapter HTML takes.
+- A provider's password *and cookies* are sealed by the vault before they are stored, and are
+  write-only from the browser; a row that still holds its cookies as written (carried over by the
+  importer, or written by an older build) is sealed in place the first time it is read.
+- No Docker socket: self-update is not built into this image.
+- **Image**: a Rust-only multi-stage Dockerfile — the committed `crates/wf-ui/assets` is embedded,
+  so no Node stage; CI fails when the committed assets are not what the sources build. Runtime is
+  a slim Debian with the server as its own user (uid 10001), everything an instance owns under
+  `/data` (a volume; the key file above all), a health check on `/healthz`, and `WFP_BUILD_COMMIT`
+  baked in for `/api/v1/meta`. It stays within what a Docker without BuildKit can build.
+- **Compose** keeps the variable names the legacy stack set; SQLite in a volume by default,
+  Postgres and FlareSolverr behind profiles. A legacy variable set to nothing means it was not set.
+- **Import** carries a legacy database into a *new, empty* one; pointed at the legacy database
+  itself it stops before opening anything.
 
 ## 13. Contributor conventions (binding)
 
@@ -407,5 +440,16 @@ settings, zoom, progress that restores; "Continue reading" everywhere.
 - End-to-end: temp SQLite → setup → add → poll → read → progress → OPDS → OPML → backup.
 - Benchmarks against the Go numbers (library p50 41.9 ms, inbox 72–113 ms, token check
   50–100 ms per cache miss): targets < 2 ms, < 2 ms, < 0.1 ms on SQLite.
+  `cargo run -p wf-app --example bench --release --locked` seeds the owner's scale (700 works,
+  32,000 chapters, nearly all read). Measured 2026-12-12: library page 0.96 ms (target met),
+  unread count 0.13 ms (met), bearer-token check 0.029 ms (met), Inbox page end to end 3.8 ms
+  (target not met; it was 7 ms for the view-model alone before the library rows were read in one
+  query and the issue's parts at once). What remains is eight queries on SQLite's one connection
+  and the render.
+- **The real thing, on real data.** The image carried the copy of production into a fresh Postgres
+  database (34,079 rows read, verification clean), served it, and the carried-over account signed
+  in through the real form: the first issue held the fourteen chapters the legacy app showed as
+  unread, at 2.8 ms a page (median of twenty, Postgres). The run is local only — every imported
+  source is switched off before the server starts — and its scripts are kept out of the tree.
 - Import dry run: the Go binary builds a legacy database; the importer must reconcile every
   entity count, every (series, chapter URL) and every read flag.

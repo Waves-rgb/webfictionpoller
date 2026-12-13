@@ -25,9 +25,9 @@ or straight on the host:
 
 First visit asks you to create the account (the same `/setup` page the binary
 would have shown). Data lives under `data/`: the SQLite file, chapter text,
-images, covers and the HTTP cache. `data/secret.key` encrypts stored provider
-passwords and atsu.moe tokens — put it on a volume that survives container
-replacement; losing it loses every sealed secret.
+images, covers and the HTTP cache. `data/secret.key` seals stored provider
+passwords and cookies and atsu.moe tokens — put it on a volume that survives
+container replacement; losing it loses every sealed secret.
 
 ## Postgres
 
@@ -75,7 +75,7 @@ written to.
 | `import` | Carry a legacy database into this one (`--dry-run`, `--verify-only`, `--json FILE`, `--legacy-blobs DIR`) |
 | `check` | Poll every source once, wait for the queue to empty, exit (`--wait MINUTES`) |
 | `user add NAME` / `user set-password NAME` / `user ls` | Manage accounts; passwords are read from stdin |
-| `provider ls` / `provider set PROVIDER` | Cookies, login and password per provider; secrets from stdin, sealed at rest |
+| `provider ls` / `provider set PROVIDER` | Cookies, login and password per provider; the password from stdin; cookies and password sealed at rest |
 
 ## Configuration
 
@@ -153,7 +153,10 @@ from, and the rewrite lives under `rework/*` branches.
 - UI assets: `cd ui && pnpm install && pnpm typecheck && node esbuild.config.mjs`.
 - Benchmarks (hot read paths at library scale):
   `cargo run -p wf-app --example bench --release --locked`.
-- CI: `.github/workflows/ci.yml`.
+- CI: `.github/workflows/ci.yml` (format, lint, tests on both databases, the UI
+  assets — including that what is committed under `crates/wf-ui/assets` is what
+  the sources build). `.github/workflows/image.yml` publishes the image from
+  `master` only.
 
 ## License
 
