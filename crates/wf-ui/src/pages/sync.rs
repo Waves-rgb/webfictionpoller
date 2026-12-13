@@ -313,7 +313,7 @@ fn app_section(vm: &SyncVm, csrf: &str) -> Markup {
             app.client_id.as_deref(),
             app.locked.client_id,
             app.client_id.is_some(),
-            false,
+            FieldKind::Id,
         ))
         (app_field(
             "client secret",
@@ -322,7 +322,7 @@ fn app_section(vm: &SyncVm, csrf: &str) -> Markup {
             None,
             app.locked.client_secret,
             app.client_secret_set,
-            true,
+            FieldKind::Secret,
         ))
         (app_field(
             "session cookie",
@@ -331,7 +331,7 @@ fn app_section(vm: &SyncVm, csrf: &str) -> Markup {
             None,
             app.locked.session_cookie,
             app.session_cookie_set,
-            true,
+            FieldKind::Session,
         ))
         p.syn-hint {
             "The session cookie is the unofficial path: the server acts as your browser \
@@ -344,12 +344,35 @@ fn app_section(vm: &SyncVm, csrf: &str) -> Markup {
     }
 }
 
-/// One of the three fields the page keeps. A secret (`blind`) is written
-/// blind: the input never shows a stored value, and the page says only
-/// *set* or *not set*, with a Clear. A value the configuration provides is
-/// a fact, not a control.
+/// What sort of field the developer app keeps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FieldKind {
+    /// The client id: not a secret, so it is shown.
+    Id,
+    /// A secret: written blind, said only to be *set* or *not set*, with a Clear.
+    Secret,
+    /// A secret on the unofficial path, the one the official API does not
+    /// offer; its label carries the mark.
+    Session,
+}
+
+impl FieldKind {
+    /// Whether the input never shows a stored value.
+    const fn blind(self) -> bool {
+        !matches!(self, Self::Id)
+    }
+
+    /// Whether the label says the field is the unofficial path.
+    const fn unofficial(self) -> bool {
+        matches!(self, Self::Session)
+    }
+}
+
+/// One of the three fields the page keeps. A secret is written blind: the
+/// input never shows a stored value, and the page says only *set* or *not
+/// set*, with a Clear. A value the configuration provides is a fact, not a
+/// control.
 #[must_use]
-#[allow(clippy::too_many_arguments)]
 fn app_field(
     label: &str,
     id: &str,
@@ -357,7 +380,7 @@ fn app_field(
     shown: Option<&str>,
     locked: bool,
     is_set: bool,
-    blind: bool,
+    kind: FieldKind,
 ) -> Markup {
     let setting_word = if is_set || shown.is_some() {
         "set"
@@ -367,7 +390,7 @@ fn app_field(
     html! {
         @if locked {
             div.syn-field.syn-field--locked {
-                span.syn-field__label { (label) }
+                (field_label(label, kind.unofficial()))
                 span.syn-field__control {
                     @if let Some(value) = shown {
                         span.syn-fact-value { (value) }
@@ -383,9 +406,9 @@ fn app_field(
                 data-syn-field=(field)
                 aria-label=(format!("Set the {label}"))
             {
-                span.syn-field__label { (label) }
+                (field_label(label, kind.unofficial()))
                 span.syn-field__control {
-                    @if blind {
+                    @if kind.blind() {
                         // A secret is written blind and never shown back.
                         input.input id=(id) type="password" name="value"
                             autocomplete="new-password" placeholder=(format!("Type a new {label}"))
@@ -401,7 +424,7 @@ fn app_field(
                     button.btn.btn--secondary.btn--sm type="submit" data-syn-save {
                         "Save"
                     }
-                    @if blind {
+                    @if kind.blind() {
                         button.btn.btn--quiet.btn--sm type="button" data-syn-clear
                             disabled=[(!is_set).then_some("disabled")]
                             aria-label=(format!("Clear the {label}"))
@@ -432,6 +455,18 @@ fn connect_lead(vm: &SyncVm, csrf: &str) -> Markup {
         div.syn-lead {
             span.syn-lead__text { "The developer app is set up." }
             (readiness(vm, csrf))
+        }
+    }
+}
+
+/// A field's label, with the mark of the unofficial path beside it.
+fn field_label(label: &str, unofficial: bool) -> Markup {
+    html! {
+        span.syn-field__label {
+            (label)
+            @if unofficial {
+                span.syn-field__tag { "unofficial" }
+            }
         }
     }
 }

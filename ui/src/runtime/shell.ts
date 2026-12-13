@@ -82,6 +82,13 @@ export function initShell(): void {
     }
   });
 
+  // A tab row that overflows (the Admin page's sections on a phone) opens
+  // with its current tab in view. Only the row moves, never the page.
+  const currentTab = document.querySelector<HTMLElement>('.tabs [aria-current="page"]');
+  if (currentTab !== null) {
+    currentTab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+
   restoreRail();
 }
 

@@ -1,9 +1,10 @@
 //! Chrome-less comic shell: the vertical strip (or the paged view) of one
 //! chapter's pages, an ink progress bar, a floating control strip and the
 //! comic settings dialog. The server renders every page it knows — image
-//! boxes with their dimensions reserved, placeholders with a nominal box
-//! and a label for the pages not downloaded — and the `comic` island owns
-//! the behaviours: mode, zoom, paging, preloading, progress.
+//! boxes with their dimensions reserved, and for a page not downloaded a
+//! kept box that says so at its head — and the `comic` island owns
+//! the behaviours: mode, zoom, paging, preloading, progress, fetching the
+//! pages that are missing.
 
 use maud::{DOCTYPE, Markup, html};
 
@@ -44,12 +45,14 @@ impl ComicPageView {
                         alt=(format!("Page {}", self.index + 1))
                         loading="lazy" decoding="async";
                 } @else {
-                    img.comic-page__ph
-                        src="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw=="
-                        alt=""
-                        aria-hidden="true";
-                    figcaption.comic-page__note {
-                        (format!("Page {} — not downloaded", self.index + 1))
+                    // The page's box, kept: it says so at its head, and the
+                    // way to fetch it sits in reach. The button is inert
+                    // until the island raises the strip's fetch line.
+                    div.comic-page__slot {
+                        span.comic-page__slot-no { (format!("Page {}", self.index + 1)) }
+                        span.comic-page__slot-text { "Not downloaded yet." }
+                        button.btn.btn--secondary.btn--sm type="button"
+                            data-comic-fetch disabled;
                     }
                 }
             }
@@ -311,7 +314,9 @@ mod tests {
         assert!(html.contains("2 / 4"), "the open page is stated");
         assert!(html.contains("src=\"/img/aa\""));
         assert!(html.contains("width=\"800\" height=\"1200\""));
-        assert!(html.contains("not downloaded"), "{html}");
+        assert!(html.contains("Not downloaded yet."), "{html}");
+        // The missing page's way in is there, and inert until the island runs.
+        assert!(html.contains("data-comic-fetch disabled"), "{html}");
         assert!(!html.contains("style=\""), "no inline styles: {html}");
         assert!(html.contains("data-comic-action=\"mark-read\""));
         assert_eq!(html.matches("<h1").count(), 1);

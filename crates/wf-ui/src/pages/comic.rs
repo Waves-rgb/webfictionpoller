@@ -266,7 +266,7 @@ mod tests {
         let html = comic_page(ThemePref::Fixed(Theme::Day), "tok", &vm(), false).into_string();
         assert!(html.contains("data-theme=\"day\""));
         assert!(html.contains("src=\"/img/p0\""));
-        assert!(html.contains("not downloaded"), "{html}");
+        assert!(html.contains("Not downloaded yet."), "{html}");
         assert_eq!(html.matches("<h1").count(), 1);
         assert!(!html.contains("style=\""), "{html}");
         assert!(html.contains("3 / 5"), "the stored fraction names page 3");

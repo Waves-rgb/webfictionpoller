@@ -447,13 +447,19 @@ function fill(page: ManifestPage): boolean {
 }
 
 /** What the line above the strip says, and whether its button can be
- * pressed. */
+ * pressed. The buttons inside the empty slots wear the same words and the
+ * same state. */
 function sayFetch(text: string, button: string, enabled: boolean): void {
   if (fetchText !== null) fetchText.textContent = text;
   if (fetchButton !== null) {
     fetchButton.textContent = button;
     fetchButton.disabled = !enabled;
     fetchButton.setAttribute('aria-busy', enabled ? 'false' : 'true');
+  }
+  for (const other of document.querySelectorAll<HTMLButtonElement>('[data-comic-fetch]')) {
+    other.textContent = button;
+    other.disabled = !enabled;
+    other.setAttribute('aria-busy', enabled ? 'false' : 'true');
   }
 }
 
@@ -598,6 +604,16 @@ export const comicIsland: IslandFactory = (target, data): IslandCleanup | void =
   offerFetch();
   paintProgress();
 
+  // The button inside an empty slot asks for the pages like the line's own.
+  const slotWires: Array<[HTMLButtonElement, () => void]> = [];
+  for (const slotButton of root.querySelectorAll<HTMLButtonElement>('[data-comic-fetch]')) {
+    const ask = (): void => {
+      fetchButton?.click();
+    };
+    slotButton.addEventListener('click', ask);
+    slotWires.push([slotButton, ask]);
+  }
+
   document.addEventListener('scroll', onScroll, { passive: true });
   const onAction = (event: Event): void => {
     const button = (event.target as Element | null)?.closest<HTMLButtonElement>(
@@ -622,6 +638,7 @@ export const comicIsland: IslandFactory = (target, data): IslandCleanup | void =
     window.removeEventListener('pagehide', onPageHide);
     unwireSettings?.();
     removeKeys();
+    for (const [slotButton, ask] of slotWires) slotButton.removeEventListener('click', ask);
     stopWatching();
     if (saveTimer !== null) window.clearTimeout(saveTimer);
     fetchLine = null;

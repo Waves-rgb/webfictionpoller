@@ -28,8 +28,36 @@ use wf_ui::pages::{
 };
 use wf_ui::theme::ThemePref;
 
-/// A cover, as a data URI: the demo loads nothing from the network.
-const COVER: &str = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='160'%3E%3Crect width='120' height='160' fill='%233b6fd4'/%3E%3Crect x='18' y='24' width='84' height='6' fill='%23efe8d6'/%3E%3Crect x='18' y='38' width='60' height='6' fill='%23efe8d6'/%3E%3C/svg%3E";
+/// Cover images, as data URIs (the demo loads nothing from the network):
+/// drawn covers in line and neutral wash, one per work that has one. A
+/// result without a cover is not given one: the island draws the page's
+/// fill and a 10px square in the first engine's lead colour (DESIGN.md's
+/// rule for a state colour), which is the one stand-in the page knows.
+const COVERS: [&str; 3] = [
+    // A mountain under a ring of a moon: "A Fire Endless".
+    "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='160'%3E\
+     %3Crect width='120' height='160' fill='%231d1a17'/%3E\
+     %3Ccircle cx='86' cy='42' r='11' fill='none' stroke='%23d9d2c0' stroke-width='1.5'/%3E\
+     %3Cpath d='M8 96 L34 68 L58 92 L84 60 L112 94 L112 126 L8 126 Z' fill='%233a352d'/%3E\
+     %3Cpath d='M8 126 L112 126' stroke='%23d9d2c0' stroke-width='1.5'/%3E\
+     %3Crect x='18' y='136' width='72' height='5' fill='%23d9d2c0'/%3E\
+     %3Crect x='18' y='146' width='44' height='4' fill='%23b3ab97'/%3E%3C/svg%3E",
+    // A figure, shoulders squared: "Kaiju No. 8".
+    "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='160'%3E\
+     %3Crect width='120' height='160' fill='%231a1815'/%3E\
+     %3Ccircle cx='60' cy='62' r='20' fill='%233a352d' stroke='%23d9d2c0' stroke-width='1.5'/%3E\
+     %3Cpath d='M26 122 Q26 88 60 86 Q94 88 94 122 Z' fill='%233a352d' stroke='%23d9d2c0' stroke-width='1.5'/%3E\
+     %3Crect x='18' y='136' width='60' height='5' fill='%23d9d2c0'/%3E\
+     %3Crect x='18' y='146' width='70' height='4' fill='%23b3ab97'/%3E%3C/svg%3E",
+    // A sail over water: the translated edition.
+    "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='160'%3E\
+     %3Crect width='120' height='160' fill='%23211e1a'/%3E\
+     %3Cpath d='M8 76 q12 -10 24 0 t24 0 t24 0 t24 0 t8 0 M8 92 q12 -10 24 0 t24 0 t24 0 t24 0 t8 0 M8 108 q12 -10 24 0 t24 0 t24 0 t24 0 t8 0' fill='none' stroke='%23d9d2c0' stroke-width='1.5'/%3E\
+     %3Cpath d='M62 108 L62 40' stroke='%23d9d2c0' stroke-width='2'/%3E\
+     %3Cpath d='M65 44 L98 80 L65 80 Z' fill='%233a352d' stroke='%23d9d2c0' stroke-width='1.5'/%3E\
+     %3Crect x='18' y='136' width='84' height='5' fill='%23d9d2c0'/%3E\
+     %3Crect x='18' y='146' width='52' height='4' fill='%23b3ab97'/%3E%3C/svg%3E",
+];
 /// The Discover and Sync pages and the endpoints their islands talk to.
 pub fn routes() -> Router {
     Router::new()
@@ -247,7 +275,7 @@ fn search_frames() -> Vec<(&'static str, String)> {
                     "provider": "royalroad", "ext_id": "50915",
                     "url": "https://www.royalroad.com/fiction/50915",
                     "title": "A Fire Endless", "author": "Sara Horn",
-                    "cover_url": COVER, "kind": "text",
+                    "cover_url": COVERS[0], "kind": "text",
                     "description": "The mountain keeps its own calendar..."
                 }
             ],
@@ -265,7 +293,7 @@ fn search_frames() -> Vec<(&'static str, String)> {
                     "provider": "noveldex", "ext_id": "a-fire-endless",
                     "url": "https://noveldex.com/novel/a-fire-endless",
                     "title": "A Fire Endless (Novel)", "author": "Sara Horn",
-                    "cover_url": COVER, "kind": "text",
+                    "cover_url": COVERS[2], "kind": "text",
                     "description": "The translated edition, 213 chapters."
                 }
             ],
@@ -289,7 +317,7 @@ fn search_frames() -> Vec<(&'static str, String)> {
                 {
                     "title": "A Fire Endless",
                     "author": "Sara Horn",
-                    "cover_url": COVER,
+                    "cover_url": COVERS[0],
                     "kind": "text",
                     "sources": [
                         { "provider": "royalroad", "ext_id": "50915", "url": "https://www.royalroad.com/fiction/50915" },
@@ -319,7 +347,7 @@ fn search_frames() -> Vec<(&'static str, String)> {
                 {
                     "title": "Kaiju No. 8",
                     "author": "Naoya Matsumoto",
-                    "cover_url": COVER,
+                    "cover_url": COVERS[1],
                     "kind": "comic",
                     "sources": [
                         { "provider": "mangadex", "ext_id": "kaiju-8", "url": "https://mangadex.org/title/kaiju-8" }

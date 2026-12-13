@@ -579,7 +579,8 @@ pub fn admin_section_shell(
 }
 
 /// The masthead band of the machinery: heading, fact line, the double rule,
-/// and the contents of the issue.
+/// and the page's sections as the world's text tabs — the current one in
+/// ink with the underline, the rest as links.
 #[must_use]
 fn admin_head(current: Option<AdminSection>) -> Markup {
     html! {
@@ -587,14 +588,11 @@ fn admin_head(current: Option<AdminSection>) -> Markup {
             h1.admin-head__title { "Admin" }
             p.admin-head__meta { "The machinery under the issue — what polls, what runs, what is kept, who gets in." }
             div.masthead__rule aria-hidden="true" {}
-            nav.admin-contents aria-label="Sections of the admin page" {
+            nav.admin-contents.tabs aria-label="Sections of the admin page" {
                 @for section in AdminSection::ALL {
-                    @if Some(section) == current {
-                        span.admin-contents__here aria-current="page" { (section.title()) }
-                    } @else {
-                        a.admin-contents__link href=(format!("/admin/{}", section.key())) {
-                            (section.title())
-                        }
+                    a.tab href=(format!("/admin/{}", section.key()))
+                        aria-current=[(Some(section) == current).then_some("page")] {
+                        (section.title())
                     }
                 }
             }

@@ -381,8 +381,12 @@ async fn a_comic_chapter_hands_over_and_the_comic_opens() {
         "dimensions reserved"
     );
     assert!(
-        page.contains("not downloaded"),
-        "the sixth page is a placeholder"
+        page.contains("comic-page__slot") && page.contains("Not downloaded yet."),
+        "the sixth page keeps a box that says so"
+    );
+    assert!(
+        page.contains("data-comic-fetch disabled"),
+        "its way in is there, inert until the island runs"
     );
     assert!(
         page.contains("1 / 6"),

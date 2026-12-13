@@ -8,6 +8,7 @@ import { toastRegionIsland } from '../islands/toast-region';
 import { initThemeSwitcher } from './theme';
 import { initShortcuts } from './shortcuts';
 import { initShell } from './shell';
+import { initDots } from './dots';
 
 export type IslandEntry = readonly [string, IslandFactory];
 
@@ -33,6 +34,7 @@ export function boot(opts: BootOptions = {}): void {
     initThemeSwitcher();
     initShortcuts();
     initShell();
+    initDots();
   }
 
   const names = new Set(entries.map(([name]) => name));

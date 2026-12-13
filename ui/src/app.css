@@ -893,7 +893,8 @@
     color: var(--ink);
   }
 
-  .tab[aria-selected="true"] {
+  .tab[aria-selected="true"],
+  .tab[aria-current="page"] {
     color: var(--ink);
     border-bottom-color: var(--ink);
   }
@@ -1791,6 +1792,12 @@
     padding: 0 6px;
   }
 
+  /* A dot a wrap left at the end of its line is not drawn (the runtime
+   * marks it); it keeps its place, so the line does not re-break. */
+  .fact__sep[data-line-end] {
+    visibility: hidden;
+  }
+
   /* The size of a part is the first fact the phone does without, so a fact
    * line holds to two lines. It takes its separator with it. */
   @media (width < 64rem) {
@@ -2311,10 +2318,12 @@
     padding: 12px 12px 96px;
   }
 
+  /* The same step as the text reader's title: both reading pages state
+   * their thesis at one scale. */
   .comic-body__title {
-    font-size: var(--text-22);
+    font-size: var(--text-30);
     font-weight: 700;
-    margin: 0 0 1.4em;
+    margin: 0 0 0.9em;
   }
 
   .comic-strip {
@@ -2335,23 +2344,32 @@
     height: auto;
   }
 
-  .comic-page__ph {
+  /* A page that is not downloaded yet keeps its place in the strip as a
+   * band that says so, with the way to fetch it in reach: not a blank the
+   * height of a page with a caption at its foot. */
+  .comic-page__slot {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 14px;
+    box-sizing: border-box;
     width: 100%;
-    height: auto;
+    min-width: 240px;
+    padding: 14px 16px;
+    border: 1px dashed var(--rule);
     background: var(--fill);
-    border: 1px solid var(--rule-faint);
-    border-radius: var(--radius-ctl);
+    text-align: left;
   }
 
-  .comic-page__ph:not([width]) {
-    aspect-ratio: 2 / 3;
+  .comic-page__slot-no {
+    font-size: var(--text-15);
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
   }
 
-  .comic-page__note {
-    margin-top: 6px;
+  .comic-page__slot-text {
     font-size: var(--text-13);
     color: var(--ink-2);
-    font-variant-numeric: tabular-nums;
   }
 
   .comic-empty {
@@ -2392,10 +2410,8 @@
     margin-inline: auto;
   }
 
-  .comic-root[data-cmode="p"] .comic-page__ph,
-  .comic-root[data-cmode="r"] .comic-page__ph {
-    max-height: calc(100dvh - 120px);
-    width: auto;
+  .comic-root[data-cmode="p"] .comic-page__slot,
+  .comic-root[data-cmode="r"] .comic-page__slot {
     margin-inline: auto;
   }
 
@@ -3516,6 +3532,18 @@
     min-width: 0;
   }
 
+  /* The mark of the unofficial path, beside its field's label. */
+  .syn-field__tag {
+    margin-left: 8px;
+    padding: 0 6px;
+    border: 1px solid var(--rule);
+    color: var(--ink-2);
+    font-size: var(--text-13);
+    font-weight: 500;
+    line-height: 1.5;
+    white-space: nowrap;
+  }
+
   .syn-field__control .input {
     width: 100%;
   }
@@ -3630,16 +3658,17 @@
       width: 100%;
     }
 
+    /* The input and its Save share a line: a ruled control beside the
+     * field, not a full-width button under it. */
     .syn-field__control {
-      flex: 1 1 100%;
+      flex: 1 1 0;
     }
 
     .syn-field__actions {
-      flex: 1 1 100%;
+      flex: none;
     }
 
     .syn-field__actions .btn {
-      flex: 1 1 auto;
       min-height: 44px;
     }
 
@@ -3732,26 +3761,11 @@
     margin-top: 14px;
   }
 
+  /* The page's sections, in the tabs' grammar over the band's own spacing. */
   .admin-contents {
-    display: flex;
-    flex-wrap: wrap;
     gap: 4px 16px;
-    padding: 12px 0 4px;
-    font-size: var(--text-13);
-  }
-
-  .admin-contents__link {
-    color: var(--ink-2);
-    transition: color 120ms ease-out;
-  }
-
-  .admin-contents__link:hover {
-    color: var(--ink);
-  }
-
-  .admin-contents__here {
-    color: var(--blue);
-    font-weight: 600;
+    padding: 8px 0 0;
+    margin-bottom: 4px;
   }
 
   .admin-roll {
@@ -3761,6 +3775,21 @@
   @media (width < 64rem) {
     .admin-roll {
       padding: 2px 16px 48px;
+    }
+
+    /* The seven sections cannot fit one line on a phone: the row scrolls as
+     * one line instead of wrapping into three, and the shell brings the
+     * current tab into view. A tab keeps its name on one line. */
+    .admin-contents {
+      flex-wrap: nowrap;
+      gap: 0 16px;
+      overflow-x: auto;
+      scrollbar-width: thin;
+    }
+
+    .admin-contents .tab {
+      flex: none;
+      white-space: nowrap;
     }
   }
 

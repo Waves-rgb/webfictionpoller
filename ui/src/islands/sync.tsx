@@ -345,18 +345,31 @@ async function disconnect(id: number): Promise<void> {
 
 // ------------------------------------------------------------------ view --
 
+/** A field's label; the session cookie's carries the mark of the
+ * unofficial path, the one the official API does not offer. */
+function FieldLabel({ label, unofficial }: { label: string; unofficial: boolean }): preact.VNode {
+  return (
+    <span class="syn-field__label">
+      {label}
+      {unofficial && <span class="syn-field__tag">unofficial</span>}
+    </span>
+  );
+}
+
 function AppField({ field, label, blind }: { field: string; label: string; blind: boolean }): preact.VNode | null {
   const data = model.value;
   if (data === null) return null;
   const { app } = data;
   const busy = saving.value === field;
+  // Said before the branches below narrow the field.
+  const unofficial = field === 'session_cookie';
   const error = fieldErrors.value[field];
   if (field === 'client_id') {
     if (app.locked.clientId) {
       return (
         <>
           <div class="syn-field syn-field--locked">
-            <span class="syn-field__label">{label}</span>
+            <FieldLabel label={label} unofficial={unofficial} />
             <span class="syn-field__control">
               <span class="syn-fact-value">{app.clientId ?? 'not set'}</span>
             </span>
@@ -369,7 +382,7 @@ function AppField({ field, label, blind }: { field: string; label: string; blind
     return (
       <>
         <form class="syn-field" data-syn-field={field} onSubmit={onFieldSubmit} aria-label={`Set the ${label}`}>
-          <span class="syn-field__label">{label}</span>
+          <FieldLabel label={label} unofficial={unofficial} />
           <span class="syn-field__control">
             <input
               class="input"
@@ -399,7 +412,7 @@ function AppField({ field, label, blind }: { field: string; label: string; blind
     return (
       <>
         <div class="syn-field syn-field--locked">
-          <span class="syn-field__label">{label}</span>
+          <FieldLabel label={label} unofficial={unofficial} />
           <span class="syn-field__control">
             <span class="syn-fact-value">{isSet ? 'set' : 'not set'}</span>
           </span>
@@ -412,7 +425,7 @@ function AppField({ field, label, blind }: { field: string; label: string; blind
   return (
     <>
       <form class="syn-field" data-syn-field={field} onSubmit={onFieldSubmit} aria-label={`Set the ${label}`}>
-        <span class="syn-field__label">{label}</span>
+        <FieldLabel label={label} unofficial={unofficial} />
         <span class="syn-field__control">
           {blind ? (
             <input

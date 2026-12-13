@@ -32,44 +32,44 @@
    "hash": "8448e232fd"
   },
   "app.js": {
-   "path": "app.b711405f25.js",
-   "bytes": 7546,
-   "hash": "b711405f25",
-   "brotli": "app.b711405f25.js.br",
-   "zstd": "app.b711405f25.js.zst",
-   "integrity": "sha384-fh2VU7UVJnUgKq1Zo/xhIL8Ycl7liAyfTIkR1jIFC2/P/Lpa1pGIkp4E8n+WBt+n"
+   "path": "app.0f569f9cdf.js",
+   "bytes": 8508,
+   "hash": "0f569f9cdf",
+   "brotli": "app.0f569f9cdf.js.br",
+   "zstd": "app.0f569f9cdf.js.zst",
+   "integrity": "sha384-F7gUS3lOoB5rEmOGamInOVEunwfMtMl3rYTM48H+wfEbeJpcC1XzzKz+0wRLTXec"
   },
   "demo.js": {
-   "path": "demo.5956a246bb.js",
-   "bytes": 134542,
-   "hash": "5956a246bb",
-   "brotli": "demo.5956a246bb.js.br",
-   "zstd": "demo.5956a246bb.js.zst",
-   "integrity": "sha384-PNcLzkt93Cazif8Nz1YNEPYwI4ZVtWcoyEYLWPhP+YAI0dVO8z7qC0vkacXigbzP"
+   "path": "demo.48aeba84e9.js",
+   "bytes": 135922,
+   "hash": "48aeba84e9",
+   "brotli": "demo.48aeba84e9.js.br",
+   "zstd": "demo.48aeba84e9.js.zst",
+   "integrity": "sha384-KREx+0+c7viApIqdhB7JK9u8u8IVNsvNRWekCnF80A2vzOFqPKG2ZMWyGpbrDSRs"
   },
   "gate.js": {
-   "path": "gate.b556fc98b0.js",
-   "bytes": 9777,
-   "hash": "b556fc98b0",
-   "brotli": "gate.b556fc98b0.js.br",
-   "zstd": "gate.b556fc98b0.js.zst",
-   "integrity": "sha384-x5Gl+Y73P10yiTM/g2Uw3WIpk9kA/e0LO22+cJiotwb9RKHO3LhcaDxw2nonjelT"
+   "path": "gate.7030c057c6.js",
+   "bytes": 10739,
+   "hash": "7030c057c6",
+   "brotli": "gate.7030c057c6.js.br",
+   "zstd": "gate.7030c057c6.js.zst",
+   "integrity": "sha384-u1DnCZVgbgZ7v2Qe4nDF2I72vrJ30OX53bAC+uCeR+UwO7CjjFoB/K1+vyDMPLOF"
   },
   "admin.js": {
-   "path": "admin.057b61a5d8.js",
-   "bytes": 58010,
-   "hash": "057b61a5d8",
-   "brotli": "admin.057b61a5d8.js.br",
-   "zstd": "admin.057b61a5d8.js.zst",
-   "integrity": "sha384-kO7CL1WUTMKbY5zR3fY2HjFKxeOLj+qDG77NJPJndIkz5FIdbyipvs3L7qfEDpA2"
+   "path": "admin.ac706f3e34.js",
+   "bytes": 58972,
+   "hash": "ac706f3e34",
+   "brotli": "admin.ac706f3e34.js.br",
+   "zstd": "admin.ac706f3e34.js.zst",
+   "integrity": "sha384-faaYl0uCTlIhHHqiwPyaZ1z5zb7Al622qJxnzduxLycccan/T3hHRc6w/iUjt8Ye"
   },
   "app.css": {
-   "path": "app.717850b53e.css",
-   "bytes": 62197,
-   "hash": "717850b53e",
-   "brotli": "app.717850b53e.css.br",
-   "zstd": "app.717850b53e.css.zst",
-   "integrity": "sha384-PbancP6YDuXwB3otPWAvIy1TuFK4QIFdLaVLv7CAAaCJjvB8HJu5oBW848jOh5wI"
+   "path": "app.56c13054d4.css",
+   "bytes": 62408,
+   "hash": "56c13054d4",
+   "brotli": "app.56c13054d4.css.br",
+   "zstd": "app.56c13054d4.css.zst",
+   "integrity": "sha384-3yN4m8TNj85eeDFAcmIab0ZEYhNnYh1NjfOegsx/HusrwhP3Ns6ZbL3wvtca2c1r"
   },
   "sw.js": {
    "path": "sw.js",
