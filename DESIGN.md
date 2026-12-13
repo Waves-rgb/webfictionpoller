@@ -180,7 +180,7 @@ The world refuses the tracker dashboard (summary tiles, cover cards, unread badg
 **Key Characteristics:**
 
 - Flat paper: no shadows, no gradients, no cards, no pills; depth is tonal (rail, fill, washes) and structural (rules).
-- One loud red, reserved for part-number plates (and the reader's progress bar); everything else is ink, rule, or a state colour worn as text and a 10px square.
+- One loud red, reserved for part-number plates; everything else is ink, rule, or a state colour worn as text and a 10px square.
 - Archivo everywhere; Archivo Black only for the wordmark and the issue number.
 - A six-step type scale — 13 / 15 / 17 / 22 / 30 / 40 px — and tabular numerals for every figure.
 - Standard web controls only; the world never supplies the layout, the navigation model or the controls.
@@ -213,7 +213,7 @@ Each built-in source owns one lead colour, fixed across both renditions and each
 
 ### Named Rules
 
-**The One Loud Red Rule.** Plate red fills part-number plates and nothing else gets a saturated fill: state colours are worn as text and a 10px square, notices and dialogs are paper bordered by rules, and the only other red on any page is the reader's progress bar.
+**The One Loud Red Rule.** Plate red fills part-number plates and nothing else gets a saturated fill: state colours are worn as text and a 10px square, notices and dialogs are paper bordered by rules, and the reader's progress bar is a line of ink like every other rule.
 
 **The Ink Inverts Rule.** The primary action of a view is filled with ink on the ground (hover mixes 86% ink / 14% ground) — there is no accent-coloured button in this world.
 
