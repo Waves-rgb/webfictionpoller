@@ -106,10 +106,7 @@ fn image_keys(html: &str) -> Vec<String> {
     let mut rest = html;
     while let Some(pos) = rest.find("/img/") {
         let after = &rest[pos + "/img/".len()..];
-        let key: String = after
-            .chars()
-            .take_while(char::is_ascii_hexdigit)
-            .collect();
+        let key: String = after.chars().take_while(char::is_ascii_hexdigit).collect();
         if !key.is_empty() && !keys.contains(&key) {
             keys.push(key);
         }
@@ -162,17 +159,17 @@ async fn reader_view(
     );
     let (prev, next) = match (prev, next) {
         (Ok(prev), Ok(next)) => (
-            prev.and_then(|c| neighbour(&c, |id| format!("/read/{id}"))),
-            next.and_then(|c| neighbour(&c, |id| format!("/read/{id}"))),
+            prev.map(|c| neighbour(&c, |id| format!("/read/{id}"))),
+            next.map(|c| neighbour(&c, |id| format!("/read/{id}"))),
         ),
-        (Err(err), _) | (_, Err(err)) => return wrong(err.to_string()),
+        (Err(err), _) | (_, Err(err)) => return wrong(&err.to_string()),
     };
 
     let stored = match chapter.content_key.as_deref() {
         Some(key) => match pages.web.blobs.get(key) {
             Ok(Some(bytes)) => Some(String::from_utf8_lossy(&bytes).into_owned()),
             Ok(None) => None,
-            Err(err) => return wrong(err.to_string()),
+            Err(err) => return wrong(&err.to_string()),
         },
         None => None,
     };

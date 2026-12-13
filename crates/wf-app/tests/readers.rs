@@ -504,7 +504,7 @@ async fn the_legacy_scroll_offset_travels_to_the_island() {
         .expect("the chapter");
     let chapter = chapter_of(&app, source, 99).await;
     let (_, _, page) = send(&app, get_as(&format!("/read/{}", chapter.0), &cookie)).await;
-    assert_eq!(page.contains("\"legacyPx\":14738.5"), true, "{page}");
+    assert!(page.contains("\"legacyPx\":14738.5"), "{page}");
     app.store.close().await;
 }
 
