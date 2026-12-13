@@ -67,6 +67,7 @@ pub async fn app() -> TestApp {
         jobs: Some(jobs.clone()),
         search: Some(search.clone()),
         content: Some(content.clone()),
+        sink: None,
     };
     let state = WebState::build_with(
         store,

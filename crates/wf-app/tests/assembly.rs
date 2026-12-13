@@ -374,6 +374,9 @@ async fn the_issue_is_shown_and_changed_through_its_page() {
     assert_eq!(data["preview"], false);
     assert_eq!(data["endpoints"]["confirm"], "/inbox/read");
     assert_eq!(data["endpoints"]["check"], "/api/v2/poll");
+    // The island reads the issue again whole, and follows the stream.
+    assert_eq!(data["endpoints"]["data"], "/inbox/data");
+    assert_eq!(data["endpoints"]["events"], "/api/v2/events");
     assert_eq!(data["issue"]["unread"], 2);
 
     // A change without the token is refused; with it, it is made.
@@ -395,6 +398,14 @@ async fn the_issue_is_shown_and_changed_through_its_page() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body, r#"{"changed":2,"ok":true}"#);
+    // The change is on the stream, for the issue open in another tab.
+    assert!(
+        announced(&app, |event| {
+            event.kind == wf_core::events::EventKind::ProgressChanged && event.work_id == Some(work)
+        })
+        .await,
+        "the progress change was not announced"
+    );
     let (status, _, page) = send(&app, get_as("/", &cookie)).await;
     assert_eq!(status, StatusCode::OK);
     assert!(page.contains("Nothing new."), "filed out: {page}");
@@ -412,6 +423,70 @@ async fn the_issue_is_shown_and_changed_through_its_page() {
     assert_eq!(status, StatusCode::OK);
     assert!(data.contains("\"unread\":1"), "{data}");
     app.store.close().await;
+}
+
+/// A change of progress made through the API is announced on the stream
+/// with the chapter it concerns.
+#[tokio::test]
+async fn a_progress_change_made_through_the_api_is_announced() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let (app, cookie) = owners_browser(dir.path()).await;
+    let work = seed(&app, 2).await;
+    let (status, _, page) = send(&app, get_as("/", &cookie)).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    let csrf = csrf_of(&page);
+
+    let source = app
+        .store
+        .sources()
+        .list_for_work(work)
+        .await
+        .expect("the sources")
+        .into_iter()
+        .find(|source| source.is_primary)
+        .expect("a primary source");
+    let chapter = app
+        .store
+        .chapters()
+        .list_for_source(source.id)
+        .await
+        .expect("the chapters")
+        .into_iter()
+        .find(|chapter| chapter.read_at.is_none())
+        .expect("an unread chapter");
+    let (status, _, body) = send(
+        &app,
+        post_json_as(
+            &format!("/api/v2/chapters/{}/read", chapter.id.0),
+            &cookie,
+            Some(&csrf),
+            "{}",
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        announced(&app, |event| {
+            event.kind == wf_core::events::EventKind::ProgressChanged
+                && event.chapter_id == Some(chapter.id)
+                && event.work_id == Some(work)
+                && event.data["read"] == true
+        })
+        .await,
+        "the API's progress change was not announced"
+    );
+    app.store.close().await;
+}
+
+/// Whether a recorded event of the application's stream passes `test`.
+async fn announced(app: &App, test: impl Fn(&wf_store::EventRecord) -> bool) -> bool {
+    app.store
+        .events()
+        .after(0, 100)
+        .await
+        .expect("the events")
+        .iter()
+        .any(test)
 }
 
 #[tokio::test]

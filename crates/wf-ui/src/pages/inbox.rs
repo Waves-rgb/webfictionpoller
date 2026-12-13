@@ -362,6 +362,7 @@ impl InboxVm {
                 "check": "/api/demo/check",
                 "events": "/api/demo/events",
                 "retrySource": "/api/demo/confirm",
+                "data": serde_json::Value::Null,
             })
         } else {
             serde_json::json!({
@@ -369,6 +370,7 @@ impl InboxVm {
                 "check": "/api/v2/poll",
                 "events": "/api/v2/events",
                 "retrySource": "/inbox/retry-source",
+                "data": "/inbox/data",
             })
         };
         let payload = serde_json::json!({

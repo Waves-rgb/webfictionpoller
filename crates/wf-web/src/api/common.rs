@@ -167,6 +167,40 @@ pub fn found_or_404<T>(value: Option<T>, what: &str, id: impl std::fmt::Display)
     value.ok_or_else(|| wf_core::Error::NotFound(format!("{what} {id}")))
 }
 
+/// Says on the event stream that a chapter's reading progress changed, for
+/// the pages that show it: the Inbox open in another tab, the Work page.
+/// The change is saved by the time this runs, so a stream that is not
+/// there, or one that fails, changes nothing and is logged.
+pub async fn announce_progress(
+    state: &WebState,
+    chapter: &wf_store::Chapter,
+    progress: f64,
+    read: bool,
+) {
+    let Some(sink) = state.ports.sink.clone() else {
+        return;
+    };
+    let work = state
+        .store
+        .sources()
+        .work_of(chapter.source_id)
+        .await
+        .ok()
+        .map(wf_core::ids::WorkId);
+    let mut event = wf_core::events::Event::new(
+        wf_core::events::EventKind::ProgressChanged,
+        serde_json::json!({ "read": read, "progress": progress }),
+    )
+    .source(chapter.source_id)
+    .chapter(chapter.id);
+    if let Some(work) = work {
+        event = event.work(work);
+    }
+    if let Err(err) = sink.publish(event).await {
+        tracing::debug!(error = %err, "a progress change was not announced");
+    }
+}
+
 /// JSON body of a plain `{ "ok": true }` reply.
 #[must_use]
 pub fn ok_json() -> Value {

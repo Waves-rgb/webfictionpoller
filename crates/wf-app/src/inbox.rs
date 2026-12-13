@@ -381,6 +381,8 @@ pub async fn load(store: &Store, registry: &Registry, now: i64) -> Result<InboxV
 /// What [`set_read`] changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReadChange {
+    /// The serial the chapters belong to.
+    pub work_id: WorkId,
     /// Chapters that changed.
     pub chapters: usize,
 }
@@ -422,7 +424,7 @@ pub async fn set_read(store: &Store, id: &str, read: bool, now: Timestamp) -> Re
     if !changed.is_empty() {
         store.progress().mark_read_many(&changed, now).await?;
     }
-    Ok(ReadChange { chapters })
+    Ok(ReadChange { work_id, chapters })
 }
 
 /// Brings a serial's newest read chapter back as unread. A serial with
@@ -435,7 +437,10 @@ async fn bring_back(store: &Store, work_id: WorkId, now: Timestamp) -> Result<Re
         .into_iter()
         .find(|source| source.is_primary)
     else {
-        return Ok(ReadChange { chapters: 0 });
+        return Ok(ReadChange {
+            work_id,
+            chapters: 0,
+        });
     };
     let chapters = store.chapters().list_for_source(source.id).await?;
     let Some(back) = chapters
@@ -444,10 +449,16 @@ async fn bring_back(store: &Store, work_id: WorkId, now: Timestamp) -> Result<Re
         .max_by_key(|chapter| chapter.ord)
         .or_else(|| chapters.iter().max_by_key(|chapter| chapter.ord))
     else {
-        return Ok(ReadChange { chapters: 0 });
+        return Ok(ReadChange {
+            work_id,
+            chapters: 0,
+        });
     };
     store.progress().mark_unread(back.id, now).await?;
-    Ok(ReadChange { chapters: 1 })
+    Ok(ReadChange {
+        work_id,
+        chapters: 1,
+    })
 }
 
 /// Asks every enabled source of `provider` to check now. Answers how many

@@ -127,6 +127,15 @@ pub trait EventStream: Send + Sync + 'static {
     async fn latest_seq(&self) -> Result<i64>;
 }
 
+/// Recording what happened, so every event stream hears it (`wf-app`
+/// implements this over the event bus; tests leave it out).
+#[async_trait]
+pub trait EventSink: Send + Sync + 'static {
+    /// Records the event and broadcasts it. The change it reports has
+    /// already been made by the time this runs.
+    async fn publish(&self, event: wf_core::events::Event) -> Result<()>;
+}
+
 /// A job to enqueue through [`JobControl`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct JobRequest {
@@ -377,6 +386,8 @@ pub struct Ports {
     pub search: Option<std::sync::Arc<dyn Search>>,
     /// On-demand chapter content for uncached reads and downloads.
     pub content: Option<std::sync::Arc<dyn ContentOnDemand>>,
+    /// Where a route says what it changed, for the streams to hear.
+    pub sink: Option<std::sync::Arc<dyn EventSink>>,
 }
 
 impl std::fmt::Debug for Ports {
@@ -386,6 +397,7 @@ impl std::fmt::Debug for Ports {
             .field("jobs", &self.jobs.is_some())
             .field("search", &self.search.is_some())
             .field("content", &self.content.is_some())
+            .field("sink", &self.sink.is_some())
             .finish()
     }
 }

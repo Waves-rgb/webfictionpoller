@@ -252,7 +252,7 @@ pub async fn mark_read(
     State(state): State<Arc<WebState>>,
     Path(id): Path<i64>,
 ) -> Result<Response, ApiError> {
-    chapter_or_404(&state, ChapterId(id))
+    let chapter = chapter_or_404(&state, ChapterId(id))
         .await
         .map_err(ApiError::from)?;
     state
@@ -261,6 +261,7 @@ pub async fn mark_read(
         .mark_read(ChapterId(id), common::now())
         .await
         .map_err(ApiError::from)?;
+    common::announce_progress(&state, &chapter, 1.0, true).await;
     Ok((StatusCode::OK, Json(common::ok_json())).into_response())
 }
 
@@ -269,7 +270,7 @@ pub async fn mark_unread(
     State(state): State<Arc<WebState>>,
     Path(id): Path<i64>,
 ) -> Result<Response, ApiError> {
-    chapter_or_404(&state, ChapterId(id))
+    let chapter = chapter_or_404(&state, ChapterId(id))
         .await
         .map_err(ApiError::from)?;
     state
@@ -278,6 +279,7 @@ pub async fn mark_unread(
         .mark_unread(ChapterId(id), common::now())
         .await
         .map_err(ApiError::from)?;
+    common::announce_progress(&state, &chapter, 0.0, false).await;
     Ok((StatusCode::OK, Json(common::ok_json())).into_response())
 }
 
@@ -298,7 +300,7 @@ pub async fn set_progress(
     if !(0.0..=1.0).contains(&body.progress) {
         return Err(ApiError::invalid_input("progress must be within 0..1"));
     }
-    chapter_or_404(&state, ChapterId(id))
+    let chapter = chapter_or_404(&state, ChapterId(id))
         .await
         .map_err(ApiError::from)?;
     state
@@ -313,6 +315,7 @@ pub async fn set_progress(
         )
         .await
         .map_err(ApiError::from)?;
+    common::announce_progress(&state, &chapter, body.progress, body.progress >= 1.0).await;
     Ok((
         StatusCode::OK,
         Json(json!({ "ok": true, "progress": body.progress })),

@@ -10,6 +10,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
+use wf_core::events::{Event, EventKind};
 use wf_core::time::Timestamp;
 use wf_ui::pages::{InboxQuery, inbox_layout};
 
@@ -87,9 +88,32 @@ async fn inbox_read(
     _auth: SignedIn,
     Json(body): Json<ReadBody>,
 ) -> Response {
-    match inbox::set_read(&pages.web.store, &body.id, body.read, Timestamp::now()).await {
-        Ok(change) => json_ok(serde_json::json!({ "ok": true, "changed": change.chapters })),
+    let read = body.read;
+    match inbox::set_read(&pages.web.store, &body.id, read, Timestamp::now()).await {
+        Ok(change) => {
+            announce(&pages.sync, change.work_id, read, change.chapters).await;
+            json_ok(serde_json::json!({ "ok": true, "changed": change.chapters }))
+        }
         Err(err) => json_err(err),
+    }
+}
+
+/// Says on the event stream that the serial's progress changed, so the issue
+/// open in another tab follows it. The change is saved by then: a stream
+/// that fails changes nothing.
+async fn announce(
+    sync: &wf_sync::Sync,
+    work_id: wf_core::ids::WorkId,
+    read: bool,
+    chapters: usize,
+) {
+    let event = Event::new(
+        EventKind::ProgressChanged,
+        serde_json::json!({ "read": read, "chapters": chapters }),
+    )
+    .work(work_id);
+    if let Err(err) = sync.bus().publish(event).await {
+        tracing::debug!(error = %err, "a progress change was not announced");
     }
 }
 

@@ -1,14 +1,14 @@
 /** The Inbox island: it owns the roll after mount — day groups, filters
  * reflected in the URL, optimistic mark read/unread with undo and rollback,
- * the bulk mark-all-read flow, the degraded-source retry, live SSE arrivals
- * and the demo check loop. Its rendering matches the server's markup: same
- * classes, same shape, so taking over is invisible.
+ * the bulk mark-all-read flow, the degraded-source retry, the issue following
+ * the event stream and the demo check loop. Its rendering matches the
+ * server's markup: same classes, same shape, so taking over is invisible.
  */
 
 import { render } from 'preact';
 import { signal } from '@preact/signals';
 import { run } from '../runtime/action';
-import { post } from '../runtime/api';
+import { get, post } from '../runtime/api';
 import { dismissToast, toast, toastError } from '../runtime/toast';
 import { subscribe } from '../runtime/sse';
 import { prefersReducedMotion } from '../runtime/media';
@@ -62,6 +62,8 @@ interface Endpoints {
   check: string;
   events: string;
   retrySource: string;
+  /** Where the issue is read again whole; `null` in the preview. */
+  data: string | null;
 }
 
 interface InboxData {
@@ -82,6 +84,19 @@ interface Filters {
 
 const FILE_OUT_MS = 190;
 
+/** The event stream's real kinds (`wf_core::events::EventKind`), by how soon
+ * the issue has to be read again after one: a chapter, the library or a
+ * progress change moves the roll; a poll or an account sync is machinery. */
+const LIVE_FAST = ['chapters_added', 'library_changed', 'progress_changed'] as const;
+const LIVE_SLOW = ['source_polled', 'sync_changed'] as const;
+/** A run of changes (one poll finding five chapters) is answered once. */
+const LIVE_FAST_MS = 400;
+/** Sweeps emit a poll event every second or so; the issue follows them at
+ * most this often. */
+const LIVE_SLOW_MS = 15000;
+/** Back after this long, the issue is read again: the stream may have slept. */
+const LIVE_VISIBLE_MS = 60000;
+
 const model = signal<InboxData | null>(null);
 const filters = signal<Filters>({ q: '', source: 'all', unread: false, sort: 'newest' });
 const pending = signal<ReadonlySet<string>>(new Set());
@@ -92,6 +107,14 @@ const arrived = signal<string>('');
 let removed: ReadonlyArray<{ group: string; index: number; row: RowData }> = [];
 /** The demo check loop owns its busy state. */
 let checking = false;
+/** Rows mid-file-out: the issue is not read again whole until they have gone. */
+let filing = 0;
+/** The issue went stale while one of the owner's changes was in flight. */
+let liveStale = false;
+let fastTimer: number | undefined;
+let slowTimer: number | undefined;
+/** When the issue was last read again; 0 until then. */
+let lastLiveAt = 0;
 /** The roll's mount point, for finding the masthead its page was rendered under. */
 let rollRoot: Element | null = null;
 /** The refusal slip of each row whose change failed, so that the row's
@@ -181,26 +204,46 @@ export const inboxIsland: IslandFactory = (root, data) => {
   form?.addEventListener('change', onChange);
   form?.addEventListener('input', onInput);
 
+  // The stream has two faces. The preview's sends whole rows as `arrival`;
+  // the application's sends what happened (a chapter was added, progress
+  // changed, a source answered), and the issue is read again after it.
   const openEvents = (): (() => void) | null => {
     const current = model.value;
     if (current === null) return null;
+    const live = current.endpoints.data !== null;
     return subscribe(
       current.endpoints.events,
       {
         onMessage: (message) => {
-          if (message.event !== 'arrival') return;
-          try {
-            const row = JSON.parse(message.data) as RowData;
-            fileInArrival(row);
-          } catch {
-            // A malformed arrival is ignored; the next check will catch up.
+          if (message.event === 'arrival') {
+            try {
+              const row = JSON.parse(message.data) as RowData;
+              fileInArrival(row);
+            } catch {
+              // A malformed arrival is ignored; the next check will catch up.
+            }
+            return;
           }
+          if (!live) return;
+          if ((LIVE_FAST as readonly string[]).includes(message.event)) scheduleLive('fast');
+          else if ((LIVE_SLOW as readonly string[]).includes(message.event)) scheduleLive('slow');
+        },
+        onDown: () => {
+          // What passed while the stream was down is caught up when it is back.
+          if (live) liveStale = true;
         },
       },
-      { events: ['arrival', 'tick'] },
+      { events: ['arrival', 'tick', ...LIVE_FAST, ...LIVE_SLOW], replayParam: 'after' },
     );
   };
   let closeEvents = openEvents();
+
+  const onVisible = (): void => {
+    if (document.visibilityState !== 'visible') return;
+    if ((model.value?.endpoints.data ?? null) === null) return;
+    if (liveStale || Date.now() - lastLiveAt > LIVE_VISIBLE_MS) scheduleLive('fast');
+  };
+  document.addEventListener('visibilitychange', onVisible);
 
   const release =
     held && Number.isFinite(resolveMs) && resolveMs > 0
@@ -214,10 +257,17 @@ export const inboxIsland: IslandFactory = (root, data) => {
 
   return () => {
     document.removeEventListener('click', onClick);
+    document.removeEventListener('visibilitychange', onVisible);
     form?.removeEventListener('submit', onSubmit);
     form?.removeEventListener('change', onChange);
     form?.removeEventListener('input', onInput);
     window.clearTimeout(release);
+    window.clearTimeout(fastTimer);
+    window.clearTimeout(slowTimer);
+    fastTimer = undefined;
+    slowTimer = undefined;
+    liveStale = false;
+    filing = 0;
     closeEvents?.();
     rollRoot = null;
     render(null, root);
@@ -272,6 +322,86 @@ function setPending(id: string, on: boolean): void {
   if (on) next.add(id);
   else next.delete(id);
   pending.value = next;
+  settleLive();
+}
+
+// ------------------------------------------------------------------- live
+
+/** Whether one of the owner's own changes is in flight. The issue is not
+ * read again whole while one is: the server's view would arrive before the
+ * change does, and bring back the row that is being filed out. */
+function quiet(): boolean {
+  return pending.value.size === 0 && filing === 0;
+}
+
+/** A change of the owner's has settled: an issue that went stale while it
+ * was in flight is read now. */
+function settleLive(): void {
+  if (!liveStale || !quiet()) return;
+  liveStale = false;
+  scheduleLive('fast');
+}
+
+function scheduleLive(lane: 'fast' | 'slow'): void {
+  const url = model.value?.endpoints.data ?? null;
+  if (url === null) return;
+  if (!quiet()) {
+    liveStale = true;
+    return;
+  }
+  if (lane === 'fast') {
+    window.clearTimeout(fastTimer);
+    fastTimer = window.setTimeout(() => {
+      fastTimer = undefined;
+      void refreshLive(url);
+    }, LIVE_FAST_MS);
+  } else if (slowTimer === undefined) {
+    slowTimer = window.setTimeout(() => {
+      slowTimer = undefined;
+      void refreshLive(url);
+    }, LIVE_SLOW_MS);
+  }
+}
+
+/** Reads the issue again whole: the server's view is the truth, whatever
+ * happened elsewhere — a poll, another tab, another device. The filters are
+ * the island's and stay; the rows that were not there before are lit. */
+async function refreshLive(url: string): Promise<void> {
+  if (model.value === null) return;
+  if (!quiet()) {
+    liveStale = true;
+    return;
+  }
+  let next: InboxData | null;
+  try {
+    next = (await get<InboxData>(url)).data;
+  } catch {
+    // The issue stays as it is; the next event, or the page coming back,
+    // tries again.
+    liveStale = true;
+    return;
+  }
+  const before = model.value;
+  if (next === null || next.preview || before === null) return;
+  if (!quiet()) {
+    liveStale = true;
+    return;
+  }
+  lastLiveAt = Date.now();
+  const known = new Set<string>();
+  if (before.resume !== null) known.add(before.resume.id);
+  for (const group of before.groups) {
+    for (const row of group.rows) known.add(row.id);
+  }
+  model.value = next;
+  refreshCounts();
+  for (const group of next.groups) {
+    const fresh = group.rows.find((row) => !known.has(row.id));
+    if (fresh !== undefined) {
+      flashArrived(fresh.id);
+      break;
+    }
+  }
 }
 
 function setFailed(id: string, message: string | null): void {
@@ -381,7 +511,9 @@ function flashArrived(id: string): void {
 function fileOut(id: string, after: () => void): void {
   const el = document.querySelector(`[data-row-id="${CSS.escape(id)}"]`);
   const reduced = prefersReducedMotion();
+  filing += 1;
   const remove = (): void => {
+    filing = Math.max(0, filing - 1);
     const current = model.value;
     if (current !== null) {
       if (current.resume !== null && current.resume.id === id) {
@@ -391,6 +523,7 @@ function fileOut(id: string, after: () => void): void {
         model.value = { ...current, resume: null };
         refreshCounts();
         after();
+        settleLive();
         return;
       }
       const groups = current.groups.map((g) => ({ label: g.label, rows: [...g.rows] }));
@@ -409,6 +542,7 @@ function fileOut(id: string, after: () => void): void {
       refreshCounts();
     }
     after();
+    settleLive();
   };
   if (el !== null && !reduced) {
     el.classList.add('irow-wrap--out');
@@ -447,10 +581,13 @@ async function markAllRead(): Promise<void> {
     okToast: false,
     errToast: false,
     confirmed: () => {
+      // The rows file out before the issue may be read again whole.
+      filing += 1;
       for (const id of targets) setPending(id, false);
       const el = document.getElementById('inbox-roll-root');
       const reduced = prefersReducedMotion();
       const clear = (): void => {
+        filing = Math.max(0, filing - 1);
         const next = model.value;
         if (next === null) return;
         const kept = snapshot.map((g) => ({
@@ -485,6 +622,7 @@ async function markAllRead(): Promise<void> {
             },
           ],
         });
+        settleLive();
       };
       if (el !== null && !reduced) {
         for (const id of targets) {

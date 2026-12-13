@@ -23,8 +23,8 @@ use wf_store::{Job, NewJob, Store};
 use wf_sync::{CredentialsSource, EventBus, Sync};
 use wf_web::ports::job_kinds;
 use wf_web::ports::{
-    CardSource, ContentOnDemand, EventStream, JobControl, JobRequest, JobView, Search, SearchCard,
-    SearchEngine, SearchHit, SearchUpdate, TrackedCard,
+    CardSource, ContentOnDemand, EventSink, EventStream, JobControl, JobRequest, JobView, Search,
+    SearchCard, SearchEngine, SearchHit, SearchUpdate, TrackedCard,
 };
 
 /// What metasearch is given besides the engines.
@@ -70,6 +70,13 @@ impl EventStream for RecordedEvents {
 
     async fn latest_seq(&self) -> Result<i64> {
         self.store.events().latest_seq().await
+    }
+}
+
+#[async_trait]
+impl EventSink for RecordedEvents {
+    async fn publish(&self, event: Event) -> Result<()> {
+        self.bus.publish(event).await.map(|_| ())
     }
 }
 
@@ -358,11 +365,13 @@ pub fn ports(
     credentials: Arc<dyn CredentialsSource>,
     search: SearchSettings,
 ) -> wf_web::Ports {
+    let recorded = Arc::new(RecordedEvents::new(
+        sync.store().clone(),
+        sync.bus().clone(),
+    ));
     wf_web::Ports {
-        events: Some(Arc::new(RecordedEvents::new(
-            sync.store().clone(),
-            sync.bus().clone(),
-        ))),
+        events: Some(recorded.clone()),
+        sink: Some(recorded),
         jobs: Some(Arc::new(Queue::new(sync.clone()))),
         search: Some(Arc::new(Metasearch::new(
             sync.registry().clone(),

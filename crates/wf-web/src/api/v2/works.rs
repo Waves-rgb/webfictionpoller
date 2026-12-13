@@ -302,5 +302,6 @@ pub async fn read_through(
         .mark_read_through(chapter.source_id, chapter_id, now)
         .await
         .map_err(ApiError::from)?;
+    common::announce_progress(&state, &chapter, 1.0, true).await;
     Ok((StatusCode::OK, Json(common::ok_json())).into_response())
 }
