@@ -2,9 +2,10 @@
 //! to, with the strict CSP the application serves them under.
 //!
 //! `cargo run -p wf-ui --example preview` serves them on `127.0.0.1:4300`
-//! (`WFP_PREVIEW_ADDR` moves it). An example that shows another surface
-//! merges its own demo routes into [`router`] and calls [`serve`], so every
-//! page is looked at beside the Inbox, under the same policy.
+//! (`WFP_PREVIEW_ADDR` moves it) beside every other surface's demonstration
+//! (`examples/demo`). An example that shows one surface hands its own demo
+//! routes to [`app`] and calls [`serve_or`], so every page is looked at
+//! beside the Inbox, under the same policy.
 //!
 //! Append `?theme=night|day|auto` to a URL to set the theme cookie. On the
 //! Inbox, `?state=loading|empty|all-read` forces a state.
@@ -48,13 +49,40 @@ pub fn router() -> Router {
         ))
 }
 
-/// Serves `router` until the process is stopped.
+/// `extra` (a surface's own pages and demo endpoints) beside the reference
+/// surfaces, all under the policy.
+pub fn app(extra: Router) -> Router {
+    extra.merge(router()).layer(axum::middleware::from_fn(
+        crate::http::content_security_policy,
+    ))
+}
+
+/// Serves `router` on the default address until the process is stopped.
 ///
 /// # Errors
 /// When the address cannot be bound, or serving fails.
 pub async fn serve(router: Router) -> std::io::Result<()> {
-    let addr = addr();
-    let listener = tokio::net::TcpListener::bind(&addr).await?;
+    serve_on(&addr(), router).await
+}
+
+/// Serves `router` on `WFP_PREVIEW_ADDR`, or on `default_addr` when the
+/// environment does not move it.
+///
+/// # Errors
+/// When the address cannot be bound, or serving fails.
+pub async fn serve_or(default_addr: &str, router: Router) -> std::io::Result<()> {
+    serve_on(&addr_or(default_addr), router).await
+}
+
+fn addr_or(default_addr: &str) -> String {
+    std::env::var("WFP_PREVIEW_ADDR")
+        .ok()
+        .filter(|addr| !addr.trim().is_empty())
+        .unwrap_or_else(|| default_addr.to_owned())
+}
+
+async fn serve_on(addr: &str, router: Router) -> std::io::Result<()> {
+    let listener = tokio::net::TcpListener::bind(addr).await?;
     println!("inbox:        http://{addr}/  (also /inbox; ?state=loading|empty|all-read)");
     println!("styleguide:   http://{addr}/styleguide");
     println!("themes:       append ?theme=night|day|auto (sets the cookie)");
@@ -173,7 +201,7 @@ async fn demo_check() -> Response {
             "sizeAt": 3,
             "unread": true,
             "newParts": 1,
-            "readerHref": "/reader-demo",
+            "readerHref": "/read/demo",
             "sourceHref": "https://www.royalroad.com/fiction/21320",
             "resumePct": null,
             "failOnRead": false,

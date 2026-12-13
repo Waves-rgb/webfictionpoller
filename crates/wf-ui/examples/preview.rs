@@ -1,11 +1,20 @@
-//! The preview on `127.0.0.1:4300`: the Inbox, the styleguide and a
-//! reader sample, with the strict CSP the application serves them under.
-//! Append `?theme=night|day|auto` to a URL to set the theme cookie — handy
-//! for screenshots. `?state=loading|empty|all-read` forces an `Inbox` state.
+//! The preview on `127.0.0.1:4300` (`WFP_PREVIEW_ADDR` moves it): every
+//! surface beside the Inbox, with demonstration data, under the strict CSP
+//! the application serves them. Append `?theme=night|day|auto` to a URL to
+//! set the theme cookie.
+
+#[path = "demo/library.rs"]
+mod library;
+#[path = "demo/readers.rs"]
+mod readers;
 
 #[tokio::main]
 async fn main() {
-    if let Err(err) = wf_ui::preview::serve(wf_ui::preview::router()).await {
+    let own = axum::Router::new()
+        .merge(library::routes())
+        .merge(readers::routes());
+    let router = wf_ui::preview::app(own);
+    if let Err(err) = wf_ui::preview::serve(router).await {
         eprintln!("the preview stopped: {err}");
         std::process::exit(1);
     }

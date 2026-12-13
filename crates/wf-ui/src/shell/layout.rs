@@ -179,7 +179,7 @@ mod tests {
                 id: "r",
                 plate: "1",
                 title: "T",
-                reader_href: "/reader-demo",
+                reader_href: "/read/demo",
                 source_href: "https://example.com",
                 lead: SourceLead::RoyalRoad,
                 source_label: "Royal Road",

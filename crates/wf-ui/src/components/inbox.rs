@@ -524,7 +524,7 @@ mod tests {
     fn plate_reads_and_solid() {
         let solid = Plate {
             number: "47",
-            href: "/reader-demo",
+            href: "/read/demo",
             aria: "Open part 47 of Mother of Learning in the reader",
             read: false,
         }
@@ -536,7 +536,7 @@ mod tests {
 
         let read = Plate {
             number: "103",
-            href: "/reader-demo",
+            href: "/read/demo",
             aria: "open",
             read: true,
         }
@@ -632,7 +632,7 @@ mod tests {
             id: "mol",
             plate: "47",
             title: "Mother of Learning",
-            reader_href: "/reader-demo",
+            reader_href: "/read/demo",
             source_href: "https://www.royalroad.com/fic/1",
             lead: SourceLead::RoyalRoad,
             source_label: "Royal Road",
@@ -659,7 +659,7 @@ mod tests {
             id: "w",
             plate: "27.4",
             title: "Worm",
-            reader_href: "/reader-demo",
+            reader_href: "/read/demo",
             source_href: "https://example.com",
             lead: SourceLead::SpaceBattles,
             source_label: "SpaceBattles",
@@ -682,7 +682,7 @@ mod tests {
             id: "x",
             plate: "1",
             title: "T",
-            reader_href: "/reader-demo",
+            reader_href: "/read/demo",
             source_href: "https://example.com",
             lead: SourceLead::Dreamy,
             source_label: "Dreamy",
