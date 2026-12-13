@@ -10,8 +10,13 @@ use crate::row::*;
 use crate::sources::SOURCE_WORK_OF;
 use crate::support::{Scalar, sql_err};
 
-const PROGRESS_SET: &str = "UPDATE chapters SET progress = ?, progress_at = ?, \
-    progress_origin = ?, read_at = COALESCE(?, read_at) WHERE id = ?";
+/// Chapters per batched statement in [`Progress::set_progress`] (one value
+/// each, under both engines' parameter limits).
+const PROGRESS_CHUNK: usize = 300;
+
+const PROGRESS_SET_HEAD: &str = "UPDATE chapters SET progress = ";
+
+const PROGRESS_FURTHEST: &str = "SELECT id, ord FROM chapters WHERE id IN (";
 
 const PROGRESS_CLEAR: &str = "UPDATE chapters SET read_at = NULL, progress = 0, \
     progress_origin = NULL WHERE id = ?";
@@ -43,6 +48,9 @@ crate::repo! {
     /// read (the end of a chapter is read). Updates the work's `current_*`
     /// to the furthest given chapter and its counters in the same
     /// transaction.
+    ///
+    /// The chapters are written a few hundred per statement: a carry-over or
+    /// a restored backup names thousands, and each is then not a round trip.
     async fn set_progress(
         pool: &Pool,
         chapter_ids: &[ChapterId],
@@ -56,31 +64,50 @@ crate::repo! {
         }
         let effective_read = read_at.or((progress >= 1.0).then_some(now));
         let mut tx = begin(pool).await?;
-        for id in chapter_ids {
-            q(PROGRESS_SET)
-                .bind(progress)
-                .bind(now.as_micros())
-                .bind(origin.as_str())
-                .bind(effective_read.map(Timestamp::as_micros))
-                .bind(id.0)
-                .execute(&mut *tx)
-                .await
-                .map_err(sql_err)?;
+        for chunk in chapter_ids.chunks(PROGRESS_CHUNK) {
+            let mut b = builder();
+            b.push(PROGRESS_SET_HEAD)
+                .push_bind(progress)
+                .push(", progress_at = ")
+                .push_bind(now.as_micros())
+                .push(", progress_origin = ")
+                .push_bind(origin.as_str())
+                .push(", read_at = COALESCE(")
+                .push_bind(effective_read.map(Timestamp::as_micros))
+                .push(", read_at) WHERE id IN (");
+            let mut sep = b.separated(", ");
+            for id in chunk {
+                sep.push_bind(id.0);
+            }
+            sep.push_unseparated(")");
+            b.build().execute(&mut *tx).await.map_err(sql_err)?;
         }
 
-        let mut b = builder();
-        b.push("SELECT id FROM chapters WHERE id IN (");
-        let mut sep = b.separated(", ");
-        for id in chapter_ids {
-            sep.push_bind(id.0);
+        // The furthest chapter named: each chunk's best, then the best of
+        // those. The chunks hold every chapter exactly once.
+        let mut furthest: Option<(i64, i64)> = None;
+        for chunk in chapter_ids.chunks(PROGRESS_CHUNK) {
+            let mut b = builder();
+            b.push(PROGRESS_FURTHEST);
+            let mut sep = b.separated(", ");
+            for id in chunk {
+                sep.push_bind(id.0);
+            }
+            sep.push_unseparated(") ORDER BY ord DESC, id DESC LIMIT 1");
+            if let Some(row) = b
+                .build()
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(sql_err)?
+            {
+                let id: i64 = row.try_get("id").map_err(sql_err)?;
+                let ord: i64 = row.try_get("ord").map_err(sql_err)?;
+                if furthest.is_none_or(|best| (ord, id) > best) {
+                    furthest = Some((ord, id));
+                }
+            }
         }
-        sep.push_unseparated(") ORDER BY ord DESC, id DESC LIMIT 1");
-        let rows = b.build().fetch_all(&mut *tx).await.map_err(sql_err)?;
-        let current = rows
-            .first()
-            .map(|r| r.try_get::<i64, _>("id"))
-            .transpose()
-            .map_err(sql_err)?;
+        let current = furthest.map(|(_, id)| id);
 
         let work: Option<Scalar<i64>> = match chapter_ids.first() {
             Some(first) => qs::<i64>(PROGRESS_RESOLVE_WORK)

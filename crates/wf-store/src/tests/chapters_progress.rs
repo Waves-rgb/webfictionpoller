@@ -205,6 +205,32 @@ async fn mark_read_many_and_through() {
 }
 
 #[tokio::test]
+async fn many_chapters_are_marked_read_a_few_hundred_at_a_time() {
+    // A carry-over or a restored backup names thousands of chapters: they go
+    // in batched statements, and the furthest one is still the pointer.
+    let t = test_store().await;
+    let (work_id, source_id) = tracked(&t.store, "by the hundred", Kind::Text).await;
+    seed_chapters(&t.store, source_id, 700, ts(0), false).await;
+    let rows = t.store.chapters().list_for_source(source_id).await.unwrap();
+
+    // Named in no order, with the last one lost in the middle of the list.
+    let mut ids: Vec<_> = rows.iter().map(|row| row.id).collect();
+    ids.rotate_left(350);
+    t.store
+        .progress()
+        .mark_read_many(&ids, ts(1))
+        .await
+        .unwrap();
+
+    let lib = t.store.library().get(work_id).await.unwrap().unwrap();
+    assert_eq!((lib.unread_count, lib.read_count), (0, 700));
+    assert_eq!(lib.current_chapter_id, Some(rows[699].id));
+    assert_eq!(lib.current_progress, 1.0);
+    let after = t.store.chapters().list_for_source(source_id).await.unwrap();
+    assert!(after.iter().all(|row| row.read_at.is_some()));
+}
+
+#[tokio::test]
 async fn set_progress_marks_read_at_the_end() {
     let t = test_store().await;
     let (work_id, source_id) = tracked(&t.store, "progress", Kind::Comic).await;
