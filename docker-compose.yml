@@ -44,6 +44,13 @@ services:
       - appdata:/data
     restart: unless-stopped
     stop_grace_period: 30s
+    # The console log is bounded; the daily files under LOG_DIR keep their
+    # newest fortnight.
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
     depends_on:
       postgres:
         condition: service_healthy

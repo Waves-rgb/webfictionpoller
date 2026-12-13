@@ -93,7 +93,7 @@ starts this binary unchanged:
 | `STORAGE_FS_ROOT` | Blob root (`data/blobs`) |
 | `PROVIDERS_DIR` | Declarative TOML providers (`data/providers`) |
 | `SECRET_KEY_PATH` | The key that opens sealed secrets (`data/secret.key`) |
-| `LOG_DIR` | Optional daily log file beside the console output |
+| `LOG_DIR` | Optional daily log file beside the console output; the newest 14 are kept |
 | `COOKIE_SECURE` | `false` allows cookies over plain HTTP; anything else forces `Secure` |
 | `FLARESOLVERR_URL` | A FlareSolverr sidecar, `http://flaresolverr:8191` |
 

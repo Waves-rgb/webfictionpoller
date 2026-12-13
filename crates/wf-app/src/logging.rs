@@ -1,5 +1,6 @@
 //! Logging: the console, and a daily file beside it when a directory is
-//! configured (`LOG_DIR`, as the legacy deployment sets it).
+//! configured (`LOG_DIR`, as the legacy deployment sets it). The newest
+//! [`MAX_LOG_FILES`] daily files are kept.
 //!
 //! Nothing here adds fields of its own, so a secret reaches a log line only
 //! if some other type puts it in `Debug` — which the vault, the atsu.moe
@@ -8,7 +9,7 @@
 use std::io::IsTerminal as _;
 use std::path::Path;
 
-use tracing_appender::rolling::RollingFileAppender;
+use tracing_appender::rolling::{RollingFileAppender, Rotation};
 use tracing_subscriber::Registry;
 use tracing_subscriber::layer::SubscriberExt as _;
 use tracing_subscriber::util::SubscriberInitExt as _;
@@ -19,6 +20,11 @@ use wf_core::{Error, Result};
 
 /// The log file's name, under the log directory.
 pub const LOG_FILE: &str = "webfictionpoller.log";
+
+/// How many daily files are kept under the log directory. The oldest go as
+/// a new one is made: the legacy deployment never threw one away, and had
+/// two gigabytes of them.
+const MAX_LOG_FILES: usize = 14;
 
 /// Installs the subscriber: once, before anything is logged.
 ///
@@ -72,7 +78,12 @@ fn registry() -> Registry {
 fn file_appender(dir: &Path) -> Result<RollingFileAppender> {
     std::fs::create_dir_all(dir)
         .map_err(|err| Error::Io(format!("the log directory {}: {err}", dir.display())))?;
-    Ok(tracing_appender::rolling::daily(dir, LOG_FILE))
+    RollingFileAppender::builder()
+        .rotation(Rotation::DAILY)
+        .filename_prefix(LOG_FILE)
+        .max_log_files(MAX_LOG_FILES)
+        .build(dir)
+        .map_err(|err| Error::invalid(format!("the log directory {}: {err}", dir.display())))
 }
 
 /// The human-readable format, no target prefix.
@@ -98,4 +109,54 @@ where
         .with_writer(writer)
         .with_ansi(false)
         .with_target(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LOG_FILE, MAX_LOG_FILES, file_appender};
+    use std::time::Duration;
+
+    fn names(dir: &std::path::Path) -> Vec<String> {
+        let mut found: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        found.sort();
+        found
+    }
+
+    /// A directory with more than a fortnight of daily files in it loses its
+    /// oldest when the appender opens, and keeps today's file as well.
+    #[test]
+    fn old_daily_files_do_not_pile_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut old = Vec::new();
+        for index in 0..40 {
+            // 2025-01-01 ..= 2025-02-09, staggered so that each is also
+            // older than the next by creation time.
+            std::thread::sleep(Duration::from_millis(6));
+            let (month, day) = if index < 31 {
+                (1, index + 1)
+            } else {
+                (2, index - 30)
+            };
+            let path = dir
+                .path()
+                .join(format!("{LOG_FILE}.2025-{month:02}-{day:02}"));
+            std::fs::write(&path, b"old").unwrap();
+            old.push(path.file_name().unwrap().to_string_lossy().into_owned());
+        }
+
+        let appender = file_appender(dir.path()).unwrap();
+        let kept = names(dir.path());
+        drop(appender);
+
+        // The newest of the old ones, and today's (its name sorts last).
+        assert_eq!(kept.len(), MAX_LOG_FILES, "{kept:?}");
+        let newest = &old[old.len() - (MAX_LOG_FILES - 1)..];
+        let (old_kept, today) = kept.split_at(MAX_LOG_FILES - 1);
+        assert_eq!(old_kept, newest);
+        assert!(!old.contains(&today[0]));
+        assert!(today[0].starts_with(LOG_FILE));
+    }
 }

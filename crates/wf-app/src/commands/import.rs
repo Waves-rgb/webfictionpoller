@@ -11,7 +11,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use wf_content::blob::BlobStore;
 use wf_core::{Error, Result};
@@ -73,12 +73,14 @@ fn count_warnings(report: &ImportReport) -> BTreeMap<&'static str, usize> {
     counts
 }
 
-fn print_report(report: &ImportReport) {
+/// Prints the report. `elapsed` is the wall time of the whole import: the
+/// phases are not added up, since one of them contains the others.
+fn print_report(report: &ImportReport, elapsed: Duration) {
     println!(
-        "import {} ({}, {} ms)",
+        "import {} ({}, {:.1} s)",
         if report.dry_run { "dry run" } else { "done" },
         report.legacy_backend,
-        report.timings.values().sum::<u64>() / 1_000
+        elapsed.as_secs_f64()
     );
     println!(
         "{:<22} {:>8} {:>8} {:>8} {:>8} {:>9} {:>8}",
@@ -240,10 +242,11 @@ pub async fn run(config: &Config, args: Args) -> Result<()> {
     })?;
     let blobs = BlobStore::open(&blob_dir)
         .map_err(|err| Error::invalid(format!("opening the blob store: {err}")))?;
+    let wall = Instant::now();
     let report = wf_import::import(&store, &blobs, &legacy, &options, &registry)
         .await
         .map_err(|err| Error::invalid(format!("import: {err}")))?;
-    print_report(&report);
+    print_report(&report, wall.elapsed());
     if let Some(path) = &args.json {
         let json =
             serde_json::to_string_pretty(&report).map_err(|err| Error::Parse(err.to_string()))?;
