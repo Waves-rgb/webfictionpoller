@@ -275,18 +275,25 @@ async fn rows(
         .into_iter()
         .map(|source| (source.work_id, source))
         .collect();
+    // One query for every serial's library row: looked up one at a time,
+    // this was most of what the issue cost.
+    let tracked: BTreeMap<WorkId, LibraryRow> = store
+        .library()
+        .for_works(&ids)
+        .await?
+        .into_iter()
+        .map(|row| (row.work_id, row))
+        .collect();
 
     let mut rows = Vec::with_capacity(waiting.len() + 1);
     for (work_id, entry) in &waiting {
-        let (Some(work), Some(library)) =
-            (works.remove(work_id), store.library().get(*work_id).await?)
-        else {
+        let (Some(work), Some(library)) = (works.remove(work_id), tracked.get(work_id)) else {
             continue;
         };
         rows.push(
             serial(
                 &work,
-                &library,
+                library,
                 sources.get(work_id),
                 registry,
                 Arrival {

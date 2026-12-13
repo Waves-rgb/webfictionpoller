@@ -360,3 +360,34 @@ async fn track_is_idempotent() {
         "second track is a no-op"
     );
 }
+
+#[tokio::test]
+async fn the_rows_of_many_works_come_in_one_answer() {
+    let t = test_store().await;
+    let (first, _) = tracked(&t.store, "together-a", Kind::Text).await;
+    let (second, _) = tracked(&t.store, "together-b", Kind::Text).await;
+    t.store
+        .library()
+        .set_status(second, LibraryStatus::Dropped, ts(1))
+        .await
+        .unwrap();
+
+    // Works without a row are left out, a repeated work is answered once,
+    // and the rows are the same ones the single lookup gives.
+    let rows = t
+        .store
+        .library()
+        .for_works(&[second, wf_core::ids::WorkId(999_999), first, second])
+        .await
+        .unwrap();
+    assert_eq!(
+        rows.iter().map(|row| row.work_id).collect::<Vec<_>>(),
+        vec![first, second]
+    );
+    assert_eq!(rows[1].status, LibraryStatus::Dropped);
+    assert_eq!(rows[0].work_id, first);
+    assert!(
+        t.store.library().for_works(&[]).await.unwrap().is_empty(),
+        "nothing asked, nothing answered"
+    );
+}

@@ -1,6 +1,7 @@
 //! Library: tracking, status, ratings, listings with keyset pagination over
 //! maintained counters.
 
+use sqlx::FromRow as _;
 use wf_core::Result;
 use wf_core::ids::WorkId;
 use wf_core::kinds::{ArchivePolicy, LibraryStatus};
@@ -120,6 +121,29 @@ crate::repo! {
             .fetch_optional(pool)
             .await
             .map_err(sql_err)
+    }
+
+    /// The library rows of each of `works` that has one (one query,
+    /// however many works; the rows come in the order of their work ids).
+    async fn for_works(pool: &Pool, works: &[WorkId]) -> Result<Vec<LibraryRow>> {
+        let mut out = Vec::new();
+        for chunk in works.chunks(500) {
+            let mut b = builder();
+            b.push("SELECT work_id, status, rating, notes, archive_policy, pinned, \
+                added_at, last_read_at, current_chapter_id, current_progress, chapter_count, \
+                unread_count, new_unread_count, read_count, last_update_at, updated_at \
+                FROM library WHERE work_id IN (");
+            let mut sep = b.separated(", ");
+            for work_id in chunk {
+                sep.push_bind(work_id.0);
+            }
+            sep.push_unseparated(") ORDER BY work_id ASC");
+            let rows = b.build().fetch_all(pool).await.map_err(sql_err)?;
+            for row in &rows {
+                out.push(LibraryRow::from_row(row).map_err(sql_err)?);
+            }
+        }
+        Ok(out)
     }
 
     /// When the first work was tracked. The issue count starts there.
