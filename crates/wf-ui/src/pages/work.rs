@@ -358,9 +358,10 @@ pub fn chapter_row(chapter: &ChapterInput) -> ChapterRowVm {
     let mut minor_at = None;
     if let Some(words) = chapter.word_count.filter(|w| *w > 0) {
         minor_at = Some(facts.len());
-        facts.push(format!("{} words", crate::pages::library::thousands(
-            u64::try_from(words).unwrap_or(0),
-        )));
+        facts.push(format!(
+            "{} words",
+            crate::pages::library::thousands(u64::try_from(words).unwrap_or(0),)
+        ));
     }
     if let Some(pages) = chapter.page_count.filter(|p| *p > 0) {
         minor_at = Some(facts.len());
@@ -503,7 +504,7 @@ fn resume_band(vm: &WorkVm, resume: &ResumeVm) -> Markup {
 
 /// One labelled control row of the reading band.
 #[must_use]
-fn fieldrow(label: &str, control: Markup) -> Markup {
+fn fieldrow(label: &str, control: &Markup) -> Markup {
     html! {
         div.fieldrow {
             span.fieldrow__label { (label) }
@@ -527,12 +528,10 @@ fn reading_section(vm: &WorkVm) -> Markup {
     ];
     let status_options = statuses
         .iter()
-        .map(|(key, label)| {
-            SelectOption::new(key, label).selected(vm.library.status == *key)
-        })
+        .map(|(key, label)| SelectOption::new(key, label).selected(vm.library.status == *key))
         .collect::<Vec<_>>();
-    let mut rating_options = vec![SelectOption::new("-1", "Unrated")
-        .selected(vm.library.rating < 0.0)];
+    let mut rating_options =
+        vec![SelectOption::new("-1", "Unrated").selected(vm.library.rating < 0.0)];
     let mut halves: Vec<String> = Vec::new();
     let mut value = 1.0;
     while value <= 10.0 {
@@ -562,7 +561,7 @@ fn reading_section(vm: &WorkVm) -> Markup {
             div.fieldrows {
                 (fieldrow(
                     "Status",
-                    html! {
+                    &html! {
                         span.select-wrap {
                             (Select::new("work-status", "status", status_options)
                                 .aria_label("Reading status"))
@@ -571,7 +570,7 @@ fn reading_section(vm: &WorkVm) -> Markup {
                 ))
                 (fieldrow(
                     "Rating",
-                    html! {
+                    &html! {
                         span.select-wrap {
                             (Select::new("work-rating", "rating", rating_options)
                                 .aria_label("Rating"))
@@ -580,7 +579,7 @@ fn reading_section(vm: &WorkVm) -> Markup {
                 ))
                 (fieldrow(
                     "Pinned",
-                    html! {
+                    &html! {
                         (Checkbox::new("work-pinned", "pinned", "Pinned to the top")
                             .checked(vm.library.pinned)
                             .large(true))
@@ -588,7 +587,7 @@ fn reading_section(vm: &WorkVm) -> Markup {
                 ))
                 (fieldrow(
                     "Keep offline",
-                    html! {
+                    &html! {
                         span.select-wrap {
                             (Select::new("work-policy", "policy", policy_options)
                                 .aria_label("Offline archive policy"))
@@ -601,40 +600,41 @@ fn reading_section(vm: &WorkVm) -> Markup {
                         }
                     },
                 ))
-                (fieldrow(
-                    "Notes",
-                    html! {
-                        div.notes data-notes-root {
-                            p.notes__text data-notes-text
-                                hidden=[vm.library.notes.trim().is_empty().then_some("hidden")]
-                            {
-                                (vm.library.notes)
-                            }
-                            span.notes__empty data-notes-empty
-                                hidden=[(!vm.library.notes.trim().is_empty()).then_some("hidden")]
-                            {
-                                "—"
-                            }
-                            div.notes__actions {
-                                button.btn.btn--quiet.btn--sm type="button"
-                                    data-work-action="notes-edit" { "Edit" }
-                            }
-                            div.notes__editor data-notes-editor hidden="hidden" {
-                                textarea.textarea id="work-notes" name="notes"
-                                    aria-label="Notes" maxlength="10240"
-                                {
-                                    (vm.library.notes)
-                                }
-                                div.notes__buttons {
-                                    button.btn.btn--primary.btn--sm type="button"
-                                        data-work-action="notes-save" { "Save" }
-                                    button.btn.btn--quiet.btn--sm type="button"
-                                        data-work-action="notes-cancel" { "Cancel" }
-                                }
-                            }
-                        }
-                    },
-                ))
+                (fieldrow("Notes", &notes_block(&vm.library.notes)))
+            }
+        }
+    }
+}
+
+/// The notes control: the text as the shelf keeps it, its inline editor,
+/// and the actions that move between them.
+#[must_use]
+fn notes_block(notes: &str) -> Markup {
+    let empty = notes.trim().is_empty();
+    html! {
+        div.notes data-notes-root {
+            p.notes__text data-notes-text hidden=[empty.then_some("hidden")] {
+                (notes)
+            }
+            span.notes__empty data-notes-empty hidden=[(!empty).then_some("hidden")] {
+                "—"
+            }
+            div.notes__actions {
+                button.btn.btn--quiet.btn--sm type="button"
+                    data-work-action="notes-edit" { "Edit" }
+            }
+            div.notes__editor data-notes-editor hidden="hidden" {
+                textarea.textarea id="work-notes" name="notes"
+                    aria-label="Notes" maxlength="10240"
+                {
+                    (notes)
+                }
+                div.notes__buttons {
+                    button.btn.btn--primary.btn--sm type="button"
+                        data-work-action="notes-save" { "Save" }
+                    button.btn.btn--quiet.btn--sm type="button"
+                        data-work-action="notes-cancel" { "Cancel" }
+                }
             }
         }
     }
@@ -675,11 +675,16 @@ fn source_row(source: &SourceVm) -> Markup {
         source.label
     );
     let items = [
-        MenuItem::new("Open at source").href(&source.url).external(true),
-        MenuItem::new(if source.is_primary { "Primary" } else { "Make primary" })
-            .action("source-promote"),
-        MenuItem::new(if source.enabled { "Disable" } else { "Enable" })
-            .action("source-toggle"),
+        MenuItem::new("Open at source")
+            .href(&source.url)
+            .external(true),
+        MenuItem::new(if source.is_primary {
+            "Primary"
+        } else {
+            "Make primary"
+        })
+        .action("source-promote"),
+        MenuItem::new(if source.enabled { "Disable" } else { "Enable" }).action("source-toggle"),
         MenuItem::new("Remove").danger(true).action("source-remove"),
     ];
     html! {
@@ -920,7 +925,10 @@ mod tests {
         assert_eq!(publish_label_of("completed"), Some("complete"));
         assert_eq!(publish_label_of("unknown"), None);
         assert_eq!(health_of("ok"), None);
-        assert_eq!(health_of("rate_limited"), Some(("rate limited", "degraded")));
+        assert_eq!(
+            health_of("rate_limited"),
+            Some(("rate limited", "degraded"))
+        );
         assert_eq!(health_of("error"), Some(("failing", "failure")));
         assert_eq!(part_or_position(Some(27.0), 5), "27");
         assert_eq!(part_or_position(Some(27.3), 5), "27.3");
@@ -933,7 +941,10 @@ mod tests {
     #[test]
     fn imprint_dates_and_rows_word_themselves() {
         // 2023-11-14 is 19610 days after the epoch.
-        assert_eq!(month_year(Some(1_700_000_000_000_000)), Some("Nov 2023".to_owned()));
+        assert_eq!(
+            month_year(Some(1_700_000_000_000_000)),
+            Some("Nov 2023".to_owned())
+        );
         assert_eq!(month_year(None), None);
 
         let row = chapter_row(&ChapterInput {
@@ -984,7 +995,10 @@ mod tests {
         assert_eq!(payload["sources"][0]["id"], "s12");
         assert_eq!(payload["chapters"]["total"], 62);
         assert_eq!(payload["chapters"]["rows"][0]["plate"], "27.3");
-        assert_eq!(payload["endpoints"]["readThrough"], "/api/v2/works/7/read-through");
+        assert_eq!(
+            payload["endpoints"]["readThrough"],
+            "/api/v2/works/7/read-through"
+        );
         assert_eq!(payload["endpoints"]["chapterBase"], "/api/v2/chapters");
 
         let preview: serde_json::Value =
@@ -1032,7 +1046,10 @@ mod tests {
                 "script tag must be a JSON slot or external: <script{attrs}"
             );
         }
-        assert!(html.contains("data-island=\"work\""), "the island slot is mounted");
+        assert!(
+            html.contains("data-island=\"work\""),
+            "the island slot is mounted"
+        );
         assert!(html.contains("data-island-target=\"work\""));
     }
 

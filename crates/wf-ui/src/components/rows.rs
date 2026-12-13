@@ -120,8 +120,16 @@ pub struct ChapterRow<'a> {
 impl Render for ChapterRow<'_> {
     fn render(&self) -> Markup {
         let menu_aria = format!("Actions for part {}", self.plate);
-        let mark_label = if self.read { "Mark unread" } else { "Mark read" };
-        let mark_action = if self.read { "mark-unread" } else { "mark-read" };
+        let mark_label = if self.read {
+            "Mark unread"
+        } else {
+            "Mark read"
+        };
+        let mark_action = if self.read {
+            "mark-unread"
+        } else {
+            "mark-read"
+        };
         html! {
             div.irow-wrap data-chapter-id=(self.id) {
                 div.irow-clip {
@@ -184,18 +192,6 @@ pub fn fact_segments(facts: &[String], minor_at: Option<usize>) -> Vec<FactSeg> 
         .collect()
 }
 
-/// The trailing actions of a source row, for the Work page's "Also on"
-/// band — a row that is not a chapter and carries no plate.
-#[must_use]
-pub fn source_actions(menu: Markup, link: Markup) -> Markup {
-    html! {
-        span.src-row__actions {
-            (link)
-            (menu)
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -223,7 +219,10 @@ mod tests {
         assert!(html.contains("data-row-id=\"w7\""));
         assert!(html.contains("aria-label=\"Open Worm — 16 parts waiting\""));
         assert!(html.contains("Open the work"));
-        assert!(html.contains("data-menu-action=\"mark-read\"") == false, "the shelf does not mark read from its rows: {html}");
+        assert!(
+            !html.contains("data-menu-action=\"mark-read\""),
+            "the shelf does not mark read from its rows: {html}"
+        );
         assert!(html.contains("href=\"/works/7\""));
         assert!(html.contains("target=\"_blank\""));
     }

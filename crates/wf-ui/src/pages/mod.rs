@@ -14,8 +14,9 @@ pub use inbox::{
     inbox_shell, inbox_shell_at, inbox_state_block,
 };
 pub use library::{
-    LibraryFilters, LibrarySerial, LibraryVm, PAGE as LIBRARY_PAGE, ProviderOption, RowVm as LibraryRowVm,
-    StatusFilter, TotalsVm, library_shell, library_shell_at, shelf, shelf_loading,
+    LibraryFilters, LibrarySerial, LibraryVm, PAGE as LIBRARY_PAGE, ProviderOption,
+    RowVm as LibraryRowVm, StatusFilter, TotalsVm, library_shell, library_shell_at, shelf,
+    shelf_loading,
 };
 pub use login::{Gate, gate_shell};
 pub use styleguide::{styleguide_shell, styleguide_shell_at};

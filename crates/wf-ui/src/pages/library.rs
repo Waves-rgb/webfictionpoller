@@ -295,13 +295,16 @@ impl LibraryFilters {
 /// Percent-encodes a query value (everything outside the unreserved set).
 #[must_use]
 pub fn urlencode(value: &str) -> String {
+    use std::fmt::Write as _;
     let mut out = String::with_capacity(value.len());
     for b in value.bytes() {
         match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
                 out.push(b as char);
             }
-            _ => out.push_str(&format!("%{b:02X}")),
+            _ => {
+                let _ = write!(out, "%{b:02X}");
+            }
         }
     }
     out
@@ -471,10 +474,10 @@ impl LibrarySerial {
         };
         // The plate opens where the owner stopped; with no chapter to
         // resume it opens the work, where "Continue reading" resolves.
-        let reader_href =
-            self.resume_chapter_href
-                .clone()
-                .unwrap_or_else(|| self.work_href.clone());
+        let reader_href = self
+            .resume_chapter_href
+            .clone()
+            .unwrap_or_else(|| self.work_href.clone());
 
         RowVm {
             id: self.id.clone(),
@@ -645,7 +648,12 @@ pub fn row_json(row: &RowVm) -> serde_json::Value {
 /// The Library page wrapped in the shell. `now` defaults to the system
 /// clock; [`library_shell_at`] takes an explicit one.
 #[must_use]
-pub fn library_shell(theme: ThemePref, csrf: &str, filters: &LibraryFilters, vm: &LibraryVm) -> Markup {
+pub fn library_shell(
+    theme: ThemePref,
+    csrf: &str,
+    filters: &LibraryFilters,
+    vm: &LibraryVm,
+) -> Markup {
     library_shell_at(theme, csrf, filters, vm, crate::pages::inbox::now_unix())
 }
 
@@ -738,12 +746,12 @@ fn toolbar(filters: &LibraryFilters, vm: &LibraryVm) -> Markup {
             StatusFilter::Dropped,
             StatusFilter::Completed,
         ];
-        let mut options = vec![SelectOption::new("all", "All statuses")
-            .selected(filters.status == StatusFilter::All)];
+        let mut options = vec![
+            SelectOption::new("all", "All statuses").selected(filters.status == StatusFilter::All),
+        ];
         for (status, label) in statuses.iter().zip(&status_labels) {
-            options.push(
-                SelectOption::new(status.key(), label).selected(filters.status == *status),
-            );
+            options
+                .push(SelectOption::new(status.key(), label).selected(filters.status == *status));
         }
         options
     };
@@ -756,8 +764,8 @@ fn toolbar(filters: &LibraryFilters, vm: &LibraryVm) -> Markup {
     .map(|(kind, key)| SelectOption::new(key, kind.label()).selected(filters.kind == kind))
     .collect();
 
-    let mut source_options = vec![SelectOption::new("all", "All sources")
-        .selected(filters.provider.is_empty())];
+    let mut source_options =
+        vec![SelectOption::new("all", "All sources").selected(filters.provider.is_empty())];
     for provider in &vm.providers {
         source_options.push(
             SelectOption::new(&provider.key, &provider.label)
@@ -1036,7 +1044,8 @@ mod tests {
             f.to_query_string(),
             "q=worm&status=reading&kind=comic&source=royalroad&pinned=1&sort=title"
         );
-        let plain = LibraryFilters::from_params(None, Some("all"), Some(""), Some("all"), None, None);
+        let plain =
+            LibraryFilters::from_params(None, Some("all"), Some(""), Some("all"), None, None);
         assert_eq!(plain, LibraryFilters::default());
         assert!(!plain.active());
         assert_eq!(plain.to_query_string(), "");
@@ -1269,8 +1278,10 @@ mod tests {
         // Filters that match nothing explain themselves.
         let mut model = vm(Vec::new());
         model.totals.works = 3;
-        let mut filters = LibraryFilters::default();
-        filters.status = StatusFilter::Dropped;
+        let filters = LibraryFilters {
+            status: StatusFilter::Dropped,
+            ..LibraryFilters::default()
+        };
         let html = library_shell_at(ThemePref::Auto, "", &filters, &model, now).into_string();
         assert!(html.contains("No stories match."), "{html}");
         assert!(html.contains("Clear filters"), "{html}");

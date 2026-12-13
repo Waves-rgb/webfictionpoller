@@ -4,11 +4,11 @@
 
 use std::sync::Arc;
 
+use axum::Router;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::routing::get;
-use axum::Router;
 use serde::Deserialize;
 use wf_core::ids::WorkId;
 use wf_core::kinds::Kind;
@@ -100,7 +100,10 @@ async fn load_work(
         .iter()
         .filter(|chapter| chapter.content_key.is_some())
         .count();
-    let read_count = chapters.iter().filter(|chapter| chapter.read_at.is_some()).count();
+    let read_count = chapters
+        .iter()
+        .filter(|chapter| chapter.read_at.is_some())
+        .count();
     let shown = total.min(wf_ui::pages::work::CHAPTERS_PAGE);
     let shown_rows: Vec<ChapterRowVm> = chapters
         .iter()
@@ -116,7 +119,11 @@ async fn load_work(
             .map(|chapter| ResumeVm {
                 href: format!(
                     "{}{}",
-                    if work.kind == Kind::Comic { "/comic" } else { "/read" },
+                    if work.kind == Kind::Comic {
+                        "/comic"
+                    } else {
+                        "/read"
+                    },
                     chapter_id.0
                 ),
                 chapter_title: chapter.title.clone(),
@@ -144,7 +151,9 @@ async fn load_work(
             status_label: wf_ui::pages::work::status_label_of(&status_key).to_owned(),
             rating: library.as_ref().map_or(-1.0, |row| row.rating),
             pinned: library.as_ref().is_some_and(|row| row.pinned),
-            notes: library.as_ref().map_or(String::new(), |row| row.notes.clone()),
+            notes: library
+                .as_ref()
+                .map_or(String::new(), |row| row.notes.clone()),
             archive_policy: library
                 .as_ref()
                 .map_or("none", |row| row.archive_policy.as_str())
@@ -153,7 +162,9 @@ async fn load_work(
             chapter_count: i64::try_from(total).unwrap_or(i64::MAX),
             unread_count: library
                 .as_ref()
-                .map_or(i64::try_from(total - read_count).unwrap_or(0), |row| row.unread_count),
+                .map_or(i64::try_from(total - read_count).unwrap_or(0), |row| {
+                    row.unread_count
+                }),
             cached_count: i64::try_from(cached).unwrap_or(i64::MAX),
         },
         resume,
@@ -181,7 +192,11 @@ fn chapter_input(chapter: &Chapter, kind: Kind) -> ChapterInput {
         published_at_micros: chapter.published_at.map(Timestamp::as_micros),
         word_count: chapter.word_count,
         page_count: chapter.page_count,
-        reader_base: if kind == Kind::Comic { "/comic" } else { "/read" },
+        reader_base: if kind == Kind::Comic {
+            "/comic"
+        } else {
+            "/read"
+        },
     }
 }
 

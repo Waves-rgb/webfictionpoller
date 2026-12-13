@@ -10,11 +10,11 @@
 
 use std::sync::Arc;
 
+use axum::Router;
 use axum::extract::{Form, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::Router;
 use serde::Deserialize;
 use wf_core::Result;
 use wf_core::ids::WorkId;
@@ -85,7 +85,16 @@ async fn library_page(
         None => None,
     };
     let now = now_secs();
-    match load_library(&pages.web.store, &pages.web.registry, &filters, None, added, now).await {
+    match load_library(
+        &pages.web.store,
+        &pages.web.registry,
+        &filters,
+        None,
+        added,
+        now,
+    )
+    .await
+    {
         Ok(vm) => {
             let csrf = csrf_of(&auth.0.0);
             html(
@@ -121,7 +130,15 @@ async fn library_more(
     );
     let cursor = params.cursor.as_deref();
     let now = now_secs();
-    let loaded = load_library(&pages.web.store, &pages.web.registry, &filters, cursor, None, now).await;
+    let loaded = load_library(
+        &pages.web.store,
+        &pages.web.registry,
+        &filters,
+        cursor,
+        None,
+        now,
+    )
+    .await;
     match loaded {
         Ok(vm) => json_ok(serde_json::json!({
             "rows": vm.rows.iter().map(wf_ui::pages::library::row_json).collect::<Vec<_>>(),
@@ -143,7 +160,11 @@ pub(super) struct AddForm {
 
 /// The form fallback of `POST /api/v2/library`: resolve the location, queue
 /// the same job, and come back to the shelf with `?added={job}`.
-async fn library_add(State(pages): State<Arc<Pages>>, _auth: SignedIn, Form(form): Form<AddForm>) -> Response {
+async fn library_add(
+    State(pages): State<Arc<Pages>>,
+    _auth: SignedIn,
+    Form(form): Form<AddForm>,
+) -> Response {
     let url = form.url.trim();
     let identity = match wf_web::interchange::normalize(&pages.web.registry, url, None) {
         Ok(identity) => identity,
@@ -167,14 +188,19 @@ async fn library_add(State(pages): State<Arc<Pages>>, _auth: SignedIn, Form(form
         }
     };
     let job = match jobs
-        .run_now(wf_web::ports::JobRequest::new(wf_web::ports::job_kinds::TRACK_SOURCE)
-            .dedupe(wf_web::ports::job_keys::track(&identity.provider, &identity.ext_id))
-            .with_payload(serde_json::json!({
-                "url": identity.url,
-                "provider": identity.provider,
-                "ext_id": identity.ext_id,
-                "title": None::<String>,
-            })))
+        .run_now(
+            wf_web::ports::JobRequest::new(wf_web::ports::job_kinds::TRACK_SOURCE)
+                .dedupe(wf_web::ports::job_keys::track(
+                    &identity.provider,
+                    &identity.ext_id,
+                ))
+                .with_payload(serde_json::json!({
+                    "url": identity.url,
+                    "provider": identity.provider,
+                    "ext_id": identity.ext_id,
+                    "title": None::<String>,
+                })),
+        )
         .await
     {
         Ok(job) => job,
@@ -238,7 +264,11 @@ fn reader_base(kind: Kind) -> &'static str {
 }
 
 /// Maps a library item and its primary source into the row the page words.
-fn serial_of(item: &LibraryItem, source: Option<&wf_store::Source>, registry: &Registry) -> LibrarySerial {
+fn serial_of(
+    item: &LibraryItem,
+    source: Option<&wf_store::Source>,
+    registry: &Registry,
+) -> LibrarySerial {
     let provider = source.map_or("", |source| source.provider.as_str());
     let (lead, source_label) = lead_of(provider, registry);
     let author = if item.author.trim().is_empty() {
@@ -341,17 +371,18 @@ async fn load_library(
             .filter(|(work, row)| {
                 let status_ok = want_status.is_none_or(|status| status == row.status);
                 let kind_ok = want_kind.is_none_or(|kind| kind == work.kind);
-                let pinned_ok = filters.pinned.opt().is_none_or(|pinned| pinned == row.pinned);
+                let pinned_ok = filters
+                    .pinned
+                    .opt()
+                    .is_none_or(|pinned| pinned == row.pinned);
                 status_ok && kind_ok && pinned_ok
             })
             .filter(|(work, _)| {
-                want_provider
-                    .as_ref()
-                    .is_none_or(|provider| {
-                        sources
-                            .iter()
-                            .any(|source| source.work_id == work.id && &source.provider == provider)
-                    })
+                want_provider.as_ref().is_none_or(|provider| {
+                    sources
+                        .iter()
+                        .any(|source| source.work_id == work.id && &source.provider == provider)
+                })
             })
             .map(|(work, row)| {
                 let item = library_item_of(work, row);
@@ -360,7 +391,7 @@ async fn load_library(
             })
             .collect();
         // Searches read in title order, like the shelf's own title sort.
-        worded.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
+        worded.sort_by_key(|row| row.title.to_lowercase());
         (worded, None, false, Some(q.to_owned()))
     };
 
@@ -454,10 +485,7 @@ fn totals_vm(totals: &LibraryTotals) -> TotalsVm {
 }
 
 /// The providers actually tracked, named as the pages name them.
-async fn providers(
-    store: &Store,
-    registry: &Registry,
-) -> Result<Vec<ProviderOption>> {
+async fn providers(store: &Store, registry: &Registry) -> Result<Vec<ProviderOption>> {
     let sources = store.sources().list_enabled(i64::MAX).await?;
     let mut seen: Vec<String> = Vec::new();
     for source in &sources {

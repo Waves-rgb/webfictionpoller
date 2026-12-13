@@ -25,6 +25,6 @@ pub use island::{island_data, island_mount};
 pub use link::{link, link_ink, link_quiet, link_quiet_external};
 pub use notice::{Notice, NoticeTone};
 pub use overlay::{Dialog, Menu, MenuAlign, MenuItem, dialog, toast_region};
-pub use rows::{ChapterRow, ShelfRow, fact_segments, source_actions};
+pub use rows::{ChapterRow, ShelfRow, fact_segments};
 pub use table::{DataTable, TableCell};
 pub use tabs::{TabItem, Tabs};
