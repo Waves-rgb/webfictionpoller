@@ -9,10 +9,10 @@
 
 use std::collections::BTreeMap;
 
-use wf_core::Result;
 use wf_core::ids::{ProviderId, WorkId};
 use wf_core::kinds::PublishStatus;
 use wf_core::time::Timestamp;
+use wf_core::{Error, Result};
 use wf_engine::Registry;
 use wf_store::{
     InboxArrival, InboxQuery, KeyVal, KeysetCursor, LibraryItem, LibraryQuery, LibraryRow,
@@ -359,8 +359,16 @@ async fn figures(
     Ok((watched, first_tracked, next_check_min, degraded, unread))
 }
 
+/// How many issues are read at once. The parts of an issue are read together,
+/// so one issue holds up to three connections of the store's pool while it
+/// is; on a pool of eight, two issues at a time leave room for everything
+/// else, and no issue can be left waiting for a connection another is
+/// holding while it waits itself.
+static READS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+
 /// The current issue, from the store.
 pub async fn load(store: &Store, registry: &Registry, now: i64) -> Result<InboxVm> {
+    let _permit = READS.acquire().await.map_err(|_| Error::Cancelled)?;
     // The roll's arrivals, the serial being read and the figures under the
     // masthead depend on nothing of each other: they are read at once.
     let (waiting, reading, figures) = tokio::try_join!(
@@ -598,6 +606,29 @@ mod tests {
         store.migrate().await.unwrap();
         let registry = wf_engines::build_registry(None).unwrap().registry;
         (dir, store, registry)
+    }
+
+    /// The parts of an issue are read together, so two issues at a time hold
+    /// connections at once; many asked at once must all still arrive.
+    #[tokio::test]
+    async fn many_issues_asked_at_once_all_arrive() {
+        let (_dir, store, registry) = store().await;
+        serial(&store, 2, false).await;
+        let now = Timestamp::now().as_secs();
+        let mut asked = tokio::task::JoinSet::new();
+        for _ in 0..24 {
+            let store = store.clone();
+            let registry = registry.clone();
+            asked.spawn(async move { load(&store, &registry, now).await });
+        }
+        let mut arrived = 0;
+        while let Some(issue) = asked.join_next().await {
+            let issue = issue.unwrap().unwrap();
+            assert_eq!(issue.watched, 1);
+            assert_eq!(issue.groups[0].rows.len(), 1);
+            arrived += 1;
+        }
+        assert_eq!(arrived, 24);
     }
 
     #[tokio::test]
