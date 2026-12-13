@@ -905,6 +905,7 @@ async fn count_storage(store: &Store, blobs_root: &std::path::Path) -> StorageCo
         .library()
         .list(&LibraryQuery {
             search: None,
+            dropped: None,
             status: None,
             kind: None,
             provider: None,

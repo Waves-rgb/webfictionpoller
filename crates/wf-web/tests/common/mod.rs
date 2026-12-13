@@ -29,8 +29,8 @@ use wf_core::kinds::Kind;
 use wf_core::time::Timestamp;
 use wf_store::{NewChapter, NewSource, PageState, Store};
 use wf_web::ports::{
-    ContentOnDemand, EventStream, JobControl, JobRequest, JobView, Search, SearchCard, SearchHit,
-    SearchUpdate,
+    ContentOnDemand, EventSink, EventStream, JobControl, JobRequest, JobView, Search, SearchCard,
+    SearchHit, SearchUpdate,
 };
 use wf_web::{Ports, WebConfig, WebState};
 
@@ -50,6 +50,17 @@ pub struct TestApp {
 
 /// Builds one isolated test app.
 pub async fn app() -> TestApp {
+    build_app(false).await
+}
+
+/// Builds one isolated test app whose handlers' announcements are recorded
+/// and broadcast, as they are in the application: a change the API makes
+/// is heard by every open page.
+pub async fn announcing_app() -> TestApp {
+    build_app(true).await
+}
+
+async fn build_app(announcing: bool) -> TestApp {
     let dir = tempfile::tempdir().expect("tempdir");
     let store = Store::open_sqlite(dir.path().join("test.db"))
         .await
@@ -67,7 +78,7 @@ pub async fn app() -> TestApp {
         jobs: Some(jobs.clone()),
         search: Some(search.clone()),
         content: Some(content.clone()),
-        sink: None,
+        sink: announcing.then(|| events.clone() as Arc<dyn EventSink>),
     };
     let state = WebState::build_with(
         store,
@@ -407,6 +418,16 @@ impl FakeEvents {
         let mut live = event.clone();
         live.seq = 0;
         let _ = self.tx.send(live);
+    }
+}
+
+/// What the application's bus is to the API: a change is recorded and
+/// broadcast by the time the handler answers.
+#[async_trait::async_trait]
+impl EventSink for FakeEvents {
+    async fn publish(&self, event: Event) -> Result<()> {
+        self.emit(&event).await;
+        Ok(())
     }
 }
 

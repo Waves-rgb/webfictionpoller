@@ -419,6 +419,12 @@ impl Render for RowView<'_> {
                             {
                                 (mark_label)
                             }
+                            span.fact__sep aria-hidden="true" { "·" }
+                            button.btn.btn--quiet.btn--sm type="button"
+                                data-row-action="drop"
+                            {
+                                "Drop"
+                            }
                         }
                         // Phone: a per-row menu instead.
                         div.irow__menu {
@@ -431,6 +437,9 @@ impl Render for RowView<'_> {
                                         .external(true),
                                     crate::components::MenuItem::new(mark_label)
                                         .action(if self.read { "mark-unread" } else { "mark-read" }),
+                                    crate::components::MenuItem::new("Drop from my shelves")
+                                        .action("drop")
+                                        .danger(true),
                                 ],
                             ))
                         }

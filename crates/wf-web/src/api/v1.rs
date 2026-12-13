@@ -229,24 +229,7 @@ async fn primary_source(state: &WebState, work_id: WorkId) -> CoreResult<Option<
 /// Flattens a `LibraryItem` into a `LibraryRow` (the v1 helpers work with
 /// rows).
 pub(crate) fn row_into_library(item: &wf_store::LibraryItem) -> LibraryRow {
-    LibraryRow {
-        work_id: item.work_id,
-        status: item.status,
-        rating: item.rating,
-        notes: item.notes.clone(),
-        archive_policy: item.archive_policy,
-        pinned: item.pinned,
-        added_at: item.added_at,
-        last_read_at: item.last_read_at,
-        current_chapter_id: item.current_chapter_id,
-        current_progress: item.current_progress,
-        chapter_count: item.chapter_count,
-        unread_count: item.unread_count,
-        new_unread_count: item.new_unread_count,
-        read_count: item.read_count,
-        last_update_at: item.last_update_at,
-        updated_at: item.library_updated_at,
-    }
+    item.library_row()
 }
 
 /// New-model status → legacy status string (`active`/`hiatus`/`dropped`/

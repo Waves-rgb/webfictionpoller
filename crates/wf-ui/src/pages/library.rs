@@ -227,6 +227,14 @@ pub struct LibraryFilters {
 }
 
 impl LibraryFilters {
+    /// The shelf's "Dropped" view: the works dropped from the shelves,
+    /// which is what "Dropped" means on this page (the reading status of
+    /// that name is a label a carried-over or synced work may wear).
+    #[must_use]
+    pub fn dropped_view(&self) -> bool {
+        self.status == StatusFilter::Dropped
+    }
+
     /// True when any filter (not the sort) narrows the shelf.
     #[must_use]
     pub fn active(&self) -> bool {
@@ -558,6 +566,9 @@ pub struct LibraryVm {
     pub has_more: bool,
     /// The search the page was built for, when it was a search.
     pub searched: Option<String>,
+    /// How many works are dropped from the shelves. They are in none of
+    /// the totals; the status menu says how many, beside "Dropped".
+    pub dropped: u32,
     /// The one-shot report of an add posted without JavaScript.
     pub added: Option<AddedVm>,
 }
@@ -576,6 +587,7 @@ impl LibraryVm {
                 "job": "/api/demo/job/",
                 "events": "/api/demo/shelf-events",
                 "chapters": "/api/demo/works/",
+                "works": "/api/demo/works/",
             })
         } else {
             serde_json::json!({
@@ -585,6 +597,7 @@ impl LibraryVm {
                 "job": "/api/v2/jobs/",
                 "events": "/api/v2/events",
                 "chapters": "/api/v2/works/",
+                "works": "/api/v2/works/",
             })
         };
         let payload = serde_json::json!({
@@ -603,6 +616,7 @@ impl LibraryVm {
             "cursor": self.cursor,
             "hasMore": self.has_more,
             "searched": self.searched,
+            "dropped": self.dropped,
             "added": self.added.as_ref().map(|added| serde_json::json!({
                 "state": added.state,
                 "text": added.text,
@@ -721,54 +735,55 @@ pub fn masthead(vm: &LibraryVm) -> Markup {
     }
 }
 
+const TOOLBAR_STATUSES: [StatusFilter; 6] = [
+    StatusFilter::Reading,
+    StatusFilter::CaughtUp,
+    StatusFilter::PlanToRead,
+    StatusFilter::OnHold,
+    StatusFilter::Dropped,
+    StatusFilter::Completed,
+];
+
+fn status_labels(vm: &LibraryVm) -> Vec<String> {
+    let count = |key: &str| -> Option<u32> {
+        vm.totals
+            .by_status
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, n)| *n)
+    };
+    TOOLBAR_STATUSES
+        .iter()
+        .map(|status| {
+            // "Dropped" is not a reading status here but the shelf's
+            // view of the works dropped from it, so it counts those.
+            let n = if *status == StatusFilter::Dropped {
+                (vm.dropped > 0).then_some(vm.dropped)
+            } else {
+                count(status.key())
+            };
+            match n {
+                Some(n) => format!("{} — {}", status.label(), thousands(u64::from(n))),
+                None => status.label().to_owned(),
+            }
+        })
+        .collect()
+}
+
 /// The toolbar: search, status, kind, source, pinned, sort — a GET form for
 /// the no-JS path; the island intercepts and reflects the filters into the
 /// URL without reloading.
 #[must_use]
 fn toolbar(filters: &LibraryFilters, vm: &LibraryVm) -> Markup {
     // The option labels borrow these strings; they live for the render.
-    let status_labels: Vec<String> = {
-        let count = |key: &str| -> Option<u32> {
-            vm.totals
-                .by_status
-                .iter()
-                .find(|(k, _)| k == key)
-                .map(|(_, n)| *n)
-        };
-        let statuses = [
-            StatusFilter::Reading,
-            StatusFilter::CaughtUp,
-            StatusFilter::PlanToRead,
-            StatusFilter::OnHold,
-            StatusFilter::Dropped,
-            StatusFilter::Completed,
-        ];
-        statuses
-            .iter()
-            .map(|status| match count(status.key()) {
-                Some(n) => format!("{} — {}", status.label(), thousands(u64::from(n))),
-                None => status.label().to_owned(),
-            })
-            .collect()
-    };
-    let status_options: Vec<SelectOption> = {
-        let statuses = [
-            StatusFilter::Reading,
-            StatusFilter::CaughtUp,
-            StatusFilter::PlanToRead,
-            StatusFilter::OnHold,
-            StatusFilter::Dropped,
-            StatusFilter::Completed,
-        ];
-        let mut options = vec![
-            SelectOption::new("all", "All statuses").selected(filters.status == StatusFilter::All),
-        ];
-        for (status, label) in statuses.iter().zip(&status_labels) {
-            options
-                .push(SelectOption::new(status.key(), label).selected(filters.status == *status));
-        }
-        options
-    };
+    let labels = status_labels(vm);
+    let mut status_options = vec![
+        SelectOption::new("all", "All statuses").selected(filters.status == StatusFilter::All),
+    ];
+    for (status, label) in TOOLBAR_STATUSES.iter().zip(&labels) {
+        status_options
+            .push(SelectOption::new(status.key(), label).selected(filters.status == *status));
+    }
     let kind_options = [
         (KindFilter::All, "all"),
         (KindFilter::Text, "text"),
@@ -886,8 +901,24 @@ fn add_line(vm: &LibraryVm, csrf: &str) -> Markup {
 /// island replaces them with the same markup.
 #[must_use]
 pub fn shelf(vm: &LibraryVm, filters: &LibraryFilters, now: i64) -> Markup {
+    let dropped_view = filters.dropped_view();
+    let other_filters = vm.searched.is_some()
+        || filters.kind != KindFilter::All
+        || !filters.provider.is_empty()
+        || filters.pinned == PinnedFilter::Pinned;
     if vm.rows.is_empty() {
-        return if vm.totals.works == 0 {
+        return if dropped_view && vm.dropped == 0 && !other_filters {
+            html! {
+                div.empty role="status" {
+                    p.empty__title { "Nothing is dropped." }
+                    p.empty__hint {
+                        "A story dropped from the shelf is no longer checked for updates and is \
+                         not shown — and nothing of it is lost. It is listed here, and restoring \
+                         it brings it back as it was."
+                    }
+                }
+            }
+        } else if !dropped_view && vm.totals.works == 0 {
             html! {
                 div.empty role="status" {
                     p.empty__title { "The shelf is empty." }
@@ -917,8 +948,17 @@ pub fn shelf(vm: &LibraryVm, filters: &LibraryFilters, now: i64) -> Markup {
         };
     }
     html! {
+        @if dropped_view {
+            div.notice.notice--degraded role="status" data-shelf-dropped-note {
+                span.notice__sq aria-hidden="true" {}
+                span.notice__body {
+                    "Dropped: no longer checked for updates, and off your shelves. Everything \
+                     is kept — restore one and it is back as it was."
+                }
+            }
+        }
         @for row in &vm.rows {
-            (row_view(row, now, false))
+            (row_view(row, now, false, dropped_view))
         }
         @if vm.has_more
             && let Some(cursor) = vm.cursor.as_deref()
@@ -951,7 +991,7 @@ pub fn more_href(filters: &LibraryFilters, cursor: &str) -> String {
 
 /// Maps a [`RowVm`] to the presentational [`ShelfRow`].
 #[must_use]
-fn row_view(row: &RowVm, _now: i64, pending: bool) -> Markup {
+fn row_view(row: &RowVm, _now: i64, pending: bool, dropped_view: bool) -> Markup {
     let mut segments: Vec<FactSeg> = Vec::new();
     for (i, fact) in row.facts.iter().enumerate() {
         if row.hiatus_at == Some(i) {
@@ -998,6 +1038,7 @@ fn row_view(row: &RowVm, _now: i64, pending: bool) -> Markup {
             plate_read: !row.plate_solid,
             pending,
             resume: row.resume_pct.is_some(),
+            dropped_view,
         })
     }
 }
@@ -1174,7 +1215,7 @@ mod tests {
             row.facts[at], "46 of 62 read",
             "the box precedes the next fact"
         );
-        let html = row_view(&row, now, false).into_string();
+        let html = row_view(&row, now, false, false).into_string();
         assert!(html.contains("on hiatus"), "{html}");
     }
 
@@ -1228,6 +1269,7 @@ mod tests {
             cursor: Some("abc".to_owned()),
             has_more: true,
             searched: Some("worm".to_owned()),
+            dropped: 0,
             added: Some(AddedVm {
                 state: "done".to_owned(),
                 text: "Added — 62 chapters.".to_owned(),
@@ -1346,13 +1388,50 @@ mod tests {
         let mut model = vm(Vec::new());
         model.totals.works = 3;
         let filters = LibraryFilters {
-            status: StatusFilter::Dropped,
+            status: StatusFilter::OnHold,
             ..LibraryFilters::default()
         };
         let html =
             library_shell_at(ThemePref::Auto, "", &filters, &model, false, now).into_string();
         assert!(html.contains("No stories match."), "{html}");
         assert!(html.contains("Clear filters"), "{html}");
+
+        // The dropped view has its own empty state when nothing is dropped,
+        // and its notice and Restore action when dropped works are listed.
+        let mut empty_dropped = vm(Vec::new());
+        empty_dropped.searched = None;
+        empty_dropped.dropped = 0;
+        let dropped_filters = LibraryFilters {
+            status: StatusFilter::Dropped,
+            ..LibraryFilters::default()
+        };
+        let html = library_shell_at(
+            ThemePref::Auto,
+            "",
+            &dropped_filters,
+            &empty_dropped,
+            false,
+            now,
+        )
+        .into_string();
+        assert!(html.contains("Nothing is dropped."), "{html}");
+
+        let mut with_dropped = vm(vec![serial("w7", "Worm").row(now)]);
+        with_dropped.searched = None;
+        with_dropped.dropped = 1;
+        let html = library_shell_at(
+            ThemePref::Auto,
+            "",
+            &dropped_filters,
+            &with_dropped,
+            false,
+            now,
+        )
+        .into_string();
+        assert!(html.contains("data-shelf-dropped-note"), "{html}");
+        assert!(html.contains("Dropped — 1"), "{html}");
+        assert!(html.contains("data-menu-action=\"restore\""), "{html}");
+        assert!(html.contains("data-row-action=\"restore\""), "{html}");
     }
 
     /// The island re-renders the shelf from `island_json`, so a field it

@@ -197,6 +197,7 @@ async fn reading_now(store: &Store) -> Result<Option<LibraryItem>> {
         .library()
         .list(&LibraryQuery {
             search: None,
+            dropped: None,
             status: None,
             kind: None,
             provider: None,
@@ -212,24 +213,10 @@ async fn reading_now(store: &Store) -> Result<Option<LibraryItem>> {
 }
 
 fn library_row(item: &LibraryItem) -> LibraryRow {
-    LibraryRow {
-        work_id: item.work_id,
-        status: item.status,
-        rating: item.rating,
-        notes: String::new(),
-        archive_policy: item.archive_policy,
-        pinned: item.pinned,
-        added_at: item.added_at,
-        last_read_at: item.last_read_at,
-        current_chapter_id: item.current_chapter_id,
-        current_progress: item.current_progress,
-        chapter_count: item.chapter_count,
-        unread_count: item.unread_count,
-        new_unread_count: item.new_unread_count,
-        read_count: item.read_count,
-        last_update_at: item.last_update_at,
-        updated_at: item.library_updated_at,
-    }
+    // The Inbox has no use for the notes, however long they are.
+    let mut row = item.library_row();
+    row.notes = String::new();
+    row
 }
 
 /// How far in the owner is, as a percentage. A chapter part-way through

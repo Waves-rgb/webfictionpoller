@@ -314,3 +314,56 @@ async fn the_default_policy_comes_from_the_setting() {
     assert_eq!(library.archive_policy, ArchivePolicy::New);
     h.token.cancel();
 }
+
+#[tokio::test]
+async fn tracking_a_dropped_work_again_brings_it_back_as_it_was() {
+    let h = harness(fast_config()).await;
+    h.set_feed("d", &[("1", "One")], "\"v1\"");
+    h.start();
+    let first = track(&h, "https://test.example/story/d", None).await;
+    assert_eq!(settled(&h, first).await.state, JobState::Done);
+    let source_id = source_of(&h, "d").await.expect("the source");
+    let work_id = h.source(source_id).await.work_id;
+
+    // On hold, with a note — and then dropped from the shelves.
+    let now = Timestamp::now();
+    h.store
+        .library()
+        .set_status(work_id, LibraryStatus::OnHold, now)
+        .await
+        .unwrap();
+    h.store
+        .library()
+        .set_notes(work_id, "after book two", now)
+        .await
+        .unwrap();
+    h.store.library().drop(work_id, now).await.unwrap();
+
+    // A chapter arrives at the site meanwhile; asking for the location
+    // again is asking for the work.
+    h.set_feed("d", &[("1", "One"), ("2", "Two")], "\"v2\"");
+    let mut events = h.sync.bus().subscribe(0);
+    let again = track(&h, "https://test.example/story/d", None).await;
+    assert_eq!(settled(&h, again).await.state, JobState::Done);
+    assert_eq!(h.store.works().count().await.unwrap(), 1, "no second work");
+
+    // It is back as it was, and was checked at once for what it missed.
+    let library = h.library(work_id).await;
+    assert_eq!(library.dropped_at, None);
+    assert_eq!(library.status, LibraryStatus::OnHold);
+    assert_eq!(library.notes, "after book two");
+    assert_eq!(
+        h.chapters(source_id).await.len(),
+        2,
+        "caught up on the first check"
+    );
+    let restored = wait_matching(
+        &mut events,
+        |e| e.kind == EventKind::LibraryChanged && e.data["reason"] == "restored",
+        1,
+        Duration::from_secs(5),
+    )
+    .await;
+    assert_eq!(restored[0].work_id, Some(work_id));
+    h.token.cancel();
+}

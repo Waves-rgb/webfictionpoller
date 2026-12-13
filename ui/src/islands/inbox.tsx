@@ -62,6 +62,7 @@ interface Endpoints {
   check: string;
   events: string;
   retrySource: string;
+  works: string;
   /** Where the issue is read again whole; `null` in the preview. */
   data: string | null;
 }
@@ -166,7 +167,10 @@ export const inboxIsland: IslandFactory = (root, data) => {
     const rowAction = target?.closest<HTMLElement>('[data-row-action]');
     if (rowAction !== null && rowAction !== undefined) {
       const action = rowAction.getAttribute('data-row-action') ?? '';
-      const rowId = rowAction.getAttribute('data-row-id');
+      const rowId =
+        rowAction.getAttribute('data-row-id') ??
+        rowAction.closest<HTMLElement>('[data-row-id]')?.getAttribute('data-row-id') ??
+        null;
       handleAction(action, rowId);
       return;
     }
@@ -174,6 +178,7 @@ export const inboxIsland: IslandFactory = (root, data) => {
     if (menuAction !== null && menuAction !== undefined) {
       const action = menuAction.getAttribute('data-menu-action') ?? '';
       const rowWrap = menuAction.closest<HTMLElement>('[data-row-id]');
+      menuAction.closest<HTMLDetailsElement>('details[data-menu]')?.removeAttribute('open');
       handleAction(action, rowWrap?.getAttribute('data-row-id') ?? null);
       return;
     }
@@ -284,6 +289,9 @@ function handleAction(action: string, rowId: string | null): void {
       break;
     case 'mark-unread':
       if (rowId !== null) void markRead(rowId, false);
+      break;
+    case 'drop':
+      if (rowId !== null) void dropStory(rowId);
       break;
     case 'retry-source':
       void retrySource();
@@ -463,6 +471,66 @@ async function markRead(id: string, read: boolean): Promise<void> {
       failureToasts.set(
         id,
         toastError('webfictionpoller could not reach the server', {
+          detail: message,
+          coalesce: { key: 'unreachable' },
+        }),
+      );
+    },
+  });
+  void result;
+}
+
+/** Quick drop from the Inbox: drops the work (keeping reading status and
+ * downloads), files the row out, and offers Undo (which restores the work). */
+async function dropStory(id: string): Promise<void> {
+  const found = findRow(id);
+  const endpoints = model.value?.endpoints;
+  if (found === null || endpoints === undefined || pending.value.has(id)) return;
+  const { row } = found;
+  const workId = id.replace(/^w/, '');
+  setFailed(id, null);
+  setPending(id, true);
+
+  const result = await run({
+    attempt: () => post<{ ok: boolean }>(`${endpoints.works}${workId}/drop`, {}),
+    okToast: false,
+    errToast: false,
+    confirmed: () => {
+      setPending(id, false);
+      const prior = failureToasts.get(id);
+      if (prior !== undefined) {
+        dismissToast(prior);
+        failureToasts.delete(id);
+      }
+      fileOut(id, () => {
+        toast('ok', `Dropped — ${row.title}`, {
+          detail: 'Reading status and downloads are kept.',
+          timeoutMs: 8000,
+          actions: [
+            {
+              label: 'Undo',
+              run: () => {
+                void (async () => {
+                  try {
+                    await post<{ ok: boolean }>(`${endpoints.works}${workId}/restore`, {});
+                    undoRead(id);
+                  } catch {
+                    toastError('The serial could not be restored', { timeoutMs: 6000 });
+                  }
+                })();
+              },
+            },
+          ],
+        });
+      });
+    },
+    rollback: () => {
+      setPending(id, false);
+      const message = 'The server refused the change — the story is still on your shelves.';
+      setFailed(id, message);
+      failureToasts.set(
+        id,
+        toastError('The serial could not be dropped', {
           detail: message,
           coalesce: { key: 'unreachable' },
         }),
@@ -1039,6 +1107,16 @@ function Row({
             >
               {markLabel}
             </button>
+            <span class="fact__sep" aria-hidden="true">
+              ·
+            </span>
+            <button
+              type="button"
+              class="btn btn--quiet btn--sm"
+              data-row-action="drop"
+            >
+              Drop
+            </button>
           </span>
           <div class="irow__menu">
             <details class="menu-host" data-menu>
@@ -1064,6 +1142,14 @@ function Row({
                   data-menu-action={read || pendingRow ? 'mark-unread' : 'mark-read'}
                 >
                   {markLabel}
+                </button>
+                <button
+                  class="menu-item menu-item--danger"
+                  type="button"
+                  role="menuitem"
+                  data-menu-action="drop"
+                >
+                  Drop from my shelves
                 </button>
               </div>
             </details>

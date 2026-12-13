@@ -18,6 +18,12 @@ const INBOX_FROM: &str = "FROM chapters c \
     JOIN sources s ON s.id = c.source_id \
     JOIN works w ON w.id = s.work_id";
 
+/// The chapters of a work dropped from the shelves are not waiting in
+/// anyone's Inbox, read or not; the work keeps them for when it is
+/// restored. `s` is the alias of `sources` in the query.
+const NOT_OF_A_DROPPED_WORK: &str = "NOT EXISTS (SELECT 1 FROM library l \
+    WHERE l.work_id = s.work_id AND l.dropped_at IS NOT NULL)";
+
 crate::repo! {
     group Inbox;
 
@@ -29,7 +35,9 @@ crate::repo! {
         b.push(INBOX_COLS);
         b.push(' ');
         b.push(INBOX_FROM);
-        b.push(" WHERE c.is_backlog = ");
+        b.push(" WHERE ");
+        b.push(NOT_OF_A_DROPPED_WORK);
+        b.push(" AND c.is_backlog = ");
         b.push_bind(false);
         if query.unread_only {
             b.push(" AND c.read_at IS NULL");
@@ -64,7 +72,9 @@ crate::repo! {
             c.ch_number AS ch_number, c.published_at AS published_at, \
             c.first_seen_at AS first_seen_at \
             FROM chapters c JOIN sources s ON s.id = c.source_id \
-            WHERE c.is_backlog = ");
+            WHERE ");
+        b.push(NOT_OF_A_DROPPED_WORK);
+        b.push(" AND c.is_backlog = ");
         b.push_bind(false);
         b.push(" AND c.read_at IS NULL ORDER BY c.first_seen_at DESC, c.id DESC LIMIT ");
         b.push_bind(limit);

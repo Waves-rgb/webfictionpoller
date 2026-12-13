@@ -362,6 +362,7 @@ impl InboxVm {
                 "check": "/api/demo/check",
                 "events": "/api/demo/events",
                 "retrySource": "/api/demo/confirm",
+                "works": "/api/demo/works/",
                 "data": serde_json::Value::Null,
             })
         } else {
@@ -370,6 +371,7 @@ impl InboxVm {
                 "check": "/api/v2/poll",
                 "events": "/api/v2/events",
                 "retrySource": "/inbox/retry-source",
+                "works": "/api/v2/works/",
                 "data": "/inbox/data",
             })
         };

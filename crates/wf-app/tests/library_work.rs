@@ -769,3 +769,120 @@ async fn a_work_that_does_not_exist_says_so() {
     assert!(page.contains("No such serial"), "{page}");
     close(&app).await;
 }
+
+#[tokio::test]
+async fn dropping_and_restoring_a_work_moves_it_between_the_shelf_and_the_dropped_view() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let (app, cookie) = owners_browser(dir.path()).await;
+    let worm = seed(
+        &app,
+        "Worm",
+        "Wildbow",
+        "spacebattles",
+        "100",
+        Kind::Text,
+        6,
+        2,
+    )
+    .await;
+    let mol = seed(
+        &app,
+        "Mother of Learning",
+        "nobody103",
+        "royalroad",
+        "21220",
+        Kind::Text,
+        4,
+        1,
+    )
+    .await;
+
+    let (status, _, shelf) = send(&app, get_as("/library", &cookie)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(shelf.contains("Worm") && shelf.contains("Mother of Learning"));
+    let csrf = csrf_of(&shelf);
+
+    let (status, _, empty_dropped) = send(&app, get_as("/library?status=dropped", &cookie)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(empty_dropped.contains("Nothing is dropped."));
+
+    let (status, _, work_before) = send(&app, get_as(&format!("/works/{worm}"), &cookie)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(work_before.contains("data-work-action=\"drop\""));
+    assert!(!work_before.contains("data-work-dropped"));
+
+    // Drop Worm via the API route the shelf and work islands call.
+    let (status, _, body) = send(
+        &app,
+        post_json_as(
+            &format!("/api/v2/works/{worm}/drop"),
+            &cookie,
+            Some(&csrf),
+            "{}",
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // Shelf no longer lists Worm and counts it separately beside "Dropped".
+    let (status, _, shelf) = send(&app, get_as("/library", &cookie)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!shelf.contains("Worm") && shelf.contains("Mother of Learning"));
+    assert!(shelf.contains("Dropped — 1"));
+    assert!(shelf.contains("data-mast=\"lib-works\">1<"));
+
+    // The Dropped view lists Worm with its notice and Restore actions.
+    let (status, _, dropped_page) = send(&app, get_as("/library?status=dropped", &cookie)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(dropped_page.contains("Worm") && !dropped_page.contains("Mother of Learning"));
+    assert!(dropped_page.contains("data-shelf-dropped-note"));
+    assert!(dropped_page.contains("data-row-action=\"restore\""));
+    assert!(dropped_page.contains("data-menu-action=\"restore\""));
+
+    let (status, _, more_body) =
+        send(&app, get_json_as("/library/more?status=dropped", &cookie)).await;
+    assert_eq!(status, StatusCode::OK, "{more_body}");
+    let more: serde_json::Value = serde_json::from_str(&more_body).expect("json");
+    assert_eq!(more["rows"].as_array().map(Vec::len), Some(1));
+    assert_eq!(more["dropped"], 1);
+    assert_eq!(more["works"], 1);
+
+    // Work page wears the dropped band and keeps reading progress.
+    let (status, _, work_dropped) = send(&app, get_as(&format!("/works/{worm}"), &cookie)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(work_dropped.contains("data-work-dropped"));
+    assert!(work_dropped.contains("data-work-action=\"restore\""));
+    assert!(!work_dropped.contains("data-work-action=\"drop\""));
+    assert!(work_dropped.contains("2 of 6 read"));
+
+    // Restore brings Worm back everywhere.
+    let (status, _, body) = send(
+        &app,
+        post_json_as(
+            &format!("/api/v2/works/{worm}/restore"),
+            &cookie,
+            Some(&csrf),
+            "{}",
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (status, _, shelf) = send(&app, get_as("/library", &cookie)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(shelf.contains("Worm") && shelf.contains("Mother of Learning"));
+    assert!(shelf.contains("data-mast=\"lib-works\">2<"));
+
+    let (status, _, empty_dropped) = send(&app, get_as("/library?status=dropped", &cookie)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(empty_dropped.contains("Nothing is dropped."));
+
+    let (status, _, work_restored) = send(&app, get_as(&format!("/works/{worm}"), &cookie)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!work_restored.contains("data-work-dropped"));
+    assert!(work_restored.contains("data-work-action=\"drop\""));
+    assert!(work_restored.contains("2 of 6 read"));
+
+    let _ = mol;
+    close(&app).await;
+}

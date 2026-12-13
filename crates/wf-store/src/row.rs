@@ -907,6 +907,11 @@ row! {
         pub read_count: i64 = "read_count",
         pub last_update_at: Option<Timestamp> = "last_update_at" viai_opt parse_ts_opt_i,
         pub updated_at: Timestamp = "updated_at" viai parse_ts_i,
+        /// When the work was dropped from the shelves; `None` while it is
+        /// on them. A dropped work keeps everything — status, place,
+        /// downloads — and is neither polled for updates nor shown, until
+        /// it is restored.
+        pub dropped_at: Option<Timestamp> = "dropped_at" viai_opt parse_ts_opt_i,
     }
 }
 
@@ -943,6 +948,34 @@ row! {
         pub read_count: i64 = "read_count",
         pub last_update_at: Option<Timestamp> = "last_update_at" viai_opt parse_ts_opt_i,
         pub library_updated_at: Timestamp = "library_updated_at" viai parse_ts_i,
+        /// See [`LibraryRow::dropped_at`].
+        pub dropped_at: Option<Timestamp> = "dropped_at" viai_opt parse_ts_opt_i,
+    }
+}
+
+impl LibraryItem {
+    /// The library half of the item, as the store keeps it on its own.
+    #[must_use]
+    pub fn library_row(&self) -> LibraryRow {
+        LibraryRow {
+            work_id: self.work_id,
+            status: self.status,
+            rating: self.rating,
+            notes: self.notes.clone(),
+            archive_policy: self.archive_policy,
+            pinned: self.pinned,
+            added_at: self.added_at,
+            last_read_at: self.last_read_at,
+            current_chapter_id: self.current_chapter_id,
+            current_progress: self.current_progress,
+            chapter_count: self.chapter_count,
+            unread_count: self.unread_count,
+            new_unread_count: self.new_unread_count,
+            read_count: self.read_count,
+            last_update_at: self.last_update_at,
+            updated_at: self.library_updated_at,
+            dropped_at: self.dropped_at,
+        }
     }
 }
 
@@ -976,6 +1009,10 @@ pub struct LibraryQuery {
     /// search). With it the other filters, the sort and the cursor apply as
     /// to any other listing, so a search pages like the shelf does.
     pub search: Option<String>,
+    /// `Some(true)`: only the works dropped from the shelves. Anything
+    /// else, including `None`: only the ones on them — a dropped work is
+    /// not shown by any listing that does not ask for it.
+    pub dropped: Option<bool>,
     /// Sort order; determines the keyset cursor meaning.
     pub sort: LibrarySort,
     /// Cursor of the previous page's last row.
@@ -992,6 +1029,7 @@ impl Default for LibraryQuery {
             provider: None,
             pinned: None,
             search: None,
+            dropped: None,
             sort: LibrarySort::RecentlyUpdated,
             cursor: None,
             limit: 50,

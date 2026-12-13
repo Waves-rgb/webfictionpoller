@@ -156,6 +156,7 @@ async fn backends_expose_the_same_schema() {
         "read_count",
         "last_update_at",
         "updated_at",
+        "dropped_at",
     ] {
         assert!(library.contains(col), "library missing column {col}");
     }

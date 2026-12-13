@@ -6,6 +6,7 @@ mod admin_queries;
 mod bench;
 mod chapters_progress;
 mod common;
+mod dropped;
 mod jobs_events;
 mod library_pagination;
 mod misc;

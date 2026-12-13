@@ -224,7 +224,8 @@ library(work_id PK → works ON DELETE CASCADE, status NOT NULL DEFAULT 'reading
         added_at NOT NULL, last_read_at NULL,
         current_chapter_id NULL, current_progress REAL NOT NULL DEFAULT 0,
         chapter_count, unread_count, new_unread_count, read_count  (INTEGER NOT NULL DEFAULT 0, maintained on write),
-        last_update_at NULL, updated_at NOT NULL)
+        last_update_at NULL, dropped_at NULL, updated_at NOT NULL)
+  index (dropped_at)
 
 covers(key PK, work_id NULL, url NOT NULL, blob_key NOT NULL, content_type, width, height, fetched_at)
 
@@ -282,6 +283,15 @@ Semantics:
   time.
 - **Counters** in `library` are maintained in the same transaction as the chapter/read change.
   Never compute them with `COUNT(*)` for a list.
+- **Dropped.** A work is dropped iff `library.dropped_at IS NOT NULL`, separate from the
+  reading-status label `dropped` (carried over from legacy or synced accounts). Dropping keeps
+  the reading status, progress, read flags, notes, rating, pin, archive policy and every
+  downloaded copy untouched, withdraws queued jobs for the work, omits it from the Inbox, shelf
+  totals and every listing that does not ask for `dropped=true`, and skips it in the scheduler
+  and job handlers (on-demand reading of an uncached chapter still works when the owner opens it).
+  Restoring (`POST /api/v2/works/{id}/restore`, or tracking the same URL again) clears
+  `dropped_at`, returns the work to the shelves as it was, and polls its enabled sources at once.
+  On the Library page, the status filter's "Dropped" entry is the dropped view.
 - **Sources.** A work has exactly one `is_primary` source; alternates are polled too and serve
   as failover. `next_poll_at` is persisted so restarts never cause a poll storm.
 - **Health** mirrors `wf_core::kinds::SourceHealth`.

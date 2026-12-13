@@ -57,7 +57,9 @@ pub struct TrackBody {
 /// `202` with the job id: the job creates the work without touching the
 /// network and queues the first poll, which fills in the title, the cover
 /// and the chapters. `400` at once for a location no engine handles;
-/// `409` with the work's id when the location is tracked already.
+/// `409` with the work's id when the location is tracked already — unless
+/// the work was dropped from the shelves since, in which case asking for
+/// it brings it back as it was (`200`).
 pub async fn track(
     State(state): State<Arc<WebState>>,
     Json(body): Json<TrackBody>,
@@ -84,6 +86,33 @@ pub async fn track(
         .await
         .map_err(ApiError::from)?
     {
+        // Dropped from the shelves since, and asked for again: asking for a
+        // work is asking to have it, so it comes back now, as it was.
+        let dropped = state
+            .store
+            .library()
+            .get(source.work_id)
+            .await
+            .map_err(ApiError::from)?
+            .is_some_and(|library| library.dropped_at.is_some());
+        if dropped {
+            state
+                .store
+                .library()
+                .restore(source.work_id, crate::api::common::now())
+                .await
+                .map_err(ApiError::from)?;
+            super::dropped::bring_back(&state, source.work_id).await;
+            return Ok((
+                StatusCode::OK,
+                Json(json!({
+                    "ok": true,
+                    "restored": true,
+                    "work_id": source.work_id.0,
+                })),
+            )
+                .into_response());
+        }
         return Err(ApiError::new(
             StatusCode::CONFLICT,
             code::CONFLICT,

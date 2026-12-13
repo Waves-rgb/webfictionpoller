@@ -107,6 +107,14 @@ pub async fn totals(
         .totals()
         .await
         .map_err(ApiError::from)?;
+    // The works dropped from the shelves are counted apart: they are in
+    // none of the totals, and the shelf's "Dropped" view says how many.
+    let dropped = state
+        .store
+        .library()
+        .dropped_count()
+        .await
+        .map_err(ApiError::from)?;
     Ok(common::stamp_etag(
         (
             StatusCode::OK,
@@ -114,7 +122,10 @@ pub async fn totals(
                 header::CACHE_CONTROL,
                 common::api_cache_control().to_owned(),
             )],
-            Json(json!({ "totals": dto::TotalsDto::from_row(&totals) })),
+            Json(json!({
+                "totals": dto::TotalsDto::from_row(&totals),
+                "dropped": dropped,
+            })),
         )
             .into_response(),
         &etag,

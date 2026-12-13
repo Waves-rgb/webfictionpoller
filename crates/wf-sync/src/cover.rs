@@ -36,6 +36,17 @@ impl JobHandler for CoverHandler {
             return Ok(()); // source deleted since enqueue
         };
         let work_id = source.work_id;
+        // A work dropped from the shelves is asked of nothing until it is
+        // restored; its cover waits with it.
+        if cx
+            .store
+            .library()
+            .get(work_id)
+            .await?
+            .is_some_and(|library| library.dropped_at.is_some())
+        {
+            return Ok(());
+        }
 
         // Fetch the bytes through the port (image route class, bounded).
         let req = wf_core::fetch::FetchRequest::get(url.clone())

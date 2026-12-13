@@ -73,6 +73,13 @@ pub(crate) async fn poll_source(cx: &JobContext<'_>, job: PollJob) -> Result<()>
         return Ok(());
     };
     let library = store.library().get(source.work_id).await?;
+    // A dropped work is not polled for updates. The scheduler never lists
+    // its sources; this is for a job that was queued before the drop, or
+    // forced by hand since.
+    if library.as_ref().is_some_and(|l| l.dropped_at.is_some()) {
+        tracing::debug!(source = source.id.0, "not polled: the work is dropped");
+        return Ok(());
+    }
     let status = library.map_or(LibraryStatus::Reading, |l| l.status);
     let started = Instant::now();
 

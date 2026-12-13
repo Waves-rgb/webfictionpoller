@@ -34,6 +34,22 @@ pub struct ShelfRow<'a> {
     pub plate_read: bool,
     pub pending: bool,
     pub resume: bool,
+    /// The shelf's "Dropped" view: the row's last menu entry restores the
+    /// work instead of offering to drop it.
+    pub dropped_view: bool,
+}
+
+/// The row's last menu entry — what can be done with the work from the
+/// shelf it is on. Dropping takes it off the shelves (nothing of it is
+/// lost, and the "Dropped" view gives it back); the island carries it out.
+fn shelf_action(dropped_view: bool) -> MenuItem<'static> {
+    if dropped_view {
+        MenuItem::new("Restore to the shelf").action("restore")
+    } else {
+        MenuItem::new("Drop from my shelves")
+            .action("drop")
+            .danger(true)
+    }
 }
 
 impl Render for ShelfRow<'_> {
@@ -77,6 +93,12 @@ impl Render for ShelfRow<'_> {
                             span.fact__sep aria-hidden="true" { "·" }
                             a.link--quiet href=(self.source_href) target="_blank"
                                 rel="noopener noreferrer" { "Open at source" }
+                            span.fact__sep aria-hidden="true" { "·" }
+                            button.btn.btn--quiet.btn--sm type="button"
+                                data-row-action=(if self.dropped_view { "restore" } else { "drop" })
+                            {
+                                (if self.dropped_view { "Restore" } else { "Drop" })
+                            }
                         }
                         // Phone: a per-row menu instead.
                         div.irow__menu {
@@ -88,6 +110,7 @@ impl Render for ShelfRow<'_> {
                                     MenuItem::new("Open at source")
                                         .href(self.source_href)
                                         .external(true),
+                                    shelf_action(self.dropped_view),
                                 ],
                             ))
                         }
@@ -213,10 +236,18 @@ mod tests {
             plate_read: false,
             pending: false,
             resume: false,
+            dropped_view: false,
         }
         .render()
         .into_string();
         assert!(html.contains("data-row-id=\"w7\""));
+        // On the shelf, the last entry drops the work from it; on the
+        // "Dropped" view the same entry brings it back.
+        assert!(
+            html.contains("data-menu-action=\"drop\"") && html.contains("Drop from my shelves"),
+            "{html}"
+        );
+        assert!(!html.contains("data-menu-action=\"restore\""));
         assert!(html.contains("aria-label=\"Open Worm — 16 parts waiting\""));
         assert!(html.contains("Open the work"));
         assert!(

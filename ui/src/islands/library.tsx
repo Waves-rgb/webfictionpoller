@@ -9,6 +9,7 @@
 import { render } from 'preact';
 import { signal } from '@preact/signals';
 import { get, post, ApiError } from '../runtime/api';
+import { run } from '../runtime/action';
 import { toast, toastError } from '../runtime/toast';
 import { subscribe } from '../runtime/sse';
 import type { IslandFactory } from '../runtime/mount';
@@ -62,6 +63,7 @@ interface Endpoints {
   job: string;
   events: string;
   chapters: string;
+  works: string;
 }
 
 interface AddedData {
@@ -78,6 +80,7 @@ interface LibraryData {
   cursor: string | null;
   hasMore: boolean;
   searched: string | null;
+  dropped: number;
   added: AddedData | null;
   endpoints: Endpoints;
 }
@@ -95,6 +98,9 @@ interface MorePage {
   rows: RowData[];
   cursor: string | null;
   hasMore: boolean;
+  searched?: string | null;
+  dropped?: number;
+  works?: number;
 }
 
 /** The add flow's stage. */
@@ -189,6 +195,31 @@ export const libraryIsland: IslandFactory = (root, data) => {
       const href = target?.closest<HTMLElement>('[data-add-open]')?.getAttribute('data-add-open') ?? '';
       if (href.length > 0) window.location.assign(href);
       return;
+    }
+    const rowAction = target?.closest<HTMLElement>('[data-row-action]');
+    if (rowAction !== null && rowAction !== undefined) {
+      const action = rowAction.getAttribute('data-row-action') ?? '';
+      const rowId =
+        rowAction.getAttribute('data-row-id') ??
+        rowAction.closest<HTMLElement>('[data-row-id]')?.getAttribute('data-row-id') ??
+        '';
+      if ((action === 'drop' || action === 'restore') && rowId.length > 0) {
+        event.preventDefault();
+        void dropOrRestore(rowId, action);
+        return;
+      }
+    }
+    const menuAction = target?.closest<HTMLElement>('[data-menu-action]');
+    if (menuAction !== null && menuAction !== undefined) {
+      const action = menuAction.getAttribute('data-menu-action') ?? '';
+      const rowWrap = menuAction.closest<HTMLElement>('[data-row-id]');
+      const rowId = rowWrap?.getAttribute('data-row-id') ?? '';
+      if ((action === 'drop' || action === 'restore') && rowId.length > 0) {
+        event.preventDefault();
+        menuAction.closest<HTMLDetailsElement>('details[data-menu]')?.removeAttribute('open');
+        void dropOrRestore(rowId, action);
+        return;
+      }
     }
     // Click-away closes row menus (the shell handles dialogs and themes).
     for (const menu of document.querySelectorAll<HTMLDetailsElement>('details[data-menu][open]')) {
@@ -291,6 +322,7 @@ async function loadPage(params: URLSearchParams): Promise<void> {
       rows.value = result.data.rows;
       cursor.value = result.data.cursor;
       hasMore.value = result.data.hasMore;
+      syncPageMeta(result.data);
     }
   } catch (err) {
     toastError('The shelf could not be read', { detail: describe(err) });
@@ -313,11 +345,73 @@ async function showMore(): Promise<void> {
       rows.value = [...rows.value, ...result.data.rows.filter((row) => !seen.has(row.id))];
       cursor.value = result.data.cursor;
       hasMore.value = result.data.hasMore;
+      syncPageMeta(result.data);
     }
   } catch (err) {
     toastError('The next page could not be read', { detail: describe(err) });
   } finally {
     loading.value = false;
+  }
+}
+
+function syncPageMeta(page: MorePage): void {
+  const current = model.value;
+  if (current === null) return;
+  const dropped = typeof page.dropped === 'number' ? page.dropped : current.dropped;
+  const works = typeof page.works === 'number' ? page.works : current.totals.works;
+  const searched = page.searched !== undefined ? page.searched : current.searched;
+  model.value = {
+    ...current,
+    dropped,
+    searched,
+    totals: { ...current.totals, works },
+  };
+  for (const node of document.querySelectorAll<HTMLElement>('[data-mast="lib-works"]')) {
+    node.textContent = String(works);
+  }
+  const option = document.querySelector<HTMLOptionElement>('#library-status option[value="dropped"]');
+  if (option !== null) {
+    option.textContent =
+      dropped > 0 ? `Dropped \u2014 ${dropped.toLocaleString('en-US')}` : 'Dropped';
+  }
+}
+
+function workIdOf(rowId: string): string {
+  return rowId.replace(/^w/, '');
+}
+
+/** Quick drop or restore from a shelf row: removes the row from whichever
+ * view it is leaving, offers Undo, and re-reads the page so counts and
+ * cursor stay exact. */
+async function dropOrRestore(rowId: string, action: 'drop' | 'restore'): Promise<void> {
+  const current = model.value;
+  if (current === null) return;
+  const row = rows.value.find((entry) => entry.id === rowId);
+  if (row === undefined) return;
+  const previous = rows.value;
+  const id = workIdOf(rowId);
+  const opposite = action === 'drop' ? 'restore' : 'drop';
+  rows.value = previous.filter((entry) => entry.id !== rowId);
+  const result = await run({
+    attempt: () => post(`${current.endpoints.works}${id}/${action}`, {}),
+    rollback: () => {
+      rows.value = previous;
+    },
+    okToast:
+      action === 'drop'
+        ? `${row.title} dropped from your shelves`
+        : `${row.title} restored to your shelves`,
+    errToast:
+      action === 'drop' ? 'The serial could not be dropped' : 'The serial could not be restored',
+    undo: {
+      run: async () => {
+        await post(`${current.endpoints.works}${id}/${opposite}`, {});
+        await loadPage(filterParams(filters.value));
+      },
+    },
+  });
+  if (result.ok) {
+    await loadPage(filterParams(filters.value));
   }
 }
 
@@ -357,10 +451,27 @@ async function addStory(retryUrl?: string): Promise<void> {
   const workId = signal<string>('');
   const found = signal<number>(0);
   try {
-    const result = await post<{ ok: boolean; job_id: number; detail: { provider?: string } }>(
-      current.endpoints.add,
-      { url },
-    );
+    const result = await post<{
+      ok: boolean;
+      job_id?: number;
+      restored?: boolean;
+      work_id?: number;
+      detail?: { provider?: string };
+    }>(current.endpoints.add, { url });
+    if (result.data?.restored === true && result.data.work_id !== undefined) {
+      settle();
+      stage.value = {
+        kind: 'done',
+        text: 'Restored to the shelf — checking for what it missed.',
+        href: `/works/${result.data.work_id}`,
+      };
+      toast('ok', 'Restored to the shelf', {
+        detail: 'Its reading status and downloads were kept; checking for new chapters now.',
+        coalesce: { key: 'added' },
+      });
+      await loadPage(filterParams(filters.value));
+      return;
+    }
     const jobId = result.data?.job_id;
     if (jobId === undefined) {
       settle();
@@ -583,7 +694,7 @@ function plateAria(row: RowData): string {
   return `Open ${row.title} — the first check is still counting`;
 }
 
-function Row({ row }: { row: RowData }) {
+function Row({ row, droppedView }: { row: RowData; droppedView: boolean }) {
   const plateClass = `${row.plateSolid ? 'plate' : 'plate plate--read'}${row.plate.length > 3 ? ' plate--long' : ''}`;
   const rowClass = [
     'irow',
@@ -627,6 +738,16 @@ function Row({ row }: { row: RowData }) {
             >
               Open at source
             </a>
+            <span class="fact__sep" aria-hidden="true">
+              ·
+            </span>
+            <button
+              type="button"
+              class="btn btn--quiet btn--sm"
+              data-row-action={droppedView ? 'restore' : 'drop'}
+            >
+              {droppedView ? 'Restore' : 'Drop'}
+            </button>
           </span>
           <div class="irow__menu">
             <details class="menu-host" data-menu>
@@ -648,6 +769,14 @@ function Row({ row }: { row: RowData }) {
                 >
                   Open at source
                 </a>
+                <button
+                  type="button"
+                  class={droppedView ? 'menu-item' : 'menu-item menu-item--danger'}
+                  role="menuitem"
+                  data-menu-action={droppedView ? 'restore' : 'drop'}
+                >
+                  {droppedView ? 'Restore to the shelf' : 'Drop from my shelves'}
+                </button>
               </div>
             </details>
           </div>
@@ -722,11 +851,26 @@ function Shelf() {
   const current = model.value;
   if (current === null) return <SkeletonRows count={9} />;
   const list = rows.value;
+  const f = filters.value;
+  const droppedView = f.status === 'dropped';
+  const otherFilters =
+    f.q.trim().length > 0 || f.kind !== 'all' || f.source !== 'all' || f.pinned;
 
   if (loading.value && list.length === 0) return <SkeletonRows count={9} />;
 
   if (list.length === 0) {
-    if (current.totals.works === 0) {
+    if (droppedView && current.dropped === 0 && !otherFilters) {
+      return (
+        <div class="empty" role="status">
+          <p class="empty__title">Nothing is dropped.</p>
+          <p class="empty__hint">
+            A story dropped from the shelf is no longer checked for updates and is not shown — and
+            nothing of it is lost. It is listed here, and restoring it brings it back as it was.
+          </p>
+        </div>
+      );
+    }
+    if (!droppedView && current.totals.works === 0) {
       return (
         <div class="empty" role="status">
           <p class="empty__title">The shelf is empty.</p>
@@ -754,11 +898,19 @@ function Shelf() {
     );
   }
 
-  void current;
   return (
     <>
+      {droppedView && (
+        <div class="notice notice--degraded" role="status" data-shelf-dropped-note>
+          <span class="notice__sq" aria-hidden="true" />
+          <span class="notice__body">
+            Dropped: no longer checked for updates, and off your shelves. Everything is kept —
+            restore one and it is back as it was.
+          </span>
+        </div>
+      )}
       {list.map((row) => (
-        <Row key={row.id} row={row} />
+        <Row key={row.id} row={row} droppedView={droppedView} />
       ))}
       {hasMore.value && (
         <div class="more-line">

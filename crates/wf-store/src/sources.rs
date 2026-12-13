@@ -28,10 +28,18 @@ const SOURCE_BY_EXT: &str = "SELECT id, work_id, provider, ext_id, url, title, a
     consecutive_empty, poll_interval_ms, next_poll_at, created_at, updated_at \
     FROM sources WHERE provider = ? AND ext_id = ?";
 
-const SOURCE_NEXT_POLL: &str = "SELECT MIN(next_poll_at) FROM sources WHERE enabled = ?";
+/// A source whose work was dropped from the shelves is on none of the
+/// scheduler's listings, whatever its own `enabled` and `next_poll_at`
+/// say: a dropped work is not polled for updates until it is restored.
+/// Each of the three listings below (`SOURCE_DUE`, `SOURCE_ENABLED`,
+/// `SOURCE_NEXT_POLL`) carries the same `NOT EXISTS`, as `s` is aliased
+/// per statement and a `const` cannot be spliced into a string literal.
+const SOURCE_NEXT_POLL: &str = "SELECT MIN(s.next_poll_at) FROM sources s WHERE s.enabled = ? \
+    AND NOT EXISTS (SELECT 1 FROM library l \
+    WHERE l.work_id = s.work_id AND l.dropped_at IS NOT NULL)";
 const SOURCE_DEGRADED: &str = "SELECT s.provider AS provider, COUNT(*) AS works \
     FROM sources s JOIN library l ON l.work_id = s.work_id \
-    WHERE s.is_primary = ? AND s.enabled = ? AND s.health <> 'ok' \
+    WHERE s.is_primary = ? AND s.enabled = ? AND s.health <> 'ok' AND l.dropped_at IS NULL \
     GROUP BY s.provider ORDER BY works DESC, s.provider ASC";
 
 const SOURCE_LIST_FOR_WORK: &str = "SELECT id, work_id, provider, ext_id, url, title, \
@@ -101,15 +109,19 @@ const SOURCE_DUE: &str = "SELECT id, work_id, provider, ext_id, url, title, auth
     description, cover_url, kind, publish_status, is_primary, priority, enabled, list_state, \
     health, last_error, last_polled_at, last_ok_at, last_change_at, consecutive_failures, \
     consecutive_empty, poll_interval_ms, next_poll_at, created_at, updated_at \
-    FROM sources WHERE enabled = ? AND next_poll_at <= ? \
-    ORDER BY next_poll_at ASC, id ASC LIMIT ?";
+    FROM sources s WHERE s.enabled = ? AND s.next_poll_at <= ? \
+    AND NOT EXISTS (SELECT 1 FROM library l \
+    WHERE l.work_id = s.work_id AND l.dropped_at IS NOT NULL) \
+    ORDER BY s.next_poll_at ASC, s.id ASC LIMIT ?";
 
 /// Every enabled source, due or not (a "check everything" sweep).
 const SOURCE_ENABLED: &str = "SELECT id, work_id, provider, ext_id, url, title, author, \
     description, cover_url, kind, publish_status, is_primary, priority, enabled, list_state, \
     health, last_error, last_polled_at, last_ok_at, last_change_at, consecutive_failures, \
     consecutive_empty, poll_interval_ms, next_poll_at, created_at, updated_at \
-    FROM sources WHERE enabled = ? ORDER BY id ASC LIMIT ?";
+    FROM sources s WHERE s.enabled = ? \
+    AND NOT EXISTS (SELECT 1 FROM library l \
+    WHERE l.work_id = s.work_id AND l.dropped_at IS NOT NULL) ORDER BY s.id ASC LIMIT ?";
 
 pub(crate) const SOURCE_WORK_OF: &str = "SELECT work_id FROM sources WHERE id = ?";
 

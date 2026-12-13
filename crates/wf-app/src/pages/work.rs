@@ -171,6 +171,7 @@ async fn load_work(
                     row.unread_count
                 }),
             cached_count: i64::try_from(cached).unwrap_or(i64::MAX),
+            dropped: library.as_ref().is_some_and(|row| row.dropped_at.is_some()),
         },
         resume,
         sources: sources

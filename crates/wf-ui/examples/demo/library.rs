@@ -76,6 +76,7 @@ struct WorkState {
     pinned: bool,
     notes: String,
     policy: String,
+    dropped: bool,
     reads: std::collections::BTreeSet<i64>,
     sources: Vec<DemoSource>,
 }
@@ -87,6 +88,7 @@ fn demo_work_state() -> WorkState {
         pinned: false,
         notes: "Start the rewind arc after 26.8 — the interludes interleave.".to_owned(),
         policy: "new".to_owned(),
+        dropped: false,
         reads: (1001..=1046).collect(),
         sources: vec![
             DemoSource {
@@ -349,7 +351,14 @@ fn filtered_pool(filters: &LibraryFilters) -> Vec<Demo> {
             let q_ok = q.is_empty()
                 || demo.title.to_lowercase().contains(&q)
                 || demo.author.to_lowercase().contains(&q);
-            let status_ok = filters.status == StatusFilter::All || filters.status == demo.status;
+            // "Dropped" is the shelf's view of the works dropped from it:
+            // they are on that view alone.
+            let status_ok = if filters.dropped_view() {
+                demo.status == StatusFilter::Dropped
+            } else {
+                (filters.status == StatusFilter::All || filters.status == demo.status)
+                    && demo.status != StatusFilter::Dropped
+            };
             let kind_ok = filters.kind == KindFilter::All || filters.kind == demo.kind;
             let source_ok =
                 filters.provider.is_empty() || filters.provider == provider_of(demo.lead);
@@ -473,6 +482,7 @@ fn work_vm() -> WorkVm {
             chapter_count: i64::try_from(total).unwrap_or(i64::MAX),
             unread_count: i64::try_from(total - read_count).unwrap_or(i64::MAX),
             cached_count,
+            dropped: state.dropped,
         },
         resume: Some(resume),
         sources,
@@ -553,6 +563,7 @@ fn chapters_json(aggregate: bool) -> Value {
                 "pinned": state.pinned,
                 "notes": state.notes,
                 "archive_policy": state.policy,
+                "dropped_at": state.dropped.then_some("2026-12-13T00:00:00+00:00"),
                 "counters": {
                     "chapter_count": chapters.len(),
                     "unread_count": chapters.iter().filter(|(.., read)| !read).count(),
@@ -722,14 +733,17 @@ fn json_ok() -> Response {
 
 /// The work-level actions of the demonstration work land in the fixture.
 async fn demo_work_action(
-    Path((id, action)): Path<(i64, String)>,
+    Path((id, action)): Path<(String, String)>,
     Json(payload): Json<Value>,
 ) -> Response {
-    if id == ADDED_WORK || id != DEMO_WORK {
+    let parsed = id.parse::<i64>().ok();
+    if parsed == Some(ADDED_WORK) || parsed != Some(DEMO_WORK) {
         return json_ok();
     }
     let mut state = work_state();
     match action.as_str() {
+        "drop" => state.dropped = true,
+        "restore" => state.dropped = false,
         "status" => {
             if let Some(value) = payload.get("status").and_then(Value::as_str) {
                 value.clone_into(&mut state.status);
@@ -900,6 +914,13 @@ async fn library_route(Query(query): Query<ShelfQuery>, headers: HeaderMap) -> R
         cursor,
         has_more,
         searched,
+        dropped: u32::try_from(
+            pool()
+                .iter()
+                .filter(|demo| demo.status == StatusFilter::Dropped)
+                .count(),
+        )
+        .unwrap_or(u32::MAX),
         added: None,
     };
     page(
@@ -927,6 +948,14 @@ async fn library_more(Query(query): Query<std::collections::HashMap<String, Stri
     );
     let now = wf_ui::pages::inbox::now_unix();
     let rows = filtered_pool(&filters);
+    let dropped = u32::try_from(
+        pool()
+            .iter()
+            .filter(|demo| demo.status == StatusFilter::Dropped)
+            .count(),
+    )
+    .unwrap_or(u32::MAX);
+    let works = demo_totals().works;
     if !filters.q.trim().is_empty() {
         let mut rows = rows;
         rows.sort_by_key(|demo| demo.title.to_lowercase());
@@ -940,6 +969,8 @@ async fn library_more(Query(query): Query<std::collections::HashMap<String, Stri
                 "rows": worded.iter().map(wf_ui::pages::library::row_json).collect::<Vec<_>>(),
                 "cursor": Value::Null,
                 "hasMore": false,
+                "dropped": dropped,
+                "works": works,
             })),
         )
             .into_response();
@@ -957,6 +988,8 @@ async fn library_more(Query(query): Query<std::collections::HashMap<String, Stri
             "rows": worded.iter().map(wf_ui::pages::library::row_json).collect::<Vec<_>>(),
             "cursor": next,
             "hasMore": has_more,
+            "dropped": dropped,
+            "works": works,
         })),
     )
         .into_response()

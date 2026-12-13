@@ -33,6 +33,7 @@ interface LibraryState {
   chapterCount: number;
   unreadCount: number;
   cachedCount: number;
+  dropped: boolean;
 }
 
 interface ResumeData {
@@ -80,6 +81,8 @@ interface Endpoints {
   sourceBase: string;
   chapterBase: string;
   archive: string;
+  drop: string;
+  restore: string;
   remove: string;
   events: string;
 }
@@ -382,6 +385,8 @@ async function refreshAll(): Promise<void> {
       chapterCount: result.data.library?.counters.chapter_count ?? items.length,
       unreadCount: result.data.library?.counters.unread_count ?? 0,
       cachedCount: items.filter((item) => item.has_content).length,
+      dropped:
+        result.data.library?.dropped_at !== null && result.data.library?.dropped_at !== undefined,
     };
     sources.value = (result.data.sources as ApiSource[]).map(mapSource);
     chapters.value = items.slice(0, Math.max(chapters.value.length, 60)).map((item) =>
@@ -401,6 +406,7 @@ interface Aggregate {
     pinned: boolean;
     notes: string;
     archive_policy: string;
+    dropped_at?: string | null;
     counters: { chapter_count: number; unread_count: number; read_count: number };
   } | null;
   sources: ApiSource[];
@@ -878,6 +884,43 @@ async function readThrough(rowId: string): Promise<void> {
   }
 }
 
+function setDropped(next: boolean): Promise<void> {
+  const current = model.value;
+  const currentLib = lib.value;
+  if (current === null || currentLib === null || currentLib.dropped === next) {
+    return Promise.resolve();
+  }
+  const previous = currentLib.dropped;
+  const endpoint = next ? current.endpoints.drop : current.endpoints.restore;
+  const opposite = next ? current.endpoints.restore : current.endpoints.drop;
+  lib.value = { ...currentLib, dropped: next };
+  refreshLocal();
+  return run({
+    attempt: () => post(endpoint, {}),
+    rollback: () => {
+      const restore = lib.value;
+      if (restore !== null) {
+        lib.value = { ...restore, dropped: previous };
+        refreshLocal();
+      }
+    },
+    okToast: next
+      ? `${current.work.title} dropped from your shelves`
+      : `${current.work.title} restored to your shelves`,
+    errToast: next ? 'The serial could not be dropped' : 'The serial could not be restored',
+    undo: {
+      run: async () => {
+        await post(opposite, {});
+        const cur = lib.value;
+        if (cur !== null) {
+          lib.value = { ...cur, dropped: previous };
+          refreshLocal();
+        }
+      },
+    },
+  }).then(() => undefined);
+}
+
 function stopTracking(): void {
   const current = model.value;
   if (current === null) return;
@@ -915,6 +958,12 @@ function handleWorkAction(action: string): void {
       break;
     case 'notes-save':
       void notesSave();
+      break;
+    case 'drop':
+      void setDropped(true);
+      break;
+    case 'restore':
+      void setDropped(false);
       break;
     case 'remove':
       stopTracking();
@@ -1415,6 +1464,27 @@ function ChaptersSection() {
   );
 }
 
+function DroppedBand() {
+  return (
+    <div class="notice notice--degraded" role="status" data-work-dropped>
+      <span class="notice__sq" aria-hidden="true" />
+      <span class="notice__body">
+        Dropped — this serial is not checked for updates, and is off your shelves. Your place and
+        what was downloaded are kept.
+        <span class="notice__actions">
+          <button
+            class="btn btn--secondary btn--sm"
+            type="button"
+            data-work-action="restore"
+          >
+            Restore to my shelves
+          </button>
+        </span>
+      </span>
+    </div>
+  );
+}
+
 function WorkPage() {
   const current = model.value;
   if (current === null) return null;
@@ -1422,6 +1492,7 @@ function WorkPage() {
   if (state === null) return null;
   return (
     <>
+      {state.dropped && <DroppedBand />}
       {current.resume !== null && <ResumeBand resume={current.resume} title={current.work.title} />}
       <ReadingSection state={state} />
       <SourcesSection list={sources.value} />
@@ -1430,6 +1501,11 @@ function WorkPage() {
         <h2 class="grp-h">About this serial</h2>
         {current.work.description.trim().length > 0 && <p class="work-desc">{current.work.description}</p>}
         <div class="about-actions">
+          {!state.dropped && (
+            <button class="btn btn--quiet" type="button" data-work-action="drop">
+              Drop from my shelves
+            </button>
+          )}
           <button class="btn btn--danger" type="button" data-dialog-open="confirm-remove">
             Stop tracking
           </button>

@@ -58,6 +58,9 @@ pub struct LibraryStateVm {
     pub unread_count: i64,
     /// Chapters with an offline copy stored.
     pub cached_count: i64,
+    /// Dropped from the shelves: not checked for updates, on no shelf and
+    /// in no Inbox — and everything kept, for when it is restored.
+    pub dropped: bool,
 }
 
 /// Where the owner stopped, when they stopped part-way.
@@ -168,6 +171,8 @@ impl WorkVm {
                 "chapterBase": "/api/demo/chapters",
                 "archive": "/api/demo/confirm",
                 "remove": "/api/demo/fail",
+                "drop": format!("/api/demo/works/{id}/drop"),
+                "restore": format!("/api/demo/works/{id}/restore"),
                 "events": "/api/demo/shelf-events",
             })
         } else {
@@ -179,6 +184,8 @@ impl WorkVm {
                 "sourceBase": "/api/v2/sources",
                 "chapterBase": "/api/v2/chapters",
                 "archive": format!("{base}/archive"),
+                "drop": format!("{base}/drop"),
+                "restore": format!("{base}/restore"),
                 "remove": base,
                 "events": "/api/v2/events",
             })
@@ -203,6 +210,7 @@ impl WorkVm {
                 "chapterCount": self.library.chapter_count,
                 "unreadCount": self.library.unread_count,
                 "cachedCount": self.library.cached_count,
+                "dropped": self.library.dropped,
             },
             "resume": self.resume.as_ref().map(|resume| serde_json::json!({
                 "href": resume.href,
@@ -432,12 +440,15 @@ pub fn work_shell(theme: ThemePref, csrf: &str, vm: &WorkVm, preview: bool) -> M
     })
 }
 
-/// The page's body: resume band, reading band, sources, chapters, about,
-/// and the removal dialog. The island re-renders exactly this from the
-/// payload, so taking over is invisible.
+/// The page's body: the dropped band, resume band, reading band, sources,
+/// chapters, about, and the removal dialog. The island re-renders exactly
+/// this from the payload, so taking over is invisible.
 #[must_use]
 pub fn work_content(vm: &WorkVm) -> Markup {
     html! {
+        @if vm.library.dropped {
+            (dropped_band())
+        }
         @if let Some(resume) = &vm.resume {
             (resume_band(vm, resume))
         }
@@ -808,8 +819,31 @@ fn chapter_row_view(row: &ChapterRowVm, pending: bool) -> Markup {
     }
 }
 
-/// The danger band: stopping tracking, confirmed by a dialog. The data
-/// cannot be restored, so there is no undo — the dialog is the guard.
+/// The dropped band: the serial is off the shelves. Nothing of it is lost
+/// — the place and the copies are kept — and it is not checked for updates;
+/// the button brings it back.
+#[must_use]
+fn dropped_band() -> Markup {
+    html! {
+        div.notice.notice--degraded role="status" data-work-dropped {
+            span.notice__sq aria-hidden="true" {}
+            span.notice__body {
+                "Dropped — this serial is not checked for updates, and is off your shelves. \
+                 Your place and what was downloaded are kept."
+                span.notice__actions {
+                    button.btn.btn--secondary.btn--sm type="button" data-work-action="restore" {
+                        "Restore to my shelves"
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The "About" section, with the two ways a shelf can let a serial go:
+/// dropping it (nothing lost, and it can be restored) and stopping
+/// tracking, which deletes and is confirmed by a dialog — the data cannot
+/// be restored, so there is no undo; the dialog is the guard.
 #[must_use]
 fn tracking_section(vm: &WorkVm) -> Markup {
     html! {
@@ -819,6 +853,11 @@ fn tracking_section(vm: &WorkVm) -> Markup {
                 p.work-desc { (vm.work.description) }
             }
             div.about-actions {
+                @if !vm.library.dropped {
+                    button.btn.btn--quiet type="button" data-work-action="drop" {
+                        "Drop from my shelves"
+                    }
+                }
                 button.btn.btn--danger type="button" data-dialog-open="confirm-remove" {
                     "Stop tracking"
                 }
@@ -880,6 +919,7 @@ mod tests {
                 chapter_count: 62,
                 unread_count: 16,
                 cached_count: 30,
+                dropped: false,
             },
             resume: Some(ResumeVm {
                 href: "/read/918".to_owned(),
@@ -1020,6 +1060,9 @@ mod tests {
             "/api/v2/works/7/read-through"
         );
         assert_eq!(payload["endpoints"]["chapterBase"], "/api/v2/chapters");
+        assert_eq!(payload["endpoints"]["drop"], "/api/v2/works/7/drop");
+        assert_eq!(payload["endpoints"]["restore"], "/api/v2/works/7/restore");
+        assert_eq!(payload["library"]["dropped"], false);
 
         let preview: serde_json::Value =
             serde_json::from_str(&vm().island_json(true)).expect("the payload is JSON");
@@ -1027,6 +1070,27 @@ mod tests {
             preview["endpoints"]["chapters"],
             "/api/demo/works/7/chapters"
         );
+        assert_eq!(preview["endpoints"]["drop"], "/api/demo/works/7/drop");
+        assert_eq!(preview["endpoints"]["restore"], "/api/demo/works/7/restore");
+    }
+
+    #[test]
+    fn a_dropped_work_shows_the_restore_band_instead_of_the_drop_button() {
+        let active = work_shell(ThemePref::Auto, "tok", &vm(), false).into_string();
+        assert!(!active.contains("data-work-dropped"));
+        assert!(active.contains("data-work-action=\"drop\""));
+        assert!(active.contains("Drop from my shelves"));
+
+        let mut model = vm();
+        model.library.dropped = true;
+        let dropped = work_shell(ThemePref::Auto, "tok", &model, false).into_string();
+        assert!(dropped.contains("data-work-dropped"));
+        assert!(dropped.contains("data-work-action=\"restore\""));
+        assert!(dropped.contains("Restore to my shelves"));
+        assert!(!dropped.contains("data-work-action=\"drop\""));
+        let payload: serde_json::Value =
+            serde_json::from_str(&model.island_json(false)).expect("the payload is JSON");
+        assert_eq!(payload["library"]["dropped"], true);
     }
 
     #[test]

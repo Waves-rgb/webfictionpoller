@@ -63,9 +63,35 @@ impl JobHandler for PagesHandler {
     }
 }
 
+/// The library row of the work a chapter belongs to, when it is tracked.
+async fn library_of_chapter(
+    store: &Store,
+    chapter_id: ChapterId,
+) -> Result<Option<wf_store::LibraryRow>> {
+    let Some(chapter) = store.chapters().get(chapter_id).await? else {
+        return Ok(None);
+    };
+    let Some(source) = store.sources().get(chapter.source_id).await? else {
+        return Ok(None);
+    };
+    store.library().get(source.work_id).await
+}
+
 /// Runs one content job. When the reader is already fetching this chapter
 /// on demand, the job waits for that fetch instead of asking the site twice.
+///
+/// A work dropped from the shelves is not fetched for in the background,
+/// however its job was queued: nothing more of it is asked of any site until
+/// it is restored. (Opening one of its chapters still fetches that chapter
+/// on demand — there the owner is asking, not the queue.)
 async fn run_content_job(cx: &JobContext<'_>, chapter_id: ChapterId) -> Result<()> {
+    if library_of_chapter(cx.store, chapter_id)
+        .await?
+        .is_some_and(|library| library.dropped_at.is_some())
+    {
+        tracing::debug!(chapter = chapter_id.0, "not fetched: the work is dropped");
+        return Ok(());
+    }
     if let Some(result) = cx
         .content_gate
         .await_in_flight(chapter_id, cx.deadline)
@@ -555,11 +581,13 @@ pub(crate) async fn apply_policy(
     wake: &tokio::sync::Notify,
     work_id: wf_core::ids::WorkId,
 ) -> Result<usize> {
-    let policy = store
-        .library()
-        .get(work_id)
-        .await?
-        .map_or(ArchivePolicy::None, |l| l.archive_policy);
+    let library = store.library().get(work_id).await?;
+    // A dropped work keeps every copy it has, and gains none: its policy
+    // waits for it to come back.
+    if library.as_ref().is_some_and(|l| l.dropped_at.is_some()) {
+        return Ok(0);
+    }
+    let policy = library.map_or(ArchivePolicy::None, |l| l.archive_policy);
     if policy == ArchivePolicy::None {
         return Ok(0);
     }

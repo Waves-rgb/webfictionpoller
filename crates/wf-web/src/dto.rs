@@ -323,6 +323,10 @@ pub struct LibraryDto {
     pub last_update_at: Option<String>,
     /// When the row last changed.
     pub updated_at: String,
+    /// When the work was dropped from the shelves; absent while it is on
+    /// them. A dropped work is neither polled for updates nor shown by any
+    /// listing that does not ask for dropped works, and keeps everything.
+    pub dropped_at: Option<String>,
 }
 
 /// The maintained counter block.
@@ -361,6 +365,7 @@ impl LibraryDto {
             },
             last_update_at: ts(row.last_update_at),
             updated_at: ts_set(row.updated_at),
+            dropped_at: ts(row.dropped_at),
         }
     }
 }
@@ -383,24 +388,7 @@ impl LibraryItemDto {
     /// its primary source, when one is given.
     #[must_use]
     pub fn from_row(item: &LibraryItem, source: Option<&wf_store::Source>) -> Self {
-        let library = LibraryRow {
-            work_id: item.work_id,
-            status: item.status,
-            rating: item.rating,
-            notes: item.notes.clone(),
-            archive_policy: item.archive_policy,
-            pinned: item.pinned,
-            added_at: item.added_at,
-            last_read_at: item.last_read_at,
-            current_chapter_id: item.current_chapter_id,
-            current_progress: item.current_progress,
-            chapter_count: item.chapter_count,
-            unread_count: item.unread_count,
-            new_unread_count: item.new_unread_count,
-            read_count: item.read_count,
-            last_update_at: item.last_update_at,
-            updated_at: item.library_updated_at,
-        };
+        let library = item.library_row();
         let work = Work {
             id: item.work_id,
             kind: item.kind,

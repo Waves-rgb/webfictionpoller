@@ -22,7 +22,7 @@ const LIBRARY_COLS: &str = "w.id AS work_id, w.kind AS kind, w.title AS title, \
     l.current_progress AS current_progress, l.chapter_count AS chapter_count, \
     l.unread_count AS unread_count, l.new_unread_count AS new_unread_count, \
     l.read_count AS read_count, l.last_update_at AS last_update_at, \
-    l.updated_at AS library_updated_at";
+    l.updated_at AS library_updated_at, l.dropped_at AS dropped_at";
 
 const LIBRARY_FROM: &str = "FROM library l JOIN works w ON w.id = l.work_id";
 
@@ -33,7 +33,8 @@ const LIBRARY_INSERT: &str = "INSERT INTO library (work_id, status, rating, note
 
 const LIBRARY_GET: &str = "SELECT work_id, status, rating, notes, archive_policy, pinned, \
     added_at, last_read_at, current_chapter_id, current_progress, chapter_count, unread_count, \
-    new_unread_count, read_count, last_update_at, updated_at FROM library WHERE work_id = ?";
+    new_unread_count, read_count, last_update_at, updated_at, dropped_at \
+    FROM library WHERE work_id = ?";
 
 const LIBRARY_SET_STATUS: &str = "UPDATE library SET status = ?, updated_at = ? WHERE work_id = ?";
 
@@ -49,14 +50,25 @@ const LIBRARY_SET_PINNED: &str = "UPDATE library SET pinned = ?, updated_at = ? 
 const LIBRARY_SET_ARCHIVE_POLICY: &str =
     "UPDATE library SET archive_policy = ?, updated_at = ? WHERE work_id = ?";
 
+/// Drops the work from the shelves: when it was dropped is kept, and
+/// nothing else about it changes. Only a work on the shelves can be.
+const LIBRARY_DROP: &str = "UPDATE library \
+    SET dropped_at = ?, updated_at = ? WHERE work_id = ? AND dropped_at IS NULL";
+
+/// Brings a dropped work back exactly as it was.
+const LIBRARY_RESTORE: &str = "UPDATE library \
+    SET dropped_at = NULL, updated_at = ? WHERE work_id = ? AND dropped_at IS NOT NULL";
+
 const LIBRARY_TOTALS: &str = "SELECT COUNT(*) AS works, \
     CAST(COALESCE(SUM(unread_count), 0) AS BIGINT) AS unread, \
     CAST(COALESCE(SUM(new_unread_count), 0) AS BIGINT) AS new_unread, \
-    CAST(COALESCE(SUM(read_count), 0) AS BIGINT) AS read_count FROM library";
+    CAST(COALESCE(SUM(read_count), 0) AS BIGINT) AS read_count \
+    FROM library WHERE dropped_at IS NULL";
 
 const LIBRARY_FIRST_TRACKED: &str = "SELECT MIN(added_at) FROM library";
-const LIBRARY_STATUS_COUNTS: &str =
-    "SELECT status, COUNT(*) FROM library GROUP BY status ORDER BY status";
+const LIBRARY_STATUS_COUNTS: &str = "SELECT status, COUNT(*) FROM library WHERE dropped_at IS NULL \
+    GROUP BY status ORDER BY status";
+const LIBRARY_DROPPED_COUNT: &str = "SELECT COUNT(*) FROM library WHERE dropped_at IS NOT NULL";
 
 const LIBRARY_BACKLOG: &str = "UPDATE chapters SET is_backlog = ? \
     WHERE is_backlog = ? AND source_id IN (SELECT id FROM sources WHERE work_id = ?)";
@@ -131,8 +143,8 @@ crate::repo! {
             let mut b = builder();
             b.push("SELECT work_id, status, rating, notes, archive_policy, pinned, \
                 added_at, last_read_at, current_chapter_id, current_progress, chapter_count, \
-                unread_count, new_unread_count, read_count, last_update_at, updated_at \
-                FROM library WHERE work_id IN (");
+                unread_count, new_unread_count, read_count, last_update_at, updated_at, \
+                dropped_at FROM library WHERE work_id IN (");
             let mut sep = b.separated(", ");
             for work_id in chunk {
                 sep.push_bind(work_id.0);
@@ -163,6 +175,12 @@ crate::repo! {
         b.push(' ');
         b.push(LIBRARY_FROM);
         b.push(" WHERE 1=1");
+        // A dropped work is on no listing but the one that asks for it.
+        b.push(if query.dropped == Some(true) {
+            " AND l.dropped_at IS NOT NULL"
+        } else {
+            " AND l.dropped_at IS NULL"
+        });
         if let Some(status) = query.status {
             b.push(" AND l.status = ").push_bind(status.as_str());
         }
@@ -299,7 +317,43 @@ crate::repo! {
         Ok(())
     }
 
-    /// Library-wide totals and per-status counts.
+    /// Drops the work from the shelves: it is no longer polled for updates
+    /// nor shown, and everything it has is kept. Returns `false` if it was
+    /// dropped already (or is not tracked).
+    async fn drop(pool: &Pool, work_id: WorkId, now: Timestamp) -> Result<bool> {
+        let res = q(LIBRARY_DROP)
+            .bind(now.as_micros())
+            .bind(now.as_micros())
+            .bind(work_id.0)
+            .execute(pool)
+            .await
+            .map_err(sql_err)?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    /// Brings a dropped work back as it was. Returns `false` if it was on
+    /// the shelves already.
+    async fn restore(pool: &Pool, work_id: WorkId, now: Timestamp) -> Result<bool> {
+        let res = q(LIBRARY_RESTORE)
+            .bind(now.as_micros())
+            .bind(work_id.0)
+            .execute(pool)
+            .await
+            .map_err(sql_err)?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    /// How many works are dropped from the shelves.
+    async fn dropped_count(pool: &Pool) -> Result<i64> {
+        let row = qa::<(i64,)>(LIBRARY_DROPPED_COUNT)
+            .fetch_one(pool)
+            .await
+            .map_err(sql_err)?;
+        Ok(row.0)
+    }
+
+    /// Library-wide totals and per-status counts, over the works on the
+    /// shelves: a dropped one is in none of them.
     async fn totals(pool: &Pool) -> Result<LibraryTotals> {
         let row = qa::<(i64, i64, i64, i64)>(LIBRARY_TOTALS)
             .fetch_one(pool)

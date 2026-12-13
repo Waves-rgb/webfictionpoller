@@ -17,6 +17,7 @@
 pub mod admin;
 pub mod auth_routes;
 pub mod chapters;
+pub mod dropped;
 pub mod interchange;
 pub mod library;
 pub mod sources;
@@ -113,6 +114,8 @@ fn json_routes(state: &Arc<WebState>) -> Router<Arc<WebState>> {
             "/works/{id}/archive-policy",
             axum::routing::post(library::set_archive_policy),
         )
+        .route("/works/{id}/drop", axum::routing::post(dropped::drop))
+        .route("/works/{id}/restore", axum::routing::post(dropped::restore))
         .route(
             "/works/{id}/read-through",
             axum::routing::post(works::read_through),

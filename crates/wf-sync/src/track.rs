@@ -41,6 +41,18 @@ impl JobHandler for TrackSourceHandler {
                     .await?;
                 Ok(())
             }
+            // It was dropped, and is asked for again: it comes back as it
+            // was, and is checked at once for what it missed.
+            Tracked::Restored { work_id, source_id } => {
+                crate::scheduler::enqueue_check_now(cx.store, cx.bus, cx.wake, source_id).await?;
+                cx.bus
+                    .publish(
+                        Event::new(EventKind::LibraryChanged, json!({ "reason": "restored" }))
+                            .work(work_id),
+                    )
+                    .await?;
+                Ok(())
+            }
             // Tracked already: nothing to add, and no poll to force.
             Tracked::Already => Ok(()),
         }
@@ -56,9 +68,35 @@ enum Tracked {
     },
     /// It was tracked already.
     Already,
+    /// It was tracked, and dropped since: asking for its location again
+    /// brought it back to the shelves as it was.
+    Restored {
+        work_id: WorkId,
+        source_id: SourceId,
+    },
 }
 
 /// Starts tracking the work at the job's location.
+async fn existing_source_outcome(store: &Store, existing: &wf_store::Source) -> Result<Tracked> {
+    let dropped = store
+        .library()
+        .get(existing.work_id)
+        .await?
+        .is_some_and(|library| library.dropped_at.is_some());
+    if !dropped {
+        return Ok(Tracked::Already);
+    }
+    store
+        .library()
+        .restore(existing.work_id, Timestamp::now())
+        .await?;
+    tracing::info!(work = existing.work_id.0, "a dropped work is tracked again");
+    Ok(Tracked::Restored {
+        work_id: existing.work_id,
+        source_id: existing.id,
+    })
+}
+
 async fn track(store: &Store, registry: &Registry, job: &TrackSourceJob) -> Result<Tracked> {
     let url = Url::parse(job.url.trim())
         .map_err(|e| Error::InvalidInput(format!("not a URL: {} ({e})", job.url)))?;
@@ -87,13 +125,12 @@ async fn track(store: &Store, registry: &Registry, job: &TrackSourceJob) -> Resu
             reference.provider.as_str()
         ))
     })?;
-    if store
+    if let Some(existing) = store
         .sources()
         .by_provider_ext(reference.provider.as_str(), &reference.ext_id)
         .await?
-        .is_some()
     {
-        return Ok(Tracked::Already);
+        return existing_source_outcome(store, &existing).await;
     }
 
     let now = Timestamp::now();

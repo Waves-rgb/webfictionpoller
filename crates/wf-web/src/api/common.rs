@@ -88,6 +88,11 @@ pub struct ListParams {
     pub provider: Option<String>,
     /// Pinned filter.
     pub pinned: Option<bool>,
+    /// Only the works dropped from the shelves (`true`). Anything else
+    /// leaves them out: no listing shows a dropped work that does not ask.
+    pub dropped: Option<bool>,
+    /// Only works whose title or author match these words.
+    pub q: Option<String>,
     /// Sort order (`recently_updated`, `recently_read`, `title`, `unread`,
     /// `rating`).
     pub sort: Option<String>,
@@ -129,6 +134,12 @@ pub fn parse_library_query(params: &ListParams) -> Result<LibraryQuery> {
     }
     query.provider.clone_from(&params.provider);
     query.pinned = params.pinned;
+    query.dropped = params.dropped.filter(|dropped| *dropped);
+    query.search = params
+        .q
+        .as_deref()
+        .map(|q| q.trim().to_owned())
+        .filter(|q| !q.is_empty());
     if let Some(sort) = &params.sort {
         query.sort = match sort.as_str() {
             "recently_updated" => wf_store::LibrarySort::RecentlyUpdated,
@@ -198,6 +209,24 @@ pub async fn announce_progress(
     }
     if let Err(err) = sink.publish(event).await {
         tracing::debug!(error = %err, "a progress change was not announced");
+    }
+}
+
+/// Says on the event stream that a work left the shelves or came back to
+/// them, for every page that shows it: the Inbox, the shelf, Discover, the
+/// work's own page. The change is saved by the time this runs, so a stream
+/// that is not there, or one that fails, changes nothing and is logged.
+pub async fn announce_library(state: &WebState, work_id: wf_core::ids::WorkId, reason: &str) {
+    let Some(sink) = state.ports.sink.clone() else {
+        return;
+    };
+    let event = wf_core::events::Event::new(
+        wf_core::events::EventKind::LibraryChanged,
+        serde_json::json!({ "reason": reason }),
+    )
+    .work(work_id);
+    if let Err(err) = sink.publish(event).await {
+        tracing::debug!(error = %err, "a change of the shelves was not announced");
     }
 }
 

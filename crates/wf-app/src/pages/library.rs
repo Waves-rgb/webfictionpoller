@@ -142,6 +142,9 @@ async fn library_more(
             "cursor": vm.cursor,
             "hasMore": vm.has_more,
             "searched": vm.searched,
+            // The counts follow the page: dropping or restoring one changes both.
+            "dropped": vm.dropped,
+            "works": vm.totals.works,
         })),
         Err(err) => json_err(err),
     }
@@ -320,6 +323,7 @@ async fn load_library(
     now: i64,
 ) -> Result<LibraryVm> {
     let totals = store.library().totals().await?;
+    let dropped = store.library().dropped_count().await?;
     let q = filters.q.trim();
     let searched = (!q.is_empty()).then(|| q.to_owned());
     let sort = match filters.sort {
@@ -329,9 +333,17 @@ async fn load_library(
         wf_ui::pages::library::Sort::Unread => LibrarySort::Unread,
         wf_ui::pages::library::Sort::Rating => LibrarySort::Rating,
     };
+    // "Dropped" in the status menu is the shelf's view of the works
+    // dropped from it — not the reading status of that name.
+    let dropped_view = filters.dropped_view();
     let query = LibraryQuery {
         search: searched.clone(),
-        status: status_opt(filters.status),
+        dropped: dropped_view.then_some(true),
+        status: if dropped_view {
+            None
+        } else {
+            status_opt(filters.status)
+        },
         kind: kind_opt(filters.kind),
         provider: (!filters.provider.is_empty()).then(|| filters.provider.clone()),
         pinned: filters.pinned.opt(),
@@ -359,6 +371,7 @@ async fn load_library(
         cursor: next,
         has_more: more,
         searched,
+        dropped: u32::try_from(dropped).unwrap_or(u32::MAX),
         added,
     })
 }
