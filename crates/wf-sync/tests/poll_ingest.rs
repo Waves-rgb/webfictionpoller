@@ -489,3 +489,175 @@ async fn check_now_jumps_the_queue_with_priority_zero() {
     h.idle().await;
     assert_eq!(h.chapters(source).await.len(), 1);
 }
+
+// ---------------------------------------------------------------------------
+// Carried sources, history, and requests this instance never sent.
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn a_carried_source_is_polled_like_one_listed_here() {
+    // The legacy app listed this story and has polled it since; its three
+    // newest chapters were carried over. The site's full list also holds an
+    // older chapter this instance never had.
+    let h = harness(fast_config()).await;
+    h.set_feed(
+        "c1",
+        &[("1", "One"), ("2", "Two"), ("3", "Three")],
+        "\"v1\"",
+    );
+    h.set_full(
+        "c1",
+        &[("0", "Zero"), ("1", "One"), ("2", "Two"), ("3", "Three")],
+        "\"v1\"",
+    );
+    let (_work, source) = h
+        .carry("c1", &[("1", "One"), ("2", "Two"), ("3", "Three")], true)
+        .await;
+    let mut events = h.sync.bus().subscribe(0);
+    h.start();
+
+    poll(&h, source).await;
+
+    assert!(
+        h.fetcher
+            .requests_to("https://test.example/story/c1/full")
+            .is_empty(),
+        "a source listed before is never asked for its full list"
+    );
+    assert_eq!(
+        h.fetcher
+            .requests_to("https://test.example/story/c1/feed")
+            .len(),
+        1,
+        "its first poll here is the steady-state one"
+    );
+    assert_eq!(h.chapters(source).await.len(), 3, "nothing was added");
+    let src = h.source(source).await;
+    assert_eq!(src.health, SourceHealth::Ok);
+    assert_eq!(src.consecutive_failures, 0);
+    assert_none_within(
+        &mut events,
+        EventKind::ChaptersAdded,
+        Duration::from_millis(400),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_full_listing_never_announces_the_storys_own_past() {
+    // The state the first switch was made in: a carried source with no
+    // listing state, so its first poll is the full list. The legacy app kept
+    // a Royal Road story's ten newest; every other chapter is history.
+    let h = harness(fast_config()).await;
+    h.set_feed(
+        "c2",
+        &[("1", "One"), ("2", "Two"), ("3", "Three")],
+        "\"v1\"",
+    );
+    h.set_full(
+        "c2",
+        &[("0", "Zero"), ("1", "One"), ("2", "Two"), ("3", "Three")],
+        "\"v1\"",
+    );
+    let (work, source) = h
+        .carry("c2", &[("1", "One"), ("2", "Two"), ("3", "Three")], false)
+        .await;
+    let mut events = h.sync.bus().subscribe(0);
+    h.start();
+
+    poll(&h, source).await;
+
+    let chapters = h.chapters(source).await;
+    assert_eq!(chapters.len(), 4, "the full listing filled the gap");
+    let older = &chapters[0];
+    assert_eq!(older.ch_key, "0");
+    assert_eq!(older.ord, 0, "positions follow the full listing");
+    assert!(
+        older.is_backlog,
+        "a chapter older than those on hand is history"
+    );
+    let library = h.library(work).await;
+    assert_eq!(library.unread_count, 4, "history is unread…");
+    assert_eq!(library.new_unread_count, 0, "…but none of it is news");
+    assert_none_within(
+        &mut events,
+        EventKind::ChaptersAdded,
+        Duration::from_millis(400),
+    )
+    .await;
+    // Filing history is not a change in the story: no burst of re-checks.
+    let src = h.source(source).await;
+    assert_ne!(src.poll_interval_ms, 120_000, "no two-minute re-check");
+    assert_eq!(src.health, SourceHealth::Ok);
+}
+
+#[tokio::test]
+async fn a_request_this_instance_did_not_send_is_not_a_failed_poll() {
+    let h = harness(fast_config()).await;
+    h.set_feed("c3", &[("1", "One")], "\"v1\"");
+    let (_work, source) = h.track("c3", Kind::Text, ArchivePolicy::None).await;
+    let mut events = h.sync.bus().subscribe(0);
+    h.start();
+    // A poll that reaches the site, so the source has a record to keep.
+    poll(&h, source).await;
+    let before = h.source(source).await;
+    assert_eq!(before.health, SourceHealth::Ok);
+    assert!(before.last_polled_at.is_some());
+
+    // Then our own pacing refuses every listing of this host (what the
+    // fetch pipeline answers when its rate bucket is empty, a pause is on,
+    // or the solver is busy).
+    h.fetcher.route("https://test.example/story/c3/feed", |_| {
+        Err(wf_core::Error::Deferred {
+            reason: "host rate bucket empty".into(),
+            retry_after: Some(Duration::from_secs(20)),
+        })
+    });
+    h.sync.check_now(source).await.unwrap();
+    let rescheduled = wait_matching(
+        &mut events,
+        |e| e.kind == EventKind::JobChanged && e.data["rescheduled"] == serde_json::json!(true),
+        1,
+        Duration::from_secs(5),
+    )
+    .await
+    .remove(0);
+
+    let after = h.source(source).await;
+    assert_eq!(
+        after.health,
+        SourceHealth::Ok,
+        "nothing was learned about the site"
+    );
+    assert_eq!(
+        after.last_polled_at, before.last_polled_at,
+        "no poll was recorded"
+    );
+    assert_eq!(after.consecutive_failures, 0);
+    assert_eq!(after.last_error, before.last_error);
+    assert_eq!(
+        after.next_poll_at, before.next_poll_at,
+        "its schedule is its own"
+    );
+    assert_none_within(
+        &mut events,
+        EventKind::SourcePolled,
+        Duration::from_millis(400),
+    )
+    .await;
+
+    // The job waits out the pause, and the wait is not an attempt.
+    let job_id = wf_core::ids::JobId(rescheduled.data["job_id"].as_i64().unwrap_or_default());
+    let job = h
+        .store
+        .jobs()
+        .get(job_id)
+        .await
+        .unwrap()
+        .expect("the job is there");
+    assert_eq!(job.kind, wf_sync::job_kinds::POLL_SOURCE);
+    assert_eq!(job.state, wf_store::JobState::Queued);
+    assert_eq!(job.attempts, 0);
+    assert!(job.run_at > Timestamp::now().minus(Duration::from_secs(1)));
+    assert!(job.last_error.is_none(), "{:?}", job.last_error);
+}

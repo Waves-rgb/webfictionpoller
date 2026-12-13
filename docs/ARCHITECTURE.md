@@ -76,7 +76,9 @@ The pipeline, in order:
 2. **Cache.** Memory LRU for small hot bodies, then a disk cache: a redb index plus
    content-addressed zstd body files, LRU-evicted to a size cap. Freshness follows RFC 9111/5861
    via `http-cache-semantics`. **Stale-if-error**: when the origin fails, the last good copy is
-   served with `origin = Stale`.
+   served with `origin = Stale` — for reading. A listing, or any request that insists on a body,
+   refuses it: the engine client turns a stale copy into a network error, so an outage is
+   recorded as one and never as "checked, nothing new".
 3. **Cache modes.** `Default` honours origin freshness. `Revalidate` *always* sends the
    validators and uses the cached body only to satisfy a 304 — list polls use this so an
    origin's `max-age` can never hide a change. `NoStore`, `ForceNetwork`, `OnlyCached` do what
@@ -86,8 +88,11 @@ The pipeline, in order:
    no cached body is retried as a forced network request.
 5. **Coalescing.** Identical in-flight requests (same cache key) share one network call.
 6. **Host governance.** Per host: a GCRA token bucket, a concurrency cap, a circuit breaker, and
-   a `not_before` instant set from `Retry-After` on 429/503. A request made before `not_before`
-   fails immediately with `Error::RateLimited { retry_after }` — **no worker ever sleeps**.
+   a `not_before` instant set from `Retry-After` on 429/503. A request that would violate any of
+   them is **not attempted**: it fails immediately with `Error::Deferred { reason, retry_after }`
+   — **no worker ever sleeps**. Nothing was learned about the site, so nothing is recorded
+   against the source, and the job returns when the wait has passed. (A 429 from the site itself
+   is `Error::RateLimited`, and is the site's doing.)
    Rates adapt (AIMD) between the engine's rate and a ceiling, backing off when the host pushes
    back.
 7. **Escalation ladder**, sticky per `(host, route class)` and persisted: `Plain` (reqwest) →
@@ -95,7 +100,10 @@ The pipeline, in order:
    (FlareSolverr, optional). A challenge is detected from the `cf-mitigated` response header,
    with a cheap body sniff as fallback. A solver's result (`userAgent` + `cf_clearance` cookies)
    is stored as the host's browser session and **reused**, never re-solved per request. Tiers
-   step back down after a streak of successes.
+   step back down after a streak of successes. **One solve is in flight at a time, across every
+   host and job**, and the sidecar is told to give up when the request's own time is over: a
+   queue of solves is a queue of browsers, and a small host has room for one. A request that
+   finds the solver busy is not attempted.
 8. **Retry.** Jittered exponential backoff (backon) for transport errors, timeouts and 5xx,
    bounded by the request timeout and the context deadline.
 9. **Deadline and cancellation.** `req.timeout` and `req.token` are honoured; shutdown
@@ -104,6 +112,10 @@ The pipeline, in order:
     preference (AO3: IPv4 only, one in flight, ≥ 5 s spacing, minutes-long backoff on 429).
 11. **Metrics** per engine and host: requests, bytes, 304 rate, latency percentiles, error
     classes, circuit state.
+12. **Fetching off.** `WFP_HTTP__FETCHING=false` refuses every outbound request with
+    `Error::Deferred` and logs what it would have asked for (address, route class, engine, tier):
+    a rehearsal of a deployment against real data, or a restore that must not reach any site.
+    The line printed at startup says `fetching off`.
 
 Known site facts the pipeline must respect (see `docs/breakdown/05` and `08`):
 
@@ -290,7 +302,11 @@ a parity test asserts both backends expose the same tables and columns.
   `apply_archive_policy`, `link_work`, `gc`; the app additionally registers `sync_account`
   (`wf-atsu`) when an atsu.moe client id is configured.
 - **No boot storm.** `next_poll_at` is persisted; the first import spreads sources evenly across
-  one interval.
+  one interval. A source carried over by the importer starts as *already listed*
+  (`wf_store::LIST_STATE_LISTED`), so its first poll here is the steady-state one — a feed. A
+  source with no listing state gets a full listing on its first poll, as a newly tracked work
+  must; on the first switch of a real install every carried source did, and six hundred
+  SpaceBattles threadmarks pages were asked for inside a minute.
 - **Cadence.** `interval = clamp(target × dormant × status × failure, engine.min, engine.max)`
   with ±15 % jitter. `target` is the user's per-engine setting (default 15 min, overridden per
   engine: AO3 6 h, MangaDex/atsu/Dreamy 1 h, NovelDex 30 min). `dormant` doubles every 30 days
@@ -302,6 +318,14 @@ a parity test asserts both backends expose the same tables and columns.
   against the source's known keys → one batched upsert in a transaction → counters updated →
   `ChaptersAdded` event. If a tail window contains no previously known key, a `Full` listing is
   scheduled to backfill the gap.
+- **History is not news.** A full listing of a source that has chapters files everything up to
+  the last chapter on hand as backlog — as a first listing is filed — and only what comes after
+  it can arrive in the Inbox. (The legacy app kept a Royal Road story's ten newest chapters;
+  a full listing filed the other fifty as unread arrivals.) Filing history is not a change: no
+  burst of re-checks. A tail listing's new chapters continue after the highest position on hand.
+- **Not attempted is not failed.** A request this instance's own pacing refused
+  (`Error::Deferred`) leaves the source's health, failure count and schedule as they were; the
+  job is brought back when the request can go.
 - **Events** go to the `events` table and an in-process broadcast bus; `wf-web` streams them as
   SSE with `Last-Event-ID` replay. The routes that change reading progress say so too
   (`progress_changed`, through the `EventSink` port). Pages follow the stream by reading again
@@ -438,6 +462,9 @@ fetched on request and takes its place in the strip as it arrives; "Continue rea
 - **Logs**: the console output, in the configured format, and — with `LOG_DIR` — a daily file
   beside it of which the newest 14 are kept. Compose caps the container's log at three files of
   20 MB.
+- **A small host.** FlareSolverr runs a browser. The pipeline never gives it more than one
+  request at a time; on a host of a few GB give the app a memory limit of its own, keep the
+  worker pool small, and rehearse with `WFP_HTTP__FETCHING=false` before the first start.
 
 ## 13. Contributor conventions (binding)
 

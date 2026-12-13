@@ -27,6 +27,9 @@ pub mod code {
     pub const CONFLICT: &str = "conflict";
     /// Slow down (login throttle or upstream rate limit).
     pub const RATE_LIMITED: &str = "rate_limited";
+    /// The request was not sent: this server's own pacing or protection
+    /// refused it. Nothing failed upstream; ask again after the wait.
+    pub const NOT_ATTEMPTED: &str = "not_attempted";
     /// The store has no representation for this request.
     pub const NOT_REPRESENTABLE: &str = "not_representable";
     /// A port or adapter needed by the route is not wired.
@@ -206,7 +209,9 @@ impl From<CoreError> for ApiError {
             CoreError::InvalidInput(_) | CoreError::Parse(_) => StatusCode::BAD_REQUEST,
             CoreError::Unauthenticated(_) => StatusCode::UNAUTHORIZED,
             CoreError::Restricted(_) | CoreError::Blocked(_) => StatusCode::FORBIDDEN,
-            CoreError::RateLimited { .. } => StatusCode::TOO_MANY_REQUESTS,
+            CoreError::RateLimited { .. } | CoreError::Deferred { .. } => {
+                StatusCode::TOO_MANY_REQUESTS
+            }
             CoreError::Timeout(_) => StatusCode::GATEWAY_TIMEOUT,
             CoreError::Cancelled => {
                 StatusCode::from_u16(499).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
@@ -225,6 +230,7 @@ impl From<CoreError> for ApiError {
             CoreError::Unauthenticated(_) => code::UNAUTHENTICATED,
             CoreError::Restricted(_) | CoreError::Blocked(_) => code::FORBIDDEN,
             CoreError::RateLimited { .. } => code::RATE_LIMITED,
+            CoreError::Deferred { .. } => code::NOT_ATTEMPTED,
             CoreError::Timeout(_) => code::TIMEOUT,
             CoreError::Cancelled => code::CANCELLED,
             CoreError::Storage(_) => code::STORAGE,
@@ -234,12 +240,14 @@ impl From<CoreError> for ApiError {
             | CoreError::UnexpectedContent { .. } => code::UPSTREAM,
             CoreError::Other(_) => code::INTERNAL,
         };
-        // RateLimited carries the server-suggested wait in the details.
+        // RateLimited and Deferred carry the suggested wait in the details.
         let details = match &err {
-            CoreError::RateLimited { retry_after } => json!({
-                "retry_after_seconds": retry_after
-                    .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX)),
-            }),
+            CoreError::RateLimited { retry_after } | CoreError::Deferred { retry_after, .. } => {
+                json!({
+                    "retry_after_seconds": retry_after
+                        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX)),
+                })
+            }
             _ => Value::Null,
         };
         let message = err.to_string();

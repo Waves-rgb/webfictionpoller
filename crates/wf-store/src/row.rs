@@ -596,7 +596,20 @@ pub struct ImportSourceState {
     pub last_polled_at: Option<Timestamp>,
     /// Failures in a row.
     pub consecutive_failures: i64,
+    /// The listing state the source starts with, as the JSON the engine
+    /// layer stores on a source. `None` leaves the column as it is: an
+    /// empty state, with which every engine's first poll is a full listing.
+    /// A source the legacy app had listed is given
+    /// [`LIST_STATE_LISTED`](crate::LIST_STATE_LISTED), so its first poll
+    /// here is the steady-state one.
+    pub list_state: Option<String>,
 }
+
+/// The listing state of a source that was listed before this instance knew
+/// it: its chapters are on hand, and the next poll is the steady-state one
+/// (a feed, revalidated) rather than the full listing a newly added work
+/// gets. The same JSON as `wf_engine::types::ListState::complete()`.
+pub const LIST_STATE_LISTED: &str = "{\"complete\":true}";
 
 // ---------------------------------------------------------------------------
 // chapters
@@ -694,13 +707,15 @@ pub struct RemoteProgress {
     pub at: Timestamp,
 }
 
-/// A known chapter key of one source: `ch_key -> (id, published_at)`.
+/// A known chapter key of one source: `ch_key -> (id, published_at, ord)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KnownChapter {
     /// Database key of the chapter.
     pub id: ChapterId,
     /// Publication instant, when known.
     pub published_at: Option<Timestamp>,
+    /// Position within the source, as stored.
+    pub ord: i64,
 }
 
 // ---------------------------------------------------------------------------

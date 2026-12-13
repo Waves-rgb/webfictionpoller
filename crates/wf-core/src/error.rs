@@ -26,6 +26,20 @@ pub enum Error {
         retry_after: Option<Duration>,
     },
 
+    /// The request was not sent. This instance's own pacing or protection
+    /// refused it — an empty rate bucket, a pause an earlier `Retry-After`
+    /// left, an open circuit breaker, a solver busy with another request — so
+    /// nothing was learned about the site. It is not a failure of the
+    /// resource: nothing about the resource changes, and the work comes back
+    /// when [`retry_after`](Self::Deferred::retry_after) has passed.
+    #[error("not attempted: {reason}{}", retry_after.map(|d| format!(" (retry after {d:?})")).unwrap_or_default())]
+    Deferred {
+        /// Which of this instance's own rules refused.
+        reason: String,
+        /// How long until it would let the request through, when known.
+        retry_after: Option<Duration>,
+    },
+
     /// An anti-bot challenge (for example a Cloudflare managed challenge).
     #[error("blocked by anti-bot protection: {0}")]
     Blocked(String),
@@ -112,7 +126,11 @@ impl Error {
     pub fn is_transient(&self) -> bool {
         matches!(
             self,
-            Self::Network(_) | Self::Timeout(_) | Self::RateLimited { .. } | Self::Io(_)
+            Self::Network(_)
+                | Self::Timeout(_)
+                | Self::RateLimited { .. }
+                | Self::Deferred { .. }
+                | Self::Io(_)
         ) || matches!(self, Self::Status { status, .. } if *status >= 500)
     }
 
@@ -127,7 +145,7 @@ impl Error {
             Self::Network(_) | Self::Timeout(_) | Self::Io(_) | Self::Storage(_) => {
                 ErrorClass::Transient
             }
-            Self::RateLimited { .. } => ErrorClass::Throttled,
+            Self::RateLimited { .. } | Self::Deferred { .. } => ErrorClass::Throttled,
             Self::Blocked(_) => ErrorClass::Blocked,
             Self::Unauthenticated(_) | Self::Restricted(_) => ErrorClass::Auth,
             Self::Cancelled => ErrorClass::Cancelled,
@@ -159,11 +177,12 @@ impl Error {
         Self::InvalidInput(msg.into())
     }
 
-    /// `Some(delay)` when the error carries a server-suggested wait.
+    /// `Some(delay)` when the error carries a wait: the server's suggestion,
+    /// or the time until this instance's own pacing lets a request through.
     #[must_use]
     pub fn retry_after(&self) -> Option<Duration> {
         match self {
-            Self::RateLimited { retry_after } => *retry_after,
+            Self::RateLimited { retry_after } | Self::Deferred { retry_after, .. } => *retry_after,
             _ => None,
         }
     }
@@ -243,5 +262,30 @@ mod tests {
             Error::from(std::io::Error::from(std::io::ErrorKind::TimedOut)),
             Error::Timeout(_)
         ));
+    }
+
+    #[test]
+    fn deferred_is_throttled_and_names_no_resource_failure() {
+        let err = Error::Deferred {
+            reason: "host rate bucket empty".into(),
+            retry_after: Some(Duration::from_secs(3)),
+        };
+        assert_eq!(err.class(), ErrorClass::Throttled);
+        assert!(err.is_transient());
+        assert_eq!(err.retry_after(), Some(Duration::from_secs(3)));
+        assert_eq!(
+            err.to_string(),
+            "not attempted: host rate bucket empty (retry after 3s)"
+        );
+        // Without a wait it still says what refused.
+        let bare = Error::Deferred {
+            reason: "the solver is busy with another request".into(),
+            retry_after: None,
+        };
+        assert_eq!(err.class(), bare.class());
+        assert_eq!(
+            bare.to_string(),
+            "not attempted: the solver is busy with another request"
+        );
     }
 }

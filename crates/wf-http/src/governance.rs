@@ -2,10 +2,13 @@
 //! circuit breaker, `not_before` pause from `Retry-After` and AIMD rate
 //! adaptation.
 //!
-//! Governance **never sleeps**: a request that would violate the rate limit or
-//! a host pause fails immediately with [`Error::RateLimited`]. Only the
-//! concurrency semaphore awaits (bounded by the request deadline and token) —
-//! that is its purpose.
+//! Governance **never sleeps**: a request that would violate the rate limit,
+//! a host pause or the breaker fails immediately with
+//! [`Error::Deferred`] — it was not attempted, so nothing was learned about
+//! the site and the caller records no failure against the resource. (An
+//! answer of 429 from the site itself is [`Error::RateLimited`], classified
+//! by the engine client.) Only the concurrency semaphore awaits (bounded by
+//! the request deadline and token) — that is its purpose.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -82,17 +85,22 @@ impl Breaker {
                     tracing::info!(state = "half_open", "circuit breaker allows a probe");
                     self.admit()
                 } else {
-                    Err(Error::Network(format!(
-                        "host circuit open (cooldown {}s left)",
-                        self.cooldown.saturating_sub(opened.elapsed()).as_secs()
-                    )))
+                    let left = self.cooldown.saturating_sub(opened.elapsed());
+                    Err(Error::Deferred {
+                        reason: format!(
+                            "host circuit open ({}s of its cooldown left)",
+                            left.as_secs()
+                        ),
+                        retry_after: Some(left),
+                    })
                 }
             }
             BreakerState::HalfOpen => {
                 if self.probing {
-                    Err(Error::Network(
-                        "host circuit half-open: probe in flight".into(),
-                    ))
+                    Err(Error::Deferred {
+                        reason: "host circuit half-open: a probe is in flight".into(),
+                        retry_after: None,
+                    })
                 } else {
                     self.probing = true;
                     Ok(())
@@ -234,7 +242,8 @@ impl HostGovernor {
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .release_probe();
-                    return Err(Error::RateLimited {
+                    return Err(Error::Deferred {
+                        reason: "host paused by an earlier Retry-After".into(),
                         retry_after: Some(at - now),
                     });
                 }
@@ -253,7 +262,8 @@ impl HostGovernor {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .release_probe();
-                Err(Error::RateLimited {
+                Err(Error::Deferred {
+                    reason: "host rate bucket empty".into(),
                     retry_after: Some(not_until.wait_time_from(SystemTime::now())),
                 })
             },
@@ -520,10 +530,15 @@ mod tests {
             assert!(g.admit_fast().is_ok());
         }
         let err = g.admit_fast().unwrap_err();
-        let Error::RateLimited { retry_after } = err else {
-            panic!("expected RateLimited, got {err:?}");
+        let Error::Deferred {
+            retry_after,
+            reason,
+        } = err
+        else {
+            panic!("expected Deferred, got {err:?}");
         };
         assert!(retry_after.unwrap_or_default() > Duration::ZERO);
+        assert!(reason.contains("rate bucket"), "{reason}");
     }
 
     #[test]
@@ -531,7 +546,7 @@ mod tests {
         let g = gov();
         g.pause_until(Instant::now() + Duration::from_millis(50));
         let err = g.admit_fast().unwrap_err();
-        assert!(matches!(err, Error::RateLimited { .. }), "{err:?}");
+        assert!(matches!(err, Error::Deferred { .. }), "{err:?}");
         std::thread::sleep(Duration::from_millis(60));
         assert!(g.admit_fast().is_ok());
     }

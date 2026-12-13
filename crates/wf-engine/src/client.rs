@@ -274,7 +274,9 @@ impl<'c, 'a> RequestBuilder<'c, 'a> {
         tokio::select! {
             r = self.cx.fetcher.fetch(req) => r,
             () = token.cancelled() => Err(Error::Cancelled),
-            () = tokio::time::sleep_until(deadline) => Err(Error::Timeout(self.url.to_string())),
+            () = tokio::time::sleep_until(deadline) => {
+                Err(Error::Timeout(format!(": {}", self.url)))
+            }
         }
     }
 
@@ -287,6 +289,18 @@ impl<'c, 'a> RequestBuilder<'c, 'a> {
         let url = req.url.clone();
         let resp = self.execute(req).await?;
         let resp = classify(resp, &url)?;
+        // A listing, or anything that insists on a body, is a statement about
+        // now. When the site did not answer and the pipeline offers the last
+        // good copy instead, that copy is not one: an old feed taken for a
+        // fresh answer would record an outage as "checked, nothing new".
+        // Reading a chapter is different — its text does not change with the
+        // hour — so there the copy is served, marked stale in `Doc::origin`.
+        if resp.origin == ResponseOrigin::Stale && (self.required || self.route == RouteClass::Feed)
+        {
+            return Err(Error::Network(format!(
+                "{url}: the site did not answer (the last good copy is stale and was not used)"
+            )));
+        }
         if resp.is_not_modified() {
             return Ok(None);
         }

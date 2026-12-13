@@ -207,6 +207,9 @@ pub(crate) async fn fetch_chapter_content(
         .await;
     match fetched {
         Err(Error::Cancelled) => Err(Error::Cancelled),
+        // Not attempted (our own pacing refused it): the chapter keeps its
+        // record; the job comes back when the request can go.
+        Err(err @ Error::Deferred { .. }) => Err(err),
         Err(err) => {
             store
                 .chapters()

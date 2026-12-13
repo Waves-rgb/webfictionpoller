@@ -58,6 +58,7 @@ mod works;
 #[cfg(test)]
 mod tests;
 
+pub use crate::row::LIST_STATE_LISTED;
 pub use crate::row::{
     ApiToken, Blob, Chapter, ChapterUpdate, Cover, EventRecord, ImportSourceState, InboxArrival,
     InboxItem, InboxQuery, Job, JobState, KeyVal, KeysetCursor, KnownChapter, LibraryItem,

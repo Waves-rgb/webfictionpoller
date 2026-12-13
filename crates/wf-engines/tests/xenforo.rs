@@ -481,6 +481,69 @@ async fn tail_poll_parses_the_recorded_sb_feed() {
     assert!(!list.state.complete);
 }
 
+/// A source the legacy app already listed starts here with that state
+/// (`{"complete": true}`), and its first poll is the feed. Without it the
+/// first poll is the full list — the threadmarks page — which on `SpaceBattles`
+/// is a Cloudflare challenge: the first switch of an install asked for six
+/// hundred of them inside a minute.
+#[tokio::test]
+async fn a_source_listed_before_is_polled_through_its_feed_first() {
+    let engine = sb();
+    let fetcher = fetcher_with(&["sb_threadmarks"]);
+    let src = parsed_src(&engine, SB_THREAD);
+    let listed: wf_engine::ListState = serde_json::from_str(r#"{"complete":true}"#).unwrap();
+
+    let list = engine
+        .list(
+            &mut ctx(&fetcher, providers::SPACEBATTLES, None),
+            &src,
+            ListMode::Auto,
+            Some(&listed),
+        )
+        .await
+        .expect("the feed is polled")
+        .modified()
+        .expect("a body comes back");
+
+    assert_eq!(list.window, wf_engine::Window::Tail);
+    assert_eq!(list.chapters.len(), 10);
+    assert_eq!(fetcher.request_count(), 1, "one request: the feed");
+    assert!(
+        fetcher.requests()[0]
+            .url
+            .as_str()
+            .ends_with("/threadmarks.rss"),
+        "asked for the feed, not the threadmarks page"
+    );
+}
+
+#[tokio::test]
+async fn a_source_never_listed_is_asked_for_its_full_list_first() {
+    // The contrast, and the reason the listing state is carried: with no
+    // state the first request is the threadmarks page.
+    let engine = sb();
+    let src = parsed_src(
+        &engine,
+        "https://forums.spacebattles.com/threads/7s-and-2s.1238702/",
+    );
+    let load_range = "https://forums.spacebattles.com/threads/7s-and-2s.1238702/threadmarks-load-range?category_id=1&min=-1&max=5000";
+    let fetcher = fetcher_with_fixture_at("sb_thread_challenge", load_range);
+
+    match engine
+        .list(
+            &mut ctx(&fetcher, providers::SPACEBATTLES, None),
+            &src,
+            ListMode::Auto,
+            None,
+        )
+        .await
+    {
+        Err(Error::Blocked(target)) => assert!(target.contains("threadmarks-load-range")),
+        other => panic!("expected Blocked, got {other:?}"),
+    }
+    assert_eq!(fetcher.request_count(), 1);
+}
+
 #[tokio::test]
 async fn second_poll_sends_the_stored_etag_and_short_circuits() {
     let engine = sb();

@@ -22,14 +22,18 @@
 //! 5. **Coalescing**: identical in-flight requests share one network call.
 //! 6. **Host governance**: GCRA rate limit (governor), concurrency
 //!    semaphore, circuit breaker, and a `not_before` pause from
-//!    `Retry-After`. A violating request fails immediately with
-//!    [`wf_core::Error::RateLimited`] — nothing ever sleeps inside the
-//!    pipeline. Rates adapt AIMD between a floor and the configured rate.
+//!    `Retry-After`. A violating request was not attempted and fails
+//!    immediately with [`wf_core::Error::Deferred`] — nothing ever sleeps
+//!    inside the pipeline, and nothing is recorded against the resource.
+//!    (A 429 from the site is [`wf_core::Error::RateLimited`].) Rates adapt
+//!    AIMD between a floor and the configured rate.
 //! 7. **Escalation ladder**, sticky per `(host, route class)` and persisted:
 //!    `Plain` (reqwest) → `BrowserProfile` (wreq, feature `impersonate`) →
 //!    `BrowserSession` (stored cookies + user agent) → `Solver`
 //!    (`FlareSolverr`). A solver's session is stored and reused; tiers step
-//!    down after a streak of successes.
+//!    down after a streak of successes. One solve is in flight at a time,
+//!    across every host: the sidecar runs a browser, and a queue of solves
+//!    is a queue of browsers.
 //! 8. **Retry**: jittered exponential backoff (backon) for transport errors,
 //!    timeouts and 5xx only, bounded by the request timeout and token.
 //! 9. **Deadlines and cancellation**: `req.timeout` and `req.token` are

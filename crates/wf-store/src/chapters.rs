@@ -25,7 +25,8 @@ const CHAPTER_GET: &str = "SELECT id, source_id, ch_key, url, title, ch_number, 
     progress_origin, progress_anchor, content_key, content_hash, content_at, content_error, extras, \
     first_seen_at, is_backlog FROM chapters WHERE id = ?";
 
-const CHAPTER_BY_KEYS: &str = "SELECT ch_key, id, published_at FROM chapters WHERE source_id = ?";
+const CHAPTER_BY_KEYS: &str =
+    "SELECT ch_key, id, published_at, ord FROM chapters WHERE source_id = ?";
 
 const CHAPTER_LIST_FOR_SOURCE: &str = "SELECT id, source_id, ch_key, url, title, ch_number, \
     volume, published_at, word_count, page_count, ord, progress, progress_at, read_at, \
@@ -92,6 +93,7 @@ row! {
         pub ch_key: String = "ch_key",
         pub id: ChapterId = "id" viai parse_id_i,
         pub published_at: Option<Timestamp> = "published_at" viai_opt parse_ts_opt_i,
+        pub ord: i64 = "ord",
     }
 }
 
@@ -182,8 +184,8 @@ crate::repo! {
         Ok(inserted)
     }
 
-    /// The source's known chapter keys with their ids and publication
-    /// instants (the diff input for the next poll).
+    /// The source's known chapter keys with their ids, publication instants
+    /// and positions (the diff input for the next poll).
     async fn known_keys(
         pool: &Pool,
         source_id: SourceId,
@@ -201,6 +203,7 @@ crate::repo! {
                     KnownChapter {
                         id: r.id,
                         published_at: r.published_at,
+                        ord: r.ord,
                     },
                 )
             })

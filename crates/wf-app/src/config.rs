@@ -117,6 +117,11 @@ pub struct Http {
     /// Whether the browser-profile client may be used on the escalation
     /// ladder.
     pub impersonation: bool,
+    /// Whether a request may leave this instance. `false` refuses every
+    /// outbound one and logs what it would have asked for: a rehearsal of a
+    /// deployment against real data, or a restore that must not reach any
+    /// site. (`WFP_HTTP__FETCHING=false`.)
+    pub fetching: bool,
 }
 
 /// Polling and the worker pool.
@@ -227,6 +232,7 @@ impl Default for Http {
         Self {
             flaresolverr_url: None,
             impersonation: true,
+            fetching: true,
         }
     }
 }
@@ -461,10 +467,11 @@ impl Config {
             Database::Postgres(_) => "postgres".to_owned(),
         };
         format!(
-            "listening on {}; {database}; data in {}; workers {}",
+            "listening on {}; {database}; data in {}; workers {}; fetching {}",
             self.server.addr,
             self.paths.data_dir.display(),
-            self.sync.workers
+            self.sync.workers,
+            if self.http.fetching { "on" } else { "off" }
         )
     }
 
@@ -597,6 +604,29 @@ mod tests {
         assert_eq!(
             config.http.flaresolverr_url.as_deref(),
             Some("http://flaresolverr:8191")
+        );
+    }
+
+    #[test]
+    // `Jail::expect_with` takes a closure returning figment's large error.
+    #[allow(clippy::result_large_err)]
+    fn fetching_off_is_a_setting_and_is_said_at_startup() {
+        // The environment is read as the figment is built, so that happens
+        // inside the jail, where the variable exists.
+        let mut assembled: Option<Result<Config>> = None;
+        Jail::expect_with(|jail| {
+            jail.set_env("WFP_HTTP__FETCHING", "false");
+            let figment = base().merge(Env::prefixed("WFP_").split("__"));
+            assembled = Some(Config::assemble(&figment, &|_| None));
+            Ok(())
+        });
+        let config = assembled.expect("assembled inside the jail").unwrap();
+        assert!(!config.http.fetching);
+        let summary = config.summary();
+        assert!(summary.ends_with("fetching off"), "{summary}");
+        assert!(
+            Config::default().summary().ends_with("fetching on"),
+            "and on unless said otherwise"
         );
     }
 

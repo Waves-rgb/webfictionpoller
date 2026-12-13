@@ -84,12 +84,13 @@ const SOURCE_RECORD_POLL: &str = "UPDATE sources SET health = ?, last_error = ?,
     poll_interval_ms = ?, next_poll_at = ?, updated_at = ? \
     WHERE id = ?";
 
-/// Restores the poll bookkeeping a legacy install recorded for a source.
-/// Scheduling is deliberately untouched: a source that has never been polled
-/// by this instance keeps `next_poll_at` and gets its first poll spread like
-/// any other.
+/// Restores the poll bookkeeping a legacy install recorded for a source, and
+/// the listing state it starts with. Scheduling is deliberately untouched: a
+/// source that has never been polled by this instance keeps `next_poll_at`
+/// and gets its first poll spread like any other.
 const SOURCE_APPLY_IMPORT_STATE: &str = "UPDATE sources SET health = ?, last_error = ?, \
-    last_ok_at = ?, last_polled_at = ?, consecutive_failures = ?, updated_at = ? \
+    last_ok_at = ?, last_polled_at = ?, consecutive_failures = ?, \
+    list_state = COALESCE(?, list_state), updated_at = ? \
     WHERE id = ?";
 
 const SOURCE_DUE: &str = "SELECT id, work_id, provider, ext_id, url, title, author, \
@@ -352,6 +353,7 @@ crate::repo! {
             .bind(state.last_ok_at.map(Timestamp::as_micros))
             .bind(state.last_polled_at.map(Timestamp::as_micros))
             .bind(state.consecutive_failures)
+            .bind(state.list_state.as_deref())
             .bind(now.as_micros())
             .bind(id.0)
             .execute(pool)

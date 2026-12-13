@@ -13,6 +13,11 @@
 //!    listing to backfill the gap.
 //! 4. A first-time listing runs in `Full` mode, enqueues a cover fetch and
 //!    content jobs according to the work's offline policy.
+//! 5. A full listing of a source that has chapters files what comes before
+//!    the last chapter on hand as backlog: history, never news.
+//! 6. A request this instance's own pacing refused was not attempted
+//!    ([`Error::Deferred`]): nothing is recorded against the source, and the
+//!    job comes back when the request would be let through.
 
 use std::collections::HashMap;
 use std::time::Instant;
@@ -135,6 +140,10 @@ pub(crate) async fn poll_source(cx: &JobContext<'_>, job: PollJob) -> Result<()>
             // Shutdown: record nothing, leave the job for the stale sweeper.
             Err(Error::Cancelled)
         }
+        // Nothing was asked of the site (our rate bucket, a pause, the
+        // breaker, a busy solver, fetching switched off): the source keeps
+        // its record, and the runner brings the job back when it can go.
+        Err(err @ Error::Deferred { .. }) => Err(err),
         Err(err) => record_error(cx, &source, &work, status, started, &err).await,
         Ok(Fetched::NotModified) => {
             record_unchanged(cx, &source, &work, status, started).await?;
@@ -376,16 +385,34 @@ async fn record_unchanged(
 }
 
 /// The position of the `new_index`-th new chapter in a tail listing: it
-/// continues after the chapters already known.
-fn append_ord(known_len: usize, new_index: usize) -> i64 {
-    i64::try_from(known_len)
-        .unwrap_or(0)
-        .saturating_add(i64::try_from(new_index).unwrap_or(0))
+/// continues after the highest position on hand. (Counting the known chapters
+/// would do for a list numbered from zero; a carried or backfilled source's
+/// positions need not start there.)
+fn append_ord(after: i64, new_index: usize) -> i64 {
+    after.saturating_add(i64::try_from(new_index).unwrap_or(0))
+}
+
+/// Where a tail listing's new chapters start: one past the highest position
+/// on hand.
+fn next_ord(known: &HashMap<String, KnownChapter>) -> i64 {
+    known
+        .values()
+        .map(|chapter| chapter.ord)
+        .max()
+        .map_or(0, |ord| ord.saturating_add(1))
 }
 
 /// Diffs a listing against the source's known keys and builds the upsert
 /// rows. Full listings carry every chapter (repairing positions); tail
 /// listings only carry the new appends, leaving known positions alone.
+///
+/// A chapter is news only when it comes after everything on hand. In a full
+/// listing of a source that has chapters, everything up to the last one on
+/// hand is history — the part of the list this instance never had — and is
+/// filed as backlog, as a first listing is. Otherwise the first full listing
+/// of a carried source would announce its whole past as unread arrivals: the
+/// legacy app kept a Royal Road story's ten newest chapters, so the other
+/// fifty arrived as "new".
 fn plan_rows(
     list: &ChapterList,
     known: &HashMap<String, KnownChapter>,
@@ -393,6 +420,15 @@ fn plan_rows(
 ) -> Vec<NewChapter> {
     let first_run = known.is_empty();
     let full_window = list.window == Window::Full;
+    // The last place in a full listing that is already on hand, if any is.
+    let last_on_hand = if first_run {
+        None
+    } else {
+        list.chapters
+            .iter()
+            .rposition(|ch| known.contains_key(&ch.key))
+    };
+    let after = next_ord(known);
     let mut rows: Vec<NewChapter> = Vec::with_capacity(list.chapters.len());
     for (index, ch) in list.chapters.iter().enumerate() {
         let is_new = !known.contains_key(&ch.key);
@@ -403,7 +439,18 @@ fn plan_rows(
         let ord = if full_window {
             i64::try_from(index).unwrap_or(0)
         } else {
-            append_ord(known.len(), rows.len())
+            append_ord(after, rows.len())
+        };
+        // History: a first listing's chapters, or — in a full listing —
+        // whatever lies up to the last chapter on hand. A full listing that
+        // matches nothing on hand is all history: nothing in it can be
+        // shown to have come after what was known.
+        let history = if !is_new {
+            false
+        } else if first_run {
+            true
+        } else {
+            full_window && last_on_hand.is_none_or(|last| index <= last)
         };
         rows.push(NewChapter {
             ch_key: ch.key.clone(),
@@ -418,7 +465,7 @@ fn plan_rows(
             extras: serde_json::to_value(&ch.extras)
                 .unwrap_or_else(|_| serde_json::Value::Object(serde_json::Map::default())),
             first_seen_at: now,
-            is_backlog: first_run,
+            is_backlog: history,
         });
     }
     rows
@@ -445,6 +492,13 @@ async fn ingest(
     } else {
         store.chapters().upsert_batch(source.id, &rows, now).await?
     };
+    // News is what was inserted and is not history. A work's first listing
+    // is a change of its own (the shelf gained a story); filing history into
+    // a source that has chapters is not — no burst of re-checks for it.
+    let news = rows
+        .iter()
+        .any(|row| !row.is_backlog && inserted.contains(&row.ch_key));
+    let listed_something_new = !inserted.is_empty() && (first_run || news);
 
     // --- work metadata from the primary source -----------------------------
     if source.is_primary {
@@ -496,20 +550,13 @@ async fn ingest(
 
     // --- what arrived ----------------------------------------------------------
     let arrivals = announce(cx, source, work, first_run).await?;
+    let changed = listed_something_new || arrivals > 0;
 
     // --- the poll itself, recorded last ----------------------------------------
     // Until this succeeds the source is still due, so an interruption above
     // only costs another poll: the chapters are already stored, and
     // `announce` finds them through their discovery time.
-    record_ok(
-        cx,
-        source,
-        work,
-        status,
-        started,
-        !inserted.is_empty() || arrivals > 0,
-    )
-    .await
+    record_ok(cx, source, work, status, started, changed).await
 }
 
 /// Refreshes the work row's metadata from the primary source's listing.
@@ -610,14 +657,26 @@ mod tests {
     }
 
     fn known(keys: &[&str]) -> HashMap<String, KnownChapter> {
-        keys.iter()
+        let placed: Vec<(&str, i64)> = keys
+            .iter()
             .enumerate()
-            .map(|(i, key)| {
+            .map(|(i, key)| ((*key), i64::try_from(i).unwrap_or(0)))
+            .collect();
+        known_at(&placed)
+    }
+
+    /// Known chapters at the positions given.
+    fn known_at(placed: &[(&str, i64)]) -> HashMap<String, KnownChapter> {
+        placed
+            .iter()
+            .enumerate()
+            .map(|(i, (key, ord))| {
                 (
                     (*key).to_string(),
                     KnownChapter {
                         id: ChapterId(i64::try_from(i).unwrap_or(i64::MAX - 1) + 1),
                         published_at: None,
+                        ord: *ord,
                     },
                 )
             })
@@ -637,6 +696,68 @@ mod tests {
             .map(|row| (row.ch_key.clone(), row.ord))
             .collect();
         assert_eq!(ords, vec![("a".to_string(), 3), ("c".to_string(), 4)]);
+    }
+
+    #[test]
+    fn tail_appends_continue_after_the_highest_position_on_hand() {
+        // A carried Royal Road source: only its ten newest chapters were
+        // ever stored, numbered 53..62 once its full listing repaired them.
+        // What arrives next belongs after 62, not at position 10.
+        let list = listing(&["63", "62"], Window::Tail);
+        let rows = plan_rows(
+            &list,
+            &known_at(&[("53", 53), ("62", 62)]),
+            Timestamp::UNIX_EPOCH,
+        );
+        assert_eq!(rows.len(), 1, "the known chapter is left alone");
+        assert_eq!((rows[0].ch_key.as_str(), rows[0].ord), ("63", 63));
+        assert!(!rows[0].is_backlog, "and it is news");
+    }
+
+    #[test]
+    fn a_full_listing_files_what_came_before_the_known_chapters_as_history() {
+        // The same source, given its full listing: four chapters, of which
+        // only the last two were on hand.
+        let list = listing(&["k1", "k2", "k3", "k4"], Window::Full);
+        let rows = plan_rows(&list, &known(&["k3", "k4"]), Timestamp::UNIX_EPOCH);
+        let filed: Vec<(&str, bool)> = rows
+            .iter()
+            .map(|row| (row.ch_key.as_str(), row.is_backlog))
+            .collect();
+        assert_eq!(
+            filed,
+            vec![("k1", true), ("k2", true), ("k3", false), ("k4", false)],
+            "the two older chapters are history; the two on hand are only re-positioned"
+        );
+        assert_eq!(rows[0].ord, 0);
+        assert_eq!(rows[3].ord, 3, "positions follow the full listing");
+    }
+
+    #[test]
+    fn a_full_listing_announces_only_what_comes_after_the_known_chapters() {
+        let list = listing(&["k1", "k2", "k3", "k4"], Window::Full);
+        let known = known(&["k1", "k2"]);
+        let rows = plan_rows(&list, &known, Timestamp::UNIX_EPOCH);
+        // Among the chapters that are new to the shelf.
+        let news: Vec<&str> = rows
+            .iter()
+            .filter(|row| !row.is_backlog && !known.contains_key(&row.ch_key))
+            .map(|row| row.ch_key.as_str())
+            .collect();
+        assert_eq!(news, vec!["k3", "k4"]);
+    }
+
+    #[test]
+    fn a_full_listing_matching_nothing_on_hand_is_all_history() {
+        // Nothing in it can be shown to have come after what was known, so
+        // none of it is announced.
+        let list = listing(&["n1", "n2"], Window::Full);
+        let rows = plan_rows(&list, &known(&["old"]), Timestamp::UNIX_EPOCH);
+        assert_eq!(rows.len(), 2);
+        assert!(
+            rows.iter().all(|row| row.is_backlog),
+            "nothing is news when nothing is placed"
+        );
     }
 
     #[test]

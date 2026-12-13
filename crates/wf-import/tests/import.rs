@@ -800,6 +800,60 @@ async fn unknown_provider_url_is_carried_and_reported() {
     );
 }
 
+/// A carried source was listed by the legacy app before this instance knew
+/// it, and starts with the state that says so. Without it every engine's
+/// first poll is a full listing: on the first switch, six hundred
+/// `SpaceBattles` sources asked for their threadmarks pages inside a minute,
+/// and each of those is a Cloudflare challenge.
+#[tokio::test]
+async fn a_carried_source_starts_as_already_listed() {
+    let (store, _dir, _pg) = target_store().await;
+    let blobs_dir = tempfile::tempdir().unwrap();
+    let blobs = BlobStore::open(blobs_dir.path()).unwrap();
+    let (legacy, _legacy_dir) = legacy_db(SCHEMA, FULL_SEED).await;
+    import(
+        &store,
+        &blobs,
+        &legacy,
+        &import_options(),
+        &builtin_registry(),
+    )
+    .await
+    .unwrap();
+
+    let works = store
+        .library()
+        .list(&LibraryQuery::default())
+        .await
+        .unwrap();
+    assert_eq!(works.len(), 2);
+    let mut seen = 0;
+    for work in &works {
+        let sources = store.sources().list_for_work(work.work_id).await.unwrap();
+        assert!(!sources.is_empty(), "work {} has sources", work.work_id.0);
+        for source in &sources {
+            assert_eq!(
+                source.list_state,
+                wf_store::LIST_STATE_LISTED,
+                "source {} (enabled: {}) starts as listed",
+                source.id.0,
+                source.enabled
+            );
+            seen += 1;
+        }
+    }
+    assert_eq!(seen, 3, "the primary, the disabled mirror, and Royal Road");
+
+    // …and the state is one every engine reads as "listed".
+    let state: wf_engine::ListState = serde_json::from_str(wf_store::LIST_STATE_LISTED).unwrap();
+    assert!(state.complete);
+    assert!(
+        state.validators.is_none(),
+        "nothing is claimed about the feed"
+    );
+    assert!(state.newest_key.is_none());
+}
+
 #[tokio::test]
 async fn duplicate_source_urls_are_deduplicated_and_reported() {
     let (store, _dir, _pg) = target_store().await;

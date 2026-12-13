@@ -365,8 +365,9 @@ async fn retry_after_pauses_the_host_immediately() {
     assert_eq!(first.retry_after, Some(Duration::from_secs(120)));
 
     let err = pipeline.fetch(get(&url)).await.unwrap_err();
-    let Error::RateLimited { retry_after } = err else {
-        panic!("expected RateLimited, got {err:?}");
+    // Our own pause refused it: not attempted, and not the site's doing.
+    let Error::Deferred { retry_after, .. } = err else {
+        panic!("expected Deferred, got {err:?}");
     };
     let remaining = retry_after.unwrap_or_default();
     assert!(
@@ -767,6 +768,130 @@ async fn solver_result_becomes_the_host_session() {
     );
 }
 
+// Answers every request with a challenge, whichever tier asks.
+struct Challenged;
+#[async_trait]
+impl Transport for Challenged {
+    async fn get(&self, _req: &TransportRequest) -> Result<TransportResponse> {
+        let mut resp = fake_response(403);
+        resp.headers.insert(
+            http::HeaderName::from_static("cf-mitigated"),
+            http::HeaderValue::from_static("challenge"),
+        );
+        Ok(resp)
+    }
+}
+
+/// A solve that takes a while, counting how many ran at once.
+struct SlowSolver {
+    in_flight: AtomicUsize,
+    most_at_once: AtomicUsize,
+    calls: AtomicUsize,
+}
+
+#[async_trait]
+impl Transport for SlowSolver {
+    async fn get(&self, _req: &TransportRequest) -> Result<TransportResponse> {
+        let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+        self.most_at_once.fetch_max(now, Ordering::SeqCst);
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        self.in_flight.fetch_sub(1, Ordering::SeqCst);
+        Ok(fake_response(200))
+    }
+}
+
+#[tokio::test]
+async fn the_solver_takes_one_request_at_a_time() {
+    // Every tier below the solver is challenged, so each request climbs to
+    // it; three climb at once.
+    let dir = TempDir::new().unwrap();
+    let (plain, _plain_calls) = FakeTier::challenge_first_then_ok(usize::MAX);
+    let solver = Arc::new(SlowSolver {
+        in_flight: AtomicUsize::new(0),
+        most_at_once: AtomicUsize::new(0),
+        calls: AtomicUsize::new(0),
+    });
+    let pipeline = fake_pipeline(
+        &dir,
+        Arc::new(plain),
+        Arc::new(Challenged),
+        Some(solver.clone()),
+    )
+    .await;
+
+    let ask = |p: &'static str| pipeline.fetch(get(&url_at(443, p)).route(RouteClass::Page));
+    let (a, b, c) = tokio::join!(ask("/one"), ask("/two"), ask("/three"));
+    let outcomes = [a, b, c];
+    let answered = outcomes
+        .iter()
+        .filter(|r| matches!(r, Ok(resp) if resp.status == 200 && resp.tier == ClientTier::Solver))
+        .count();
+    let refused = outcomes
+        .iter()
+        .filter(|r| matches!(r, Err(Error::Deferred { reason, .. }) if reason.contains("solver")))
+        .count();
+    assert_eq!(
+        (answered, refused),
+        (1, 2),
+        "one solve ran, the other two were not attempted: {outcomes:?}"
+    );
+    assert_eq!(
+        solver.calls.load(Ordering::SeqCst),
+        1,
+        "the sidecar saw one request"
+    );
+    assert_eq!(solver.most_at_once.load(Ordering::SeqCst), 1);
+
+    // The gate is released with the solve: the next request is served.
+    let again = pipeline
+        .fetch(get(&url_at(443, "/one")).route(RouteClass::Page))
+        .await;
+    assert!(again.is_ok(), "the gate opened again: {again:?}");
+    assert_eq!(solver.calls.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn fetching_off_refuses_every_request_and_nothing_leaves() {
+    let dir = TempDir::new().unwrap();
+    let (plain, plain_calls) = FakeTier::always(200);
+    let (browser, browser_calls) = FakeTier::always(200);
+    let cfg = HttpConfig::new(dir.path())
+        .allow_private_host("93.184.216.34")
+        .rate_rps(10_000.0)
+        .max_retries(0)
+        .fetching(false);
+    let transports = crate::pipeline::TransportSet {
+        plain: Arc::new(plain),
+        browser: Some(Arc::new(browser)),
+        solver: None,
+    };
+    let pipeline = Pipeline::open_with(cfg, transports).await.unwrap();
+
+    let err = pipeline
+        .fetch(get(&url_at(443, "/feed")).route(RouteClass::Feed))
+        .await
+        .unwrap_err();
+    let Error::Deferred {
+        reason,
+        retry_after,
+    } = err
+    else {
+        panic!("expected Deferred, got {err:?}");
+    };
+    assert!(reason.contains("fetching is off"), "{reason}");
+    assert!(
+        retry_after.is_some_and(|d| d >= Duration::from_secs(60)),
+        "{retry_after:?}"
+    );
+    assert_eq!(
+        plain_calls.load(Ordering::SeqCst),
+        0,
+        "nothing reached a transport"
+    );
+    assert_eq!(browser_calls.load(Ordering::SeqCst), 0);
+}
+
 #[tokio::test]
 async fn without_escalation_a_challenge_is_returned() {
     let dir = TempDir::new().unwrap();
@@ -867,7 +992,7 @@ fn legacy_source_url(copy: &std::path::Path, like: &str) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
-/// Fetches through the pipeline; on a pipeline-level `RateLimited` (AIMD/GCRA
+/// Fetches through the pipeline; on a pipeline-level `Deferred` (AIMD/GCRA
 /// tightening after a transient), waits the suggested pause once and retries.
 /// The pipeline itself never sleeps; this test driver may.
 async fn polite_fetch(pipeline: &Pipeline, req: FetchRequest) -> wf_core::fetch::FetchResponse {
@@ -878,8 +1003,9 @@ async fn polite_fetch(pipeline: &Pipeline, req: FetchRequest) -> wf_core::fetch:
         attempts += 1;
         assert!(attempts <= 5, "host kept rate-limiting the live smoke");
         match pipeline.fetch(req.clone()).await {
-            Err(Error::RateLimited {
+            Err(Error::Deferred {
                 retry_after: Some(d),
+                ..
             }) => {
                 eprintln!("live: rate-limited, pausing {d:?} (attempt {attempts})");
                 tokio::time::sleep(d + Duration::from_millis(200)).await;

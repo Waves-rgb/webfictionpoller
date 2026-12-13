@@ -116,7 +116,7 @@ fn http_config(config: &Config) -> HttpConfig {
     if let Some(url) = &config.http.flaresolverr_url {
         http = http.flaresolverr_url(url);
     }
-    http
+    http.fetching(config.http.fetching)
 }
 
 /// Seeds every host's governance from the engine that talks to it: the

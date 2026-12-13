@@ -126,7 +126,9 @@ async fn import_setters_restore_bookkeeping_and_stamps() {
     let (_, source) = tracked(&t.store, "legacy home", Kind::Text).await;
     let before = t.store.sources().get(source).await.unwrap().unwrap();
 
-    // A legacy source that failed twice, last fine at +1h, last tried +2h.
+    // A legacy source that failed twice, last fine at +1h, last tried +2h,
+    // and whose chapters were listed before this instance knew it.
+    assert_eq!(before.list_state, "{}", "a fresh source was never listed");
     t.store
         .sources()
         .apply_import_state(
@@ -137,12 +139,14 @@ async fn import_setters_restore_bookkeeping_and_stamps() {
                 last_ok_at: Some(ts(3_600)),
                 last_polled_at: Some(ts(7_200)),
                 consecutive_failures: 2,
+                list_state: Some(crate::LIST_STATE_LISTED.to_owned()),
             },
             ts(7_200),
         )
         .await
         .unwrap();
     let after = t.store.sources().get(source).await.unwrap().unwrap();
+    assert_eq!(after.list_state, crate::LIST_STATE_LISTED);
     assert_eq!(after.health, SourceHealth::Error);
     assert_eq!(after.last_error, "429 Too Many Requests");
     assert_eq!(after.last_ok_at, Some(ts(3_600)));

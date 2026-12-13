@@ -40,6 +40,9 @@ use crate::transports::{FlareSolverrTransport, ReqwestTransport, install_crypto_
 const RETRY_MIN_DELAY: Duration = Duration::from_millis(200);
 const RETRY_MAX_DELAY: Duration = Duration::from_secs(8);
 
+/// How long work refused because fetching is off waits before it asks again.
+const FETCHING_OFF_RETRY: Duration = Duration::from_mins(15);
+
 /// The set of transports backing the tiers.
 pub(crate) struct TransportSet {
     pub(crate) plain: Arc<dyn Transport>,
@@ -129,6 +132,8 @@ pub(crate) struct Inner {
     pub(crate) transports: TransportSet,
     pub(crate) metrics: Metrics,
     pub(crate) inflight: Inflight,
+    /// Held by the one solve in flight, whichever host or job asked for it.
+    pub(crate) solver_gate: Arc<tokio::sync::Semaphore>,
 }
 
 /// The outbound fetch pipeline. See the crate documentation.
@@ -342,6 +347,7 @@ impl Pipeline {
                 transports,
                 metrics: Metrics::new(),
                 inflight: Inflight::new(),
+                solver_gate: Arc::new(tokio::sync::Semaphore::new(1)),
             }),
         })
     }
@@ -954,7 +960,7 @@ impl Inner {
                 r = inner.run_escalation(&task_ctx) => r,
                 () = task_ctx.token.cancelled() => Err(Error::Cancelled),
                 () = tokio::time::sleep_until(tokio::time::Instant::from_std(task_ctx.deadline)) => {
-                    Err(Error::Timeout(task_ctx.url.to_string()))
+                    Err(Error::Timeout(format!(": {}", task_ctx.url)))
                 }
             };
             let _ = tx.send(Some(Arc::new(result)));
@@ -1013,6 +1019,45 @@ impl Inner {
         }
     }
 
+    /// What an attempt needs before it may ask anything of its host. `Err`
+    /// means it was not attempted: fetching is off for this instance, or the
+    /// solver is busy. The permit, when there is one, is the solver slot and
+    /// is held for the attempt's life.
+    fn gate_attempt(
+        &self,
+        ctx: &NetworkCtx,
+        tier: ClientTier,
+    ) -> std::result::Result<Option<tokio::sync::OwnedSemaphorePermit>, AttemptError> {
+        if !self.cfg.fetching {
+            // Nothing leaves; the line says what would have.
+            tracing::info!(
+                url = %ctx.url,
+                class = class_key(ctx.class),
+                tag = %ctx.tag,
+                tier = ?tier,
+                "not fetched: fetching is off"
+            );
+            return Err(AttemptError::Final(Error::Deferred {
+                reason: "fetching is off for this instance".into(),
+                retry_after: Some(FETCHING_OFF_RETRY),
+            }));
+        }
+        if tier != ClientTier::Solver {
+            return Ok(None);
+        }
+        // The sidecar runs a browser. One solve at a time, across every host
+        // and job: a queue of solves is a queue of browsers, and a small
+        // host has room for one. Asked before admission, so a refusal costs
+        // the host's rate nothing.
+        match self.solver_gate.clone().try_acquire_owned() {
+            Ok(permit) => Ok(Some(permit)),
+            Err(_) => Err(AttemptError::Final(Error::Deferred {
+                reason: "the solver is busy with another request".into(),
+                retry_after: None,
+            })),
+        }
+    }
+
     /// One tier's attempt with jittered exponential backoff for transport
     /// errors, timeouts and 5xx, bounded by the request deadline and token.
     async fn attempt_with_retries(
@@ -1031,6 +1076,7 @@ impl Inner {
         let attempt = || {
             let ctx = ctx.clone();
             async move {
+                let _solve = inner.gate_attempt(&ctx, tier)?;
                 let gov = inner
                     .gov
                     .admit_fast(&ctx.host_key)
@@ -1046,7 +1092,10 @@ impl Inner {
                     .checked_duration_since(Instant::now())
                     .unwrap_or(Duration::ZERO);
                 if remaining.is_zero() {
-                    return Err(AttemptError::Final(Error::Timeout(ctx.url.to_string())));
+                    return Err(AttemptError::Final(Error::Timeout(format!(
+                        ": {}",
+                        ctx.url
+                    ))));
                 }
                 let transport = inner.transport_for(tier).map_err(AttemptError::Final)?;
                 let headers = inner.assemble(
@@ -1145,7 +1194,7 @@ async fn wait_shared(
             _ = rx.changed() => {}
             () = token.cancelled() => return Err(Error::Cancelled),
             () = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => {
-                return Err(Error::Timeout(url.to_string()));
+                return Err(Error::Timeout(format!(": {url}")));
             }
         }
     }

@@ -63,6 +63,11 @@ pub struct HttpConfig {
     pub breaker_failures: u32,
     /// How long an open circuit stays open before a half-open probe.
     pub breaker_cooldown: Duration,
+    /// Whether a request may leave this instance at all. `false` refuses
+    /// every outbound request with [`Error::Deferred`](wf_core::Error::Deferred)
+    /// and logs what it would have asked for: a rehearsal of a deployment, a
+    /// read-only restore, or a machine that must not reach any site.
+    pub fetching: bool,
 }
 
 impl HttpConfig {
@@ -84,7 +89,15 @@ impl HttpConfig {
             memory_cache_bytes: DEFAULT_MEMORY_CACHE_BYTES,
             breaker_failures: 5,
             breaker_cooldown: Duration::from_secs(30),
+            fetching: true,
         }
+    }
+
+    /// Allows or refuses every outbound request (see [`HttpConfig::fetching`]).
+    #[must_use]
+    pub fn fetching(mut self, on: bool) -> Self {
+        self.fetching = on;
+        self
     }
 
     /// Sets the disk-cache size cap.

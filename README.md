@@ -102,6 +102,18 @@ starts this binary unchanged:
 | `COOKIE_SECURE` | `false` allows cookies over plain HTTP; anything else forces `Secure` |
 | `FLARESOLVERR_URL` | A FlareSolverr sidecar, `http://flaresolverr:8191` |
 
+One setting has no legacy name and matters before a first start against real
+data: `WFP_HTTP__FETCHING=false` makes the server refuse every outbound
+request and log what it would have asked for, so nothing reaches any site
+while a deployment is rehearsed. The line printed at startup then ends with
+`fetching off`.
+
+A source carried over by `import` starts as already listed: its first poll is
+the steady-state one (a feed), never the full listing a newly tracked work
+gets. FlareSolverr runs a browser; the server never gives it more than one
+request at a time, and on a host of a few GB the container should have a
+memory limit of its own.
+
 Everything else (poll workers, cadences, atsu.moe, housekeeping, log format)
 is documented by the structs in `crates/wf-app/src/config.rs` — the code is
 the authority.

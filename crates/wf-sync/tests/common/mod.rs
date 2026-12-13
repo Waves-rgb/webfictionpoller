@@ -542,6 +542,66 @@ impl Harness {
         (work_id, source_id)
     }
 
+    /// A work carried over from the legacy app: what [`Harness::track`]
+    /// makes, plus its chapters on hand as backlog and — with `listed` — the
+    /// listing state the importer gives a source the old app had already
+    /// listed. Without it the source is as the first switch found one:
+    /// never listed here, so its first poll is a full listing.
+    pub async fn carry(
+        &self,
+        ext_id: &str,
+        keys: &[(&str, &str)],
+        listed: bool,
+    ) -> (wf_core::ids::WorkId, wf_core::ids::SourceId) {
+        let (work_id, source_id) = self
+            .track(ext_id, Kind::Text, wf_store::ArchivePolicy::None)
+            .await;
+        let now = Timestamp::now();
+        let earlier = now.minus(Duration::from_hours(3));
+        let rows: Vec<wf_store::NewChapter> = keys
+            .iter()
+            .enumerate()
+            .map(|(index, (key, title))| wf_store::NewChapter {
+                ch_key: (*key).to_owned(),
+                url: Some(format!("{HOST}/story/{ext_id}/chapter/{key}")),
+                title: Some((*title).to_owned()),
+                ch_number: None,
+                volume: None,
+                published_at: None,
+                word_count: None,
+                page_count: None,
+                ord: i64::try_from(index).unwrap_or(i64::MAX),
+                extras: serde_json::Value::Object(serde_json::Map::new()),
+                first_seen_at: earlier,
+                is_backlog: true,
+            })
+            .collect();
+        if !rows.is_empty() {
+            self.store
+                .chapters()
+                .upsert_batch(source_id, &rows, now)
+                .await
+                .unwrap();
+        }
+        self.store
+            .sources()
+            .apply_import_state(
+                source_id,
+                &wf_store::ImportSourceState {
+                    health: wf_core::kinds::SourceHealth::Ok,
+                    last_error: String::new(),
+                    last_ok_at: Some(earlier),
+                    last_polled_at: Some(earlier),
+                    consecutive_failures: 0,
+                    list_state: listed.then(|| wf_store::LIST_STATE_LISTED.to_owned()),
+                },
+                now,
+            )
+            .await
+            .unwrap();
+        (work_id, source_id)
+    }
+
     /// Writes the tail feed body for a source and bumps its etag.
     pub fn set_feed<K: AsRef<str>, T: AsRef<str>>(
         &self,

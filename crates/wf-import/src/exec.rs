@@ -930,8 +930,9 @@ impl Executor<'_> {
             .await
             .map_err(|e| Executor::failed("inserting source", &e))?;
         self.report.entity(entity::SERIES_SOURCES).written += 1;
-        if let Some(row) = row {
-            self.apply_source_health(id, row).await?;
+        match row {
+            Some(row) => self.apply_source_health(id, row).await?,
+            None => self.apply_listed(id).await?,
         }
         Ok(id)
     }
@@ -1026,8 +1027,9 @@ impl Executor<'_> {
     }
 
     /// Restores the legacy failover health state on a source this run just
-    /// created. A source that already exists is left alone: by now its
-    /// bookkeeping is this instance's own, from polls it made since.
+    /// created, and marks it as listed. A source that already exists is left
+    /// alone: by now its bookkeeping is this instance's own, from polls it
+    /// made since.
     async fn apply_source_health(&self, id: SourceId, row: &LegacySeriesSource) -> Result<()> {
         if self.dry_run() {
             return Ok(());
@@ -1046,10 +1048,25 @@ impl Executor<'_> {
                     last_ok_at: row.last_ok,
                     last_polled_at: row.last_ok.max(row.last_fail),
                     consecutive_failures: row.consecutive_fails,
+                    list_state: Some(wf_store::LIST_STATE_LISTED.to_owned()),
                 },
                 self.now,
             )
             .await
+    }
+
+    /// Marks a source this run just created from an identity alone (no
+    /// legacy `series_sources` row) as listed: its chapters are carried the
+    /// same way.
+    async fn apply_listed(&self, id: SourceId) -> Result<()> {
+        if self.dry_run() {
+            return Ok(());
+        }
+        self.store()?
+            .sources()
+            .set_list_state(id, wf_store::LIST_STATE_LISTED, self.now)
+            .await
+            .map_err(|e| Executor::failed("marking a carried source as listed", &e))
     }
 
     /// Imports the series' chapters (batched upsert), their archived content
@@ -1770,6 +1787,7 @@ impl Executor<'_> {
                     .insert(&new, created_at)
                     .await
                     .map_err(|e| Executor::failed("inserting comic source", &e))?;
+                self.apply_listed(source_id).await?;
                 self.report.entity(entity::COMIC_SERIES).written += 1;
                 (work_id, source_id)
             }

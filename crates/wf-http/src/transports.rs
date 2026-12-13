@@ -17,8 +17,13 @@ use crate::transport::{SolvedSession, Transport, TransportRequest, TransportResp
 /// Connect timeout shared by all real clients.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// `FlareSolverr` solve budget (per its own `maxTimeout`, plus protocol slack).
-const SOLVER_TIMEOUT: Duration = Duration::from_secs(90);
+/// Protocol slack on top of the solve budget given to `FlareSolverr`.
+const SOLVER_SLACK: Duration = Duration::from_secs(10);
+
+/// The shortest and longest solve `FlareSolverr` is given: the request's own
+/// remaining time, inside these bounds.
+const SOLVER_MIN: Duration = Duration::from_secs(5);
+const SOLVER_MAX: Duration = Duration::from_secs(60);
 
 /// Installs the rustls **ring** provider exactly once per process, before any
 /// reqwest client is built.
@@ -331,16 +336,20 @@ fn parse_solution(
 impl Transport for FlareSolverrTransport {
     async fn get(&self, req: &TransportRequest) -> Result<TransportResponse> {
         let started = Instant::now();
+        // The sidecar gives up when this request's own time is over. A solve
+        // abandoned here must not go on running there: solves that outlive
+        // their callers stack up behind one browser.
+        let budget = req.timeout.clamp(SOLVER_MIN, SOLVER_MAX);
         let payload = json!({
             "cmd": "request.get",
             "url": req.url.as_str(),
-            "maxTimeout": 60_000u64,
+            "maxTimeout": u64::try_from(budget.as_millis()).unwrap_or(60_000),
         });
         let body = serde_json::to_vec(&payload)?;
         let resp = self
             .client
             .post(self.endpoint.clone())
-            .timeout(SOLVER_TIMEOUT)
+            .timeout(budget + SOLVER_SLACK)
             .header(http::header::CONTENT_TYPE, "application/json")
             .body(body)
             .send()
