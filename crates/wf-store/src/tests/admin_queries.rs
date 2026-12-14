@@ -127,8 +127,10 @@ async fn import_setters_restore_bookkeeping_and_stamps() {
     let before = t.store.sources().get(source).await.unwrap().unwrap();
 
     // A legacy source that failed twice, last fine at +1h, last tried +2h,
-    // and whose chapters were listed before this instance knew it.
+    // whose chapters were listed before this instance knew it, and whose
+    // listing last changed 90 minutes ago.
     assert_eq!(before.list_state, "{}", "a fresh source was never listed");
+    assert_eq!(before.last_change_at, None);
     t.store
         .sources()
         .apply_import_state(
@@ -140,6 +142,7 @@ async fn import_setters_restore_bookkeeping_and_stamps() {
                 last_polled_at: Some(ts(7_200)),
                 consecutive_failures: 2,
                 list_state: Some(crate::LIST_STATE_LISTED.to_owned()),
+                last_change_at: Some(ts(5_400)),
             },
             ts(7_200),
         )
@@ -152,9 +155,31 @@ async fn import_setters_restore_bookkeeping_and_stamps() {
     assert_eq!(after.last_ok_at, Some(ts(3_600)));
     assert_eq!(after.last_polled_at, Some(ts(7_200)));
     assert_eq!(after.consecutive_failures, 2);
+    assert_eq!(after.last_change_at, Some(ts(5_400)));
     // Scheduling is the new instance's business, not the legacy app's.
     assert_eq!(after.next_poll_at, before.next_poll_at);
     assert_eq!(after.enabled, before.enabled);
+
+    // Said again without a change time, the one it has stays.
+    t.store
+        .sources()
+        .apply_import_state(
+            source,
+            &ImportSourceState {
+                health: SourceHealth::Ok,
+                last_error: String::new(),
+                last_ok_at: Some(ts(3_600)),
+                last_polled_at: Some(ts(7_200)),
+                consecutive_failures: 0,
+                list_state: None,
+                last_change_at: None,
+            },
+            ts(7_200),
+        )
+        .await
+        .unwrap();
+    let again = t.store.sources().get(source).await.unwrap().unwrap();
+    assert_eq!(again.last_change_at, Some(ts(5_400)));
 
     // A legacy token's stamps come back exactly.
     let owner = NewUser {

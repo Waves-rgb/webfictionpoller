@@ -558,6 +558,18 @@ fn legacy_setting_key(key: &str) -> String {
     format!("legacy:{key}")
 }
 
+/// When the legacy app last recorded a chapter of a serial arriving: the last
+/// change of that listing as far as this library knows. `None` for a serial
+/// it recorded no chapter of.
+fn newest_arrival(snapshot: &LegacySnapshot, series: &LegacySeries) -> Option<Timestamp> {
+    snapshot
+        .chapters
+        .iter()
+        .filter(|chapter| chapter.series_id == series.id)
+        .filter_map(|chapter| chapter.created_at)
+        .max()
+}
+
 /// Reads a Go duration (`h`, `m`, `s`, `ms`, `us`, `ns`; `1h30m`, `2.5h`,
 /// `300ms`) into whole milliseconds. `None` when it is not one, or not a
 /// whole millisecond (nothing polls at that resolution).
@@ -931,7 +943,15 @@ impl Executor<'_> {
             .map_err(|e| Executor::failed("inserting source", &e))?;
         self.report.entity(entity::SERIES_SOURCES).written += 1;
         match row {
-            Some(row) => self.apply_source_health(id, row).await?,
+            // When the legacy app last saw a chapter of this serial arrive is
+            // when its listing last changed, and what the scheduler measures
+            // dormancy from. Without it a carried serial is dormant since its
+            // source was created, and one that updated yesterday is polled
+            // as if it had been quiet for months.
+            Some(row) => {
+                let last_change_at = newest_arrival(self.snapshot, series);
+                self.apply_source_health(id, row, last_change_at).await?;
+            }
             None => self.apply_listed(id).await?,
         }
         Ok(id)
@@ -1019,7 +1039,9 @@ impl Executor<'_> {
                         .await
                         .map_err(|e| Executor::failed("inserting alternate source", &e))?;
                     self.report.entity(entity::SERIES_SOURCES).written += 1;
-                    self.apply_source_health(id, row).await?;
+                    // An alternate carries no chapters of its own; the
+                    // serial's are the primary's.
+                    self.apply_source_health(id, row, None).await?;
                 }
             }
         }
@@ -1029,8 +1051,14 @@ impl Executor<'_> {
     /// Restores the legacy failover health state on a source this run just
     /// created, and marks it as listed. A source that already exists is left
     /// alone: by now its bookkeeping is this instance's own, from polls it
-    /// made since.
-    async fn apply_source_health(&self, id: SourceId, row: &LegacySeriesSource) -> Result<()> {
+    /// made since. `last_change_at` is when the legacy app last saw this
+    /// source's listing change.
+    async fn apply_source_health(
+        &self,
+        id: SourceId,
+        row: &LegacySeriesSource,
+        last_change_at: Option<Timestamp>,
+    ) -> Result<()> {
         if self.dry_run() {
             return Ok(());
         }
@@ -1049,6 +1077,7 @@ impl Executor<'_> {
                     last_polled_at: row.last_ok.max(row.last_fail),
                     consecutive_failures: row.consecutive_fails,
                     list_state: Some(wf_store::LIST_STATE_LISTED.to_owned()),
+                    last_change_at,
                 },
                 self.now,
             )

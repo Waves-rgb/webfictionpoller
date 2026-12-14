@@ -4,6 +4,7 @@
 
 mod admin_queries;
 mod bench;
+mod carried_last_change;
 mod chapters_progress;
 mod common;
 mod dropped;

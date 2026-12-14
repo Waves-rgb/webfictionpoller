@@ -343,7 +343,11 @@ impl HostGovernor {
 
 fn build_limiter(rps: f64, burst: u32) -> DirectLimiter {
     let burst = burst.max(1);
-    let period = Duration::from_secs_f64(f64::from(burst) / rps.max(0.001));
+    // One cell every `1 / rps` seconds, `burst` of them held: the sustained
+    // rate is `rps` however large the burst. A period of `burst / rps` would
+    // divide it by the burst (and held a host declared at one request a
+    // second, burst four, to one every four seconds in production).
+    let period = Duration::from_secs_f64(1.0 / rps.max(0.001)).max(Duration::from_millis(1));
     let one = std::num::NonZeroU32::new(1).unwrap_or(std::num::NonZeroU32::MIN);
     let quota = Quota::with_period(period).unwrap_or_else(|| Quota::per_second(one));
     let quota = quota.allow_burst(std::num::NonZeroU32::new(burst).unwrap_or(one));
@@ -519,8 +523,38 @@ mod tests {
 
     fn slow_gov() -> Arc<HostGovernor> {
         // 1 rps with burst 4: four permits are instantly available and the
-        // fifth is refused with a multi-second wait (test-stable).
+        // fifth is refused with a wait of about a second.
         Arc::new(HostGovernor::new("slow.test", 1.0, 4))
+    }
+
+    #[test]
+    fn burst_does_not_divide_the_sustained_rate() {
+        // 1 per second with a burst of 4: the fifth permit is about a second
+        // away, not four.
+        let g = slow_gov();
+        for _ in 0..4 {
+            assert!(g.admit_fast().is_ok());
+        }
+        let err = g.admit_fast().unwrap_err();
+        let Error::Deferred { retry_after, .. } = err else {
+            panic!("expected Deferred, got {err:?}");
+        };
+        let wait = retry_after.unwrap_or_default();
+        assert!(wait <= Duration::from_secs(1), "wait={wait:?}");
+        assert!(wait >= Duration::from_millis(500), "wait={wait:?}");
+
+        // And at 20 per second the permits come back at 20 a second.
+        let g = Arc::new(HostGovernor::new("steady.test", 20.0, 4));
+        for _ in 0..4 {
+            assert!(g.admit_fast().is_ok());
+        }
+        assert!(g.admit_fast().is_err());
+        std::thread::sleep(Duration::from_millis(120));
+        assert!(
+            g.admit_fast().is_ok(),
+            "two cells arrive in 120 ms at 20 per second, none in 200"
+        );
+        assert!(g.admit_fast().is_ok());
     }
 
     #[test]

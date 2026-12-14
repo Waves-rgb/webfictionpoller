@@ -379,6 +379,15 @@ async fn every_table_carries_over_with_the_right_values() {
         Some(Timestamp::parse_rfc3339("2026-01-01T00:00:00Z").unwrap())
     );
     assert_eq!(work1.health.as_str(), "ok");
+    // The primary's listing last changed when the newest chapter the legacy
+    // app recorded arrived (so the scheduler does not poll an active serial
+    // as if it had been quiet since its source was created); an alternate
+    // carries no chapters and has no change of its own.
+    assert_eq!(
+        work1.last_change_at,
+        Some(Timestamp::parse_rfc3339("2023-01-02T09:07:00Z").unwrap())
+    );
+    assert_eq!(alt.last_change_at, None);
 
     // Chapters: identity, values, order, read flags, first_seen.
     let chapters = store.chapters().list_for_source(work1.id).await.unwrap();

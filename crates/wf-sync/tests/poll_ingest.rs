@@ -5,6 +5,7 @@
 
 mod common;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use common::*;
@@ -660,4 +661,38 @@ async fn a_request_this_instance_did_not_send_is_not_a_failed_poll() {
     assert_eq!(job.attempts, 0);
     assert!(job.run_at > Timestamp::now().minus(Duration::from_secs(1)));
     assert!(job.last_error.is_none(), "{:?}", job.last_error);
+}
+
+#[tokio::test]
+async fn a_provider_secret_that_does_not_open_fails_the_source_not_the_job() {
+    let h = harness_with(fast_config(), Arc::new(SealedSecretBroken)).await;
+    h.set_feed("c9", &[("1", "One")], "\"v1\"");
+    let (_work, source) = h.track("c9", Kind::Text, ArchivePolicy::None).await;
+    h.start();
+
+    poll(&h, source).await;
+
+    // The owner is told, on the source where the error is read and the
+    // password can be entered again.
+    let src = h.source(source).await;
+    assert_eq!(src.health, SourceHealth::Error);
+    assert!(
+        src.last_error.contains("did not open"),
+        "{}",
+        src.last_error
+    );
+    assert_eq!(src.consecutive_failures, 1);
+    assert!(
+        src.next_poll_at > Timestamp::now(),
+        "it backs off like a failing source instead of being due at once"
+    );
+
+    // And the job is settled: there is no dead letter to retry by hand and
+    // nothing for the scheduler to queue again.
+    let mut counts: Vec<(String, i64)> = h.store.jobs().counts().await.unwrap();
+    counts.retain(|(state, _)| state != "done");
+    assert!(
+        counts.is_empty(),
+        "jobs left behind by a secret that cannot open: {counts:?}"
+    );
 }

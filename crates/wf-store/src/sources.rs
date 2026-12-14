@@ -102,8 +102,8 @@ const SOURCE_RECORD_POLL: &str = "UPDATE sources SET health = ?, last_error = ?,
 /// and gets its first poll spread like any other.
 const SOURCE_APPLY_IMPORT_STATE: &str = "UPDATE sources SET health = ?, last_error = ?, \
     last_ok_at = ?, last_polled_at = ?, consecutive_failures = ?, \
-    list_state = COALESCE(?, list_state), updated_at = ? \
-    WHERE id = ?";
+    list_state = COALESCE(?, list_state), last_change_at = COALESCE(?, last_change_at), \
+    updated_at = ? WHERE id = ?";
 
 const SOURCE_DUE: &str = "SELECT id, work_id, provider, ext_id, url, title, author, \
     description, cover_url, kind, publish_status, is_primary, priority, enabled, list_state, \
@@ -370,6 +370,7 @@ crate::repo! {
             .bind(state.last_polled_at.map(Timestamp::as_micros))
             .bind(state.consecutive_failures)
             .bind(state.list_state.as_deref())
+            .bind(state.last_change_at.map(Timestamp::as_micros))
             .bind(now.as_micros())
             .bind(id.0)
             .execute(pool)

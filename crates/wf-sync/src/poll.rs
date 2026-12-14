@@ -112,11 +112,18 @@ pub(crate) async fn poll_source(cx: &JobContext<'_>, job: PollJob) -> Result<()>
         )
         .await;
     };
-    let auth = cx
-        .creds
-        .for_provider(&source.provider)
-        .await?
-        .unwrap_or_default();
+    let auth = match cx.creds.for_provider(&source.provider).await {
+        Ok(auth) => auth.unwrap_or_default(),
+        // A stored secret that does not open is the owner's to enter again;
+        // no retry of this job will open it. It is said on the source, which
+        // backs off like any failing source. Sent up as the job's own error
+        // it only left a dead job beside a source whose next poll was never
+        // set, so the scheduler queued it again at once.
+        Err(err @ Error::InvalidInput(_)) => {
+            return record_error(cx, &source, &work, status, started, &err).await;
+        }
+        Err(err) => return Err(err),
+    };
     let mut ctx = Ctx {
         fetcher: &**cx.fetcher,
         creds: Some(&auth.creds).filter(|c| !c.is_empty()),

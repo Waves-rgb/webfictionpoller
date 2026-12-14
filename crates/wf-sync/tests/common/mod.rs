@@ -470,6 +470,20 @@ impl wf_sync::CredentialsSource for NoCredentials {
     }
 }
 
+/// A credentials source whose stored provider secret cannot be opened (a
+/// vault sealed with another key): a permanent input error, the way the
+/// application's vault reports it.
+pub struct SealedSecretBroken;
+
+#[async_trait]
+impl wf_sync::CredentialsSource for SealedSecretBroken {
+    async fn for_provider(&self, _provider: &str) -> Result<Option<wf_sync::ProviderAuth>> {
+        Err(Error::InvalidInput(
+            "the sealed password of a provider: a sealed secret did not open".into(),
+        ))
+    }
+}
+
 /// A full harness: store, engine, fetcher, blobs and a running `Sync`.
 pub struct Harness {
     pub sync: wf_sync::Sync,
@@ -594,6 +608,7 @@ impl Harness {
                     last_polled_at: Some(earlier),
                     consecutive_failures: 0,
                     list_state: listed.then(|| wf_store::LIST_STATE_LISTED.to_owned()),
+                    last_change_at: None,
                 },
                 now,
             )
@@ -650,6 +665,14 @@ impl Harness {
 
 /// Builds the harness with the default engine + fetcher wiring.
 pub async fn harness(config: wf_sync::SyncConfig) -> Harness {
+    harness_with(config, Arc::new(NoCredentials)).await
+}
+
+/// Builds the harness around a credentials source of the test's choosing.
+pub async fn harness_with(
+    config: wf_sync::SyncConfig,
+    credentials: Arc<dyn wf_sync::CredentialsSource>,
+) -> Harness {
     let db_dir = tempfile::tempdir().unwrap();
     let blobs_dir = tempfile::tempdir().unwrap();
     let store = wf_store::Store::open_sqlite(db_dir.path().join("test.db"))
@@ -668,7 +691,7 @@ pub async fn harness(config: wf_sync::SyncConfig) -> Harness {
     let blobs = Arc::new(wf_content::BlobStore::open(blobs_dir.path()).unwrap());
     let sync = wf_sync::Sync::builder(store.clone(), registry, fetcher.clone(), blobs)
         .config(config)
-        .credentials_source(Arc::new(NoCredentials))
+        .credentials_source(credentials)
         .build();
 
     Harness {

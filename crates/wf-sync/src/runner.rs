@@ -45,6 +45,10 @@ use crate::sync::Shared;
 /// `Retry-After`.
 const FALLBACK_RESCHEDULE: Duration = Duration::from_secs(30);
 
+/// A wait at least this long is logged even when it is our own pacing that
+/// asked for it (a host paused, a busy solver); shorter ones are debug.
+const LOUD_RESCHEDULE: Duration = Duration::from_secs(30);
+
 /// The longest a worker waits before retrying a failing claim.
 const CLAIM_BACKOFF_MAX: Duration = Duration::from_secs(30);
 
@@ -325,11 +329,22 @@ async fn reschedule(shared: &Shared, job: &Job, err: Error, now: Timestamp) {
     if job.dedupe_key.is_some() {
         return match shared.store.jobs().reschedule(job.id, run_at, now).await {
             Ok(true) => {
-                tracing::info!(
-                    job = job.id.0,
-                    retry_after_ms = crate::health::duration_ms(wait),
-                    "rate limited; rescheduled"
-                );
+                // A site that asked for patience is news; our own bucket
+                // handing a job back is the queue pacing itself, and when
+                // many sources are due at once it is dozens of lines a second.
+                if matches!(err, Error::RateLimited { .. }) || wait >= LOUD_RESCHEDULE {
+                    tracing::info!(
+                        job = job.id.0,
+                        retry_after_ms = crate::health::duration_ms(wait),
+                        "rate limited; rescheduled"
+                    );
+                } else {
+                    tracing::debug!(
+                        job = job.id.0,
+                        retry_after_ms = crate::health::duration_ms(wait),
+                        "rate limited; rescheduled"
+                    );
+                }
                 shared.bus.signal(wf_core::events::Event::new(
                     wf_core::events::EventKind::JobChanged,
                     json!({

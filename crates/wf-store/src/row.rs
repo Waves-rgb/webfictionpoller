@@ -603,6 +603,12 @@ pub struct ImportSourceState {
     /// [`LIST_STATE_LISTED`](crate::LIST_STATE_LISTED), so its first poll
     /// here is the steady-state one.
     pub list_state: Option<String>,
+    /// When its listing last changed, as the legacy app knew it: the arrival
+    /// of the newest chapter it recorded. The scheduler measures how dormant
+    /// a source is from this; left `None`, it measures from when the source
+    /// was created, and polls a serial that updated yesterday as if it had
+    /// been quiet for months. `None` leaves the column as it is.
+    pub last_change_at: Option<Timestamp>,
 }
 
 /// The listing state of a source that was listed before this instance knew
