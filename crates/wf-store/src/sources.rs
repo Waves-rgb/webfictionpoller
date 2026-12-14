@@ -87,6 +87,8 @@ const SOURCE_COLS: &str = "id, work_id, provider, ext_id, url, title, author, \
 const SOURCE_SET_LIST_STATE: &str =
     "UPDATE sources SET list_state = ?, updated_at = ? WHERE id = ?";
 
+const SOURCE_SET_COVER_URL: &str = "UPDATE sources SET cover_url = ?, updated_at = ? WHERE id = ?";
+
 const SOURCE_RECORD_POLL: &str = "UPDATE sources SET health = ?, last_error = ?, \
     last_polled_at = ?, \
     last_ok_at = CASE WHEN ? THEN ? ELSE last_ok_at END, \
@@ -316,6 +318,20 @@ crate::repo! {
     async fn set_list_state(pool: &Pool, id: SourceId, list_state: &str, now: Timestamp) -> Result<()> {
         q(SOURCE_SET_LIST_STATE)
             .bind(list_state)
+            .bind(now.as_micros())
+            .bind(id.0)
+            .execute(pool)
+            .await
+            .map_err(sql_err)?;
+        Ok(())
+    }
+
+    /// Records the cover address whose image is the one on hand for this
+    /// source. A poll compares the listing's cover address with it and asks
+    /// for the image only when they differ.
+    async fn set_cover_url(pool: &Pool, id: SourceId, cover_url: &str, now: Timestamp) -> Result<()> {
+        q(SOURCE_SET_COVER_URL)
+            .bind(cover_url)
             .bind(now.as_micros())
             .bind(id.0)
             .execute(pool)

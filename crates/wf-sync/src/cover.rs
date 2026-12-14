@@ -4,8 +4,9 @@
 //! enqueues this job when the URL differs from what the source row carries.
 //! The bytes go through the fetch port, are sniffed and dimensioned by
 //! [`wf_content::cover::store_cover`] (content-derived, stable key), the
-//! `covers` row is upserted and the work points at it — so a cover is never
-//! re-fetched after the first time (DESIGN §1: minimum requests).
+//! `covers` row is upserted, the work points at it and the source row takes
+//! the address — so a cover is never re-fetched after the first time (DESIGN
+//! §1: minimum requests), however often a listing offers it again.
 
 use async_trait::async_trait;
 use serde_json::{Value, json};
@@ -64,7 +65,12 @@ impl JobHandler for CoverHandler {
             r = fetcher.fetch(req) => r?,
             () = cx.token.cancelled() => return Err(Error::Cancelled),
         };
-        if !resp.is_success() {
+        // The pipeline answers a revalidation with "304" and the bytes it
+        // already holds for the address: the fetch port's way of saying
+        // "unchanged, here it is". That is the cover. A 304 that carries
+        // nothing offers no image and fails like any other status.
+        let revalidated = resp.status == 304 && !resp.body.is_empty();
+        if !resp.is_success() && !revalidated {
             return Err(Error::Status {
                 status: resp.status,
                 url: url.to_string(),
@@ -91,6 +97,13 @@ impl JobHandler for CoverHandler {
         cx.store
             .works()
             .set_cover(work_id, Some(&stored.key), now)
+            .await?;
+        // The address on hand is now the listing's, and the source row says
+        // so: the next poll finds nothing different and queues no second
+        // fetch of the same image (which the cache would answer "304").
+        cx.store
+            .sources()
+            .set_cover_url(job.source_id, url.as_ref(), now)
             .await?;
         let event =
             wf_core::events::Event::new(EventKind::LibraryChanged, json!({ "reason": "cover" }))

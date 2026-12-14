@@ -409,7 +409,7 @@ impl TestFetcher {
 /// from [`wf_engine::testing::Route`]'s public fields because the test crate
 /// cannot name `http` and `bytes` directly (they are not dependencies of
 /// `wf-sync`, and the lock file may not change).
-fn resp(status: u16, headers: &[(&str, String)], body: impl Into<Vec<u8>>) -> FetchResponse {
+pub fn resp(status: u16, headers: &[(&str, String)], body: impl Into<Vec<u8>>) -> FetchResponse {
     let pairs: Vec<(&str, &str)> = headers.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let carrier =
         wf_engine::testing::Route::new("https://carrier.invalid/", status, &pairs, body.into());

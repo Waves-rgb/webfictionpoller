@@ -402,6 +402,19 @@ async fn source_record_poll_updates_bookkeeping() {
         .unwrap();
     let s = t.store.sources().get(source_id).await.unwrap().unwrap();
     assert_eq!(s.list_state, r#"{"hash":"abc"}"#);
+
+    // Cover-address replacement, as the cover job records it once the image
+    // is on hand (the other bookkeeping above stays as it was).
+    t.store
+        .sources()
+        .set_cover_url(source_id, "https://img.test/cover.png", ts(46))
+        .await
+        .unwrap();
+    let s = t.store.sources().get(source_id).await.unwrap().unwrap();
+    assert_eq!(s.cover_url, "https://img.test/cover.png");
+    assert_eq!(s.list_state, r#"{"hash":"abc"}"#);
+    assert_eq!(s.consecutive_failures, 1);
+    assert_eq!(s.updated_at, ts(46));
 }
 
 #[tokio::test]

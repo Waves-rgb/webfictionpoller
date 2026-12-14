@@ -341,6 +341,105 @@ async fn first_run_enqueues_cover_and_policy_jobs() {
 }
 
 #[tokio::test]
+async fn a_cover_is_fetched_once_and_a_revalidated_answer_is_the_cover() {
+    const COVER: &str = "https://img.test/cover.png";
+    let h = harness(fast_config()).await;
+    // The first request for the image is answered with it; every later one
+    // the way the fetch pipeline answers a revalidation: "304" with the
+    // bytes it already holds. (A cover job that refused that answer died
+    // after its retries in production, once per poll with a changed listing.)
+    let served = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = Arc::clone(&served);
+    h.fetcher.route(COVER, move |_req| {
+        let first = counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
+        let body = png_bytes(200, 300);
+        Ok(if first {
+            resp(200, &[("content-type", "image/png".to_owned())], body)
+        } else {
+            resp(304, &[("etag", "\"png-1\"".to_owned())], body)
+        })
+    });
+    h.set_feed("q1", &[("1", "One"), ("2", "Two")], "\"v1\"");
+    let (work, first) = h.track("q1", Kind::Text, ArchivePolicy::None).await;
+    h.start();
+
+    // The first listing offers a cover the source row does not have.
+    poll(&h, first).await;
+    assert_eq!(h.fetcher.requests_to(COVER).len(), 1, "fetched once");
+    assert_eq!(
+        h.source(first).await.cover_url,
+        COVER,
+        "the row records the address whose image is on hand"
+    );
+    assert!(
+        h.store
+            .works()
+            .get(work)
+            .await
+            .unwrap()
+            .unwrap()
+            .cover_key
+            .is_some(),
+        "the work points at the cover"
+    );
+
+    // A later poll whose listing changed offers the same cover: the row has
+    // that address, so there is nothing to fetch.
+    h.set_feed(
+        "q1",
+        &[("1", "One"), ("2", "Two"), ("3", "Three")],
+        "\"v2\"",
+    );
+    poll(&h, first).await;
+    assert_eq!(h.chapters(first).await.len(), 3, "the listing did change");
+    assert_eq!(
+        h.fetcher.requests_to(COVER).len(),
+        1,
+        "the same cover is not asked for again"
+    );
+
+    // Another story's cover is answered "304" with the cached bytes: that is
+    // the image, not a status that exhausts the job.
+    h.set_feed("q2", &[("1", "One")], "\"v1\"");
+    let (second_work, second) = h.track("q2", Kind::Text, ArchivePolicy::None).await;
+    poll(&h, second).await;
+    assert_eq!(h.fetcher.requests_to(COVER).len(), 2);
+    assert_eq!(h.source(second).await.cover_url, COVER);
+    assert!(
+        h.store
+            .works()
+            .get(second_work)
+            .await
+            .unwrap()
+            .unwrap()
+            .cover_key
+            .is_some(),
+        "the revalidated bytes are stored as the cover"
+    );
+
+    let covers: Vec<_> = h
+        .store
+        .jobs()
+        .recent(100)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|job| job.kind == REFRESH_COVER)
+        .collect();
+    assert_eq!(covers.len(), 2, "one cover job per story, none repeated");
+    assert!(
+        covers
+            .iter()
+            .all(|job| job.state == wf_store::JobState::Done),
+        "{:?}",
+        covers
+            .iter()
+            .map(|job| (job.state, job.attempts))
+            .collect::<Vec<_>>()
+    );
+}
+
+#[tokio::test]
 async fn rate_limited_poll_is_rescheduled_from_retry_after() {
     let h = harness(fast_config()).await;
     {
