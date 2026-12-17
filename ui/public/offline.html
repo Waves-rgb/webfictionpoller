@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex">
+  <title>Offline · webfictionpoller</title>
+  <meta name="theme-color" content="#201e1a">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="webfictionpoller">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <link rel="icon" href="/assets/icons/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" sizes="180x180" href="/assets/icons/apple-touch-icon.png">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="stylesheet" href="/assets/app.css">
+  <script defer src="/assets/app.js"></script>
+</head>
+<body>
+  <main class="cover" id="main">
+    <div class="cover__issue">
+      <header>
+        <h1 class="cover__wordmark">webfictionpoller</h1>
+        <div class="cover__rule" aria-hidden="true"></div>
+      </header>
+      <h2 class="gate__heading">You&rsquo;re offline</h2>
+      <p class="gate__hint">
+        This page isn&rsquo;t stored on this device yet. Chapters and works you already opened — or saved to this device — stay readable below, and any reading progress you make will sync as soon as you reconnect.
+      </p>
+      <div class="offline-actions">
+        <a class="btn btn--primary" href="/inbox">Try again</a>
+        <a class="btn btn--secondary" href="/library">Open library</a>
+      </div>
+      <section class="offline-saved" data-offline-list hidden>
+        <h3 class="grp-h">Saved on this device</h3>
+        <div class="offline-saved__rows" data-offline-rows></div>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

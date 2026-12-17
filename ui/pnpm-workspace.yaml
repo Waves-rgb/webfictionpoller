@@ -1,0 +1,6 @@
+# pnpm 12 reads settings from this file, not from package.json.
+# allowBuilds approves the postinstall scripts of these dependencies
+# (platform binary validation for esbuild, native watcher for @parcel).
+allowBuilds:
+  "@parcel/watcher": true
+  esbuild: true

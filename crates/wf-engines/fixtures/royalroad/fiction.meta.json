@@ -1,0 +1,18 @@
+{
+  "headers": {
+    "cache-control": "no-cache, no-store",
+    "cf-cache-status": "DYNAMIC",
+    "cf-ray": "a6890fbbde67cba1-ATL",
+    "content-encoding": "br",
+    "content-type": "text/html; charset=utf-8",
+    "date": "Sat, 12 Dec 2026 01:47:30 GMT",
+    "pragma": "no-cache",
+    "server": "cloudflare",
+    "strict-transport-security": "max-age=2592000",
+    "vary": "Accept-Encoding",
+    "x-content-type-options": "nosniff",
+    "x-frame-options": "SAMEORIGIN"
+  },
+  "status": 200,
+  "url": "https://www.royalroad.com/fiction/21220"
+}

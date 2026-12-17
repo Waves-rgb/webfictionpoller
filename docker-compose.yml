@@ -1,58 +1,86 @@
+# webfictionpoller: the Rust server and what it runs beside.
+#
+#   docker compose up -d                          # the app, on SQLite in its volume
+#   docker compose --profile postgres up -d       # with Postgres, once .env names it
+#   docker compose --profile flaresolverr up -d   # with the challenge solver
+#
+# Copy .env.example to .env and change what differs from the defaults. The
+# names the legacy stack set (ADDR, DATABASE_URL, DB_PATH, STORAGE_FS_ROOT,
+# SECRET_KEY_PATH, LOG_DIR, PROVIDERS_DIR, FLARESOLVERR_URL, COOKIE_SECURE)
+# are still read, so a deployment keeps its variables.
+
 services:
   app:
-    image: ghcr.io/linuxnoodle/webfictionpoller:latest
+    image: ${WFP_IMAGE:-webfictionpoller:latest}
+    build:
+      context: .
+      args:
+        WFP_BUILD_COMMIT: ${WFP_BUILD_COMMIT:-dev}
     ports:
-      - "8080:8080"
+      # On the owner's own network by default. WFP_PORT is the port inside
+      # the container as well as the one published.
+      - "${WFP_BIND:-8080}:${WFP_PORT:-8080}"
     environment:
-      - DATABASE_URL=postgres://wfp:wfp@postgres:5432/webfictionpoller?sslmode=disable
-      - ADDR=:8080
-      - POLL_INTERVAL=15m
-      - COMIC_POLL_INTERVAL=1h
-      - FLARESOLVERR_URL=http://flaresolverr:8191
-      - LOG_DIR=/data/logs
-      - PROVIDERS_DIR=/data/providers
-      - STORAGE_BACKEND=fs
-      - STORAGE_FS_ROOT=/mnt/stories/blobs
-      - AUTO_PROMOTE_THRESHOLD=10
-      - COMPOSE_PROJECT_DIR=/opt/webfictionpoller
+      # Empty: the app keeps SQLite under /data. A Postgres URL here wins,
+      # and must name a NEW, empty database: the legacy schema shares table
+      # names with this one (see "Import and cutover" in the README).
+      DATABASE_URL: ${DATABASE_URL:-}
+      ADDR: ":${WFP_PORT:-8080}"
+      # Everything an instance owns lives under /data: the volume below.
+      STORAGE_FS_ROOT: /data/blobs
+      # The key file above all: without it no sealed secret opens.
+      SECRET_KEY_PATH: /data/secret.key
+      LOG_DIR: ${LOG_DIR:-/data/logs}
+      PROVIDERS_DIR: ${PROVIDERS_DIR:-/data/providers}
+      # `false` on a network reached over plain HTTP; anything else always.
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      WFP_HEALTH_PORT: "${WFP_PORT:-8080}"
+      # How many jobs run at once. The rest is `WFP_<SECTION>__<KEY>`: the
+      # sections and keys are the structs in crates/wf-app/src/config.rs.
+      WFP_SYNC__WORKERS: ${WFP_SYNC__WORKERS:-2}
+      # Only with the flaresolverr profile.
+      FLARESOLVERR_URL: ${FLARESOLVERR_URL:-}
     volumes:
-      - ./data:/data
-      - /mnt/shared_pool/stories:/mnt/stories
-      - /var/run/docker.sock:/var/run/docker.sock
-      - ./docker-compose.yml:/opt/webfictionpoller/docker-compose.yml:ro
+      - appdata:/data
+    restart: unless-stopped
+    stop_grace_period: 30s
+    # The console log is bounded; the daily files under LOG_DIR keep their
+    # newest fortnight.
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
     depends_on:
       postgres:
         condition: service_healthy
-      flaresolverr:
-        condition: service_started
-    restart: unless-stopped
-    networks:
-      - default
+        required: false
 
   postgres:
     image: postgres:16-alpine
+    profiles: [postgres]
     environment:
-      POSTGRES_DB: webfictionpoller
-      POSTGRES_USER: wfp
-      POSTGRES_PASSWORD: wfp
+      POSTGRES_DB: ${POSTGRES_DB:-webfictionpoller}
+      POSTGRES_USER: ${POSTGRES_USER:-wfp}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me}
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U wfp"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-wfp}"]
       interval: 5s
       timeout: 5s
-      retries: 5
+      retries: 12
     restart: unless-stopped
-    networks:
-      - default
 
   flaresolverr:
+    # Only a site that answers with a challenge needs this, and none of the
+    # built-in engines does today.
     image: ghcr.io/flaresolverr/flaresolverr:latest
+    profiles: [flaresolverr]
     environment:
-      - LOG_LEVEL=info
+      LOG_LEVEL: ${FLARESOLVERR_LOG_LEVEL:-info}
     restart: unless-stopped
-    networks:
-      - default
 
 volumes:
+  appdata:
   pgdata:

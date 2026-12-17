@@ -1,0 +1,37 @@
+[package]
+name = "wf-sync"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+description = "Job queue, scheduler, ingestion, offline policies and external account sync (atsu.moe)"
+
+[dependencies]
+async-trait.workspace = true
+backon.workspace = true
+futures.workspace = true
+jiff.workspace = true
+reqwest.workspace = true
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio-stream.workspace = true
+tokio-util.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+wf-content.workspace = true
+wf-core.workspace = true
+wf-engine.workspace = true
+wf-engines.workspace = true
+wf-http.workspace = true
+wf-store.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+tempfile.workspace = true
+wiremock.workspace = true
+
+[lints]
+workspace = true

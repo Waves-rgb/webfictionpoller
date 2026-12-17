@@ -1,0 +1,32 @@
+{
+  "headers": {
+    "accept-ranges": "bytes",
+    "access-control-allow-credentials": "true",
+    "access-control-expose-headers": "*",
+    "alt-svc": "h3=\":443\"; ma=86400",
+    "cache-control": "max-age=15, public, s-maxage=2592000, stale-while-revalidate=15",
+    "content-type": "application/json",
+    "cross-origin-embedder-policy": "unsafe-none",
+    "cross-origin-opener-policy": "same-origin-allow-popups",
+    "cross-origin-resource-policy": "cross-origin",
+    "date": "Sat, 12 Dec 2026 01:57:01 GMT",
+    "md-edge-crs": "Tk9ORQ",
+    "md-progressive-rollout-bucket": "2210663968",
+    "permissions-policy": "fullscreen=(self)",
+    "referrer-policy": "strict-origin",
+    "server": "MangaDex",
+    "strict-transport-security": "max-age=63072000; includeSubDomains; preload",
+    "vary": "Origin",
+    "via": "HTTP/2.0 NA-EAST-N1x1",
+    "x-cache": "HIT (fresh)",
+    "x-cache-age": "115.436",
+    "x-cache-hits": "1",
+    "x-cache-rid": "01a267f7-c8d9-7436-970b-0ad37148d0cc",
+    "x-content-type-options": "nosniff",
+    "x-frame-options": "DENY",
+    "x-request-id": "01a267f9-8cf5-78a8-a98e-15960e68d82a",
+    "x-xss-protection": "1; mode=block"
+  },
+  "status": 200,
+  "url": "https://api.mangadex.org/manga/67e7453b-9ee5-4ae5-9316-215b03e4a71d?includes%5B%5D=author&includes%5B%5D=artist"
+}

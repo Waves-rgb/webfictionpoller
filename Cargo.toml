@@ -1,0 +1,178 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+license = "MIT"
+
+# Every dependency is pinned to an exact version that was verified against
+# crates.io on 2026-12-11/12 (see docs/breakdown/07-rust-stack.md). Bump
+# deliberately, one at a time. Several long-stable crates crossed a major
+# version recently (sha2 0.11, argon2 0.6, aes-gcm 0.11, zip 9, toml 1.x,
+# base64 0.23, rand 0.10): code written from memory will cite the old APIs.
+[workspace.dependencies]
+# --- first party ---
+wf-core = { path = "crates/wf-core" }
+wf-engine = { path = "crates/wf-engine" }
+wf-http = { path = "crates/wf-http" }
+wf-engines = { path = "crates/wf-engines" }
+wf-store = { path = "crates/wf-store" }
+wf-content = { path = "crates/wf-content" }
+wf-sync = { path = "crates/wf-sync" }
+wf-search = { path = "crates/wf-search" }
+wf-web = { path = "crates/wf-web" }
+wf-ui = { path = "crates/wf-ui" }
+wf-app = { path = "crates/wf-app" }
+
+# --- runtime ---
+tokio = { version = "=1.54.1", features = ["rt-multi-thread", "macros", "net", "signal", "fs", "time", "sync", "io-util"] }
+tokio-util = { version = "=0.7.20", features = ["rt", "io"] }
+tokio-stream = { version = "=0.1.19", features = ["sync", "net"] }
+futures = "=0.3.34"
+async-trait = "=0.1.92"
+bytes = "=1.12.2"
+http = "=1.6.0"
+http-body-util = "=0.1.5"
+url = { version = "=2.5.9", features = ["serde"] }
+percent-encoding = "=2.3.2"
+
+# --- outbound HTTP ---
+# Known-good on this host (see docs/breakdown/08-rust-spikes.md): rustls with
+# the ring provider; the distro aws-lc-sys bindings lack ML-KEM symbols.
+reqwest = { version = "=0.13.5", default-features = false, features = [
+    "rustls-no-provider", "http2", "charset", "gzip", "brotli", "zstd", "cookies", "stream", "json",
+] }
+rustls = { version = "=0.23.49", default-features = false, features = ["ring", "std", "logging", "tls12"] }
+# `tokio-rt` and `webpki-roots` are wreq defaults and are required: without the
+# runtime feature its connector and resolver are not compiled at all.
+wreq = { version = "=0.16.5", default-features = false, features = [
+    "webpki-roots", "tokio-rt", "cookies", "gzip", "brotli", "zstd", "deflate",
+] }
+wreq-util = "=0.2.1"
+hickory-resolver = { version = "=0.26.4", features = ["tokio"] }
+ipnet = "=2.12.3"
+http-cache-semantics = "=3.0.0"
+
+# --- resilience and caching ---
+governor = "=0.10.4"
+backon = { version = "=1.7.0", features = ["tokio-sleep"] }
+moka = { version = "=0.12.16", features = ["future", "sync"] }
+# redb (pure Rust) indexes the HTTP cache: a second sqlite3 link would conflict with sqlx.
+redb = "=5.0.1"
+
+# --- storage ---
+sqlx = { version = "=0.9.1", default-features = false, features = [
+    "runtime-tokio", "tls-rustls-ring", "sqlite", "postgres", "macros", "migrate", "json", "uuid",
+] }
+
+# --- serialisation ---
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
+toml = "=1.2.3"
+
+# --- errors and logging ---
+thiserror = "=2.0.21"
+anyhow = "=1.0.105"
+tracing = "=0.1.44"
+tracing-subscriber = { version = "=0.3.23", features = ["env-filter", "fmt"] }
+tracing-appender = "=0.2.5"
+metrics = "=0.25.1"
+metrics-exporter-prometheus = { version = "=0.19.0", default-features = false }
+
+# --- time ---
+jiff = { version = "=1.1.1", features = ["serde"] }
+
+# --- hashing, randomness, secrets ---
+blake3 = "=1.8.9"
+sha2 = "=0.11.3"
+xxhash-rust = { version = "=0.8.21", features = ["xxh3"] }
+rand = "=0.10.5"
+base64 = "=0.23.1"
+uuid = { version = "=1.29.3", features = ["v7", "serde"] }
+secrecy = { version = "=0.10.3", features = ["serde"] }
+zeroize = { version = "=1.9.2", features = ["derive"] }
+argon2 = "=0.6.0"
+bcrypt = "=0.19.3"
+aes-gcm = "=0.11.1"
+subtle = "=2.6.1"
+
+# --- parsing and content ---
+scraper = "=0.29.0"
+ammonia = "=4.2.6"
+quick-xml = { version = "=0.42.0", features = ["serialize"] }
+feed-rs = "=3.1.0"
+encoding_rs = "=0.8.44"
+regex = "=1.13.2"
+zstd = "=0.14.5"
+flate2 = "=1.1.11"
+imagesize = "=0.15.0"
+zip = { version = "=9.9.0", default-features = false, features = ["deflate"] }
+epub-builder = { version = "=0.8.3", default-features = false, features = ["zip-library"] }
+
+# --- search ---
+unicode-normalization = "=0.1.26"
+nucleo-matcher = "=0.3.1"
+strsim = "=0.11.1"
+
+# --- web ---
+axum = { version = "=0.8.9", features = ["http2", "multipart", "macros"] }
+axum-extra = { version = "=0.12.6", features = ["cookie", "cookie-private", "typed-header", "form"] }
+tower = "=0.5.3"
+tower-http = { version = "=0.7.1", features = [
+    "compression-full", "decompression-full", "fs", "trace", "timeout", "limit", "set-header",
+    "request-id", "normalize-path", "sensitive-headers", "util", "cors",
+] }
+hyper = "=1.13.1"
+hyper-util = { version = "=0.1.22", features = ["tokio", "client", "client-legacy", "http1", "http2"] }
+maud = { version = "=0.27.0", features = ["axum"] }
+include_dir = "=0.7.4"
+
+# --- configuration and CLI ---
+figment = { version = "=0.10.19", features = ["toml", "env"] }
+clap = { version = "=4.6.10", features = ["derive", "env", "wrap_help"] }
+
+# --- test-only ---
+wiremock = "=0.6.5"
+tempfile = "=3.27.0"
+testcontainers = "=0.28.0"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+# Pedantic lints that cost more noise than they catch in this codebase.
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+must_use_candidate = "allow"
+struct_excessive_bools = "allow"
+match_same_arms = "allow"
+# Library code must not short-circuit with panics; use `Error`.
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+todo = "warn"
+dbg_macro = "warn"
+print_stdout = "allow"
+print_stderr = "allow"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+
+[profile.dev]
+# Workspace crates rebuild fast; dependencies run optimised so tests exercise
+# realistic parser and hasher speed.
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.test]
+opt-level = 1

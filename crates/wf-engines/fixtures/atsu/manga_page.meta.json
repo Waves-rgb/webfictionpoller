@@ -1,0 +1,16 @@
+{
+  "headers": {
+    "alt-svc": "h3=\":443\"; ma=86400",
+    "cf-cache-status": "DYNAMIC",
+    "cf-ray": "a689225c7d2548cf-ATL",
+    "content-type": "application/json",
+    "date": "Sat, 12 Dec 2026 02:00:13 GMT",
+    "nel": "{\"report_to\":\"cf-nel\",\"success_fraction\":0.0,\"max_age\":604800}",
+    "report-to": "{\"group\":\"cf-nel\",\"max_age\":604800,\"endpoints\":[{\"url\":\"https://a.nel.cloudflare.com/report/v4?s=W5%2BKJC%2F%2FwQXOg3gLu5fdyZPHLzcm4IS2dbfmeXcdSod7k62VHLri1ojB0nZK6P6KG50c%2FuB71gjfvWXu2I%2B21WkGRIuHBNXZja3bCzTBvaNG2udxc6xdxsVVFl3JxoZ2RRoeAuYH%2Bw%3D%3D\"}]}",
+    "server": "cloudflare",
+    "server-timing": "cfOrigin;dur=109, cfEdge;dur=3, cfTcpRtt;dur=15, cfQuicRtt;dur=0",
+    "strict-transport-security": "max-age=15552000"
+  },
+  "status": 200,
+  "url": "https://atsu.moe/api/manga/page?id=2VgNt"
+}

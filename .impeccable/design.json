@@ -1,0 +1,190 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-12T00:00:00Z",
+  "title": "Design System: webfictionpoller",
+  "extensions": {
+    "colorMeta": {
+      "ground": { "role": "neutral", "displayName": "Lamp Charcoal", "canonical": "#201e1a", "tonalRamp": ["#0c0b0a", "#23211f", "#3f3d39", "#5d5a56", "#7c7a75", "#a09e9a", "#c9c7c4", "#efeeec"] },
+      "ground-day": { "role": "neutral", "displayName": "Aged Newsprint", "canonical": "#e7e2d4", "tonalRamp": ["#0c0b08", "#24211b", "#403d33", "#5f5b4f", "#7f7a6e", "#a29e93", "#cac7be", "#f0eee9"] },
+      "rail": { "role": "neutral", "displayName": "Charcoal Rail", "canonical": "#181613", "tonalRamp": ["#0c0b0a", "#23211f", "#3f3d3a", "#5d5a57", "#7c7a76", "#a09e9a", "#c9c7c4", "#efeeed"] },
+      "rail-day": { "role": "neutral", "displayName": "Newsprint Rail", "canonical": "#dcd6c5", "tonalRamp": ["#0c0b07", "#242119", "#413d31", "#605b4c", "#7f7a6b", "#a39e90", "#cbc7bd", "#f0eee8"] },
+      "ink": { "role": "neutral", "displayName": "Cream Ink", "canonical": "#efe8d6", "tonalRamp": ["#0d0b07", "#252119", "#423d30", "#605a4b", "#807a6a", "#a49e90", "#cbc7bc", "#f1eee8"] },
+      "ink-day": { "role": "neutral", "displayName": "Press Ink", "canonical": "#17150f", "tonalRamp": ["#0c0b09", "#23221e", "#3f3d37", "#5d5b53", "#7d7a73", "#a19e97", "#c9c7c2", "#efeeeb"] },
+      "ink-2": { "role": "neutral", "displayName": "Faded Ink", "canonical": "#b3ab97", "tonalRamp": ["#0d0b07", "#252117", "#423d2e", "#615a48", "#817a67", "#a59e8d", "#ccc7ba", "#f1eee7"] },
+      "ink-2-day": { "role": "neutral", "displayName": "Pencil Grey", "canonical": "#55503f", "tonalRamp": ["#0c0b07", "#242218", "#413d2f", "#605b4a", "#807a68", "#a39e8e", "#cbc7bb", "#f0eee7"] },
+      "fill": { "role": "neutral", "displayName": "Well Charcoal", "canonical": "#1a1815", "tonalRamp": ["#0c0b0a", "#23211f", "#3f3d3a", "#5d5a57", "#7c7a76", "#a09e9b", "#c9c7c4", "#efeeed"] },
+      "fill-day": { "role": "neutral", "displayName": "Newsprint Well", "canonical": "#ded8c6", "tonalRamp": ["#0c0b07", "#242119", "#413d30", "#605b4b", "#7f7a6a", "#a39e90", "#cbc7bc", "#f0eee8"] },
+      "rule": { "role": "neutral", "displayName": "Column Rule", "canonical": "#3a352d", "tonalRamp": ["#0c0b09", "#24211c", "#413c35", "#5f5a51", "#7f7971", "#a39e95", "#cbc7c0", "#f0eeea"] },
+      "rule-day": { "role": "neutral", "displayName": "Print Rule", "canonical": "#b5ae9c", "tonalRamp": ["#0d0b07", "#252119", "#423d30", "#615a4a", "#807a69", "#a49e8f", "#cbc7bb", "#f1eee8"] },
+      "rule-faint": { "role": "neutral", "displayName": "Hairline", "canonical": "#2b2823", "tonalRamp": ["#0c0b0a", "#23211e", "#3f3d38", "#5e5a55", "#7d7a74", "#a19e99", "#c9c7c3", "#f0eeec"] },
+      "rule-faint-day": { "role": "neutral", "displayName": "Hairline, Day", "canonical": "#cfc9b8", "tonalRamp": ["#0c0b07", "#242119", "#413d31", "#605b4c", "#7f7a6b", "#a39e90", "#cbc7bc", "#f0eee8"] },
+      "plate": { "role": "primary", "displayName": "Plate Red", "canonical": "#e5484d", "tonalRamp": ["#210001", "#4d0001", "#7e000a", "#ac0021", "#d33a41", "#f46e6c", "#ffa7a2", "#ffded9"] },
+      "plate-day": { "role": "primary", "displayName": "Plate Red, Day Impression", "canonical": "#c8102e", "tonalRamp": ["#220001", "#4f0000", "#820006", "#b1001d", "#d92f3e", "#f9696a", "#ffa4a0", "#ffdcd8"] },
+      "plate-ink": { "role": "primary", "displayName": "Night on Red", "canonical": "#141210", "tonalRamp": ["#0c0b0a", "#232120", "#3f3d3b", "#5d5a58", "#7c7a77", "#a09e9b", "#c9c7c5", "#efeeed"] },
+      "plate-ink-day": { "role": "primary", "displayName": "Paper on Red", "canonical": "#f6f1e4", "tonalRamp": ["#0c0b08", "#24211b", "#403d34", "#5f5b50", "#7e7a6f", "#a29e94", "#cac7bf", "#f0eeea"] },
+      "plate-hover": { "role": "primary", "displayName": "Plate Red, Deep", "canonical": "#d63e44", "tonalRamp": ["#200001", "#4c0002", "#7d000c", "#ab0923", "#d23d42", "#f2706d", "#ffa8a3", "#ffdeda"] },
+      "plate-hover-day": { "role": "primary", "displayName": "Plate Red, Deep (Day)", "canonical": "#b40e29", "tonalRamp": ["#200001", "#4c0003", "#7e000e", "#ac0224", "#d33a44", "#f36e6e", "#ffa7a3", "#ffdeda"] },
+      "blue": { "role": "secondary", "displayName": "Wayfinding Blue", "canonical": "#5b8def", "tonalRamp": ["#020922", "#051d50", "#123682", "#2854af", "#4776d4", "#719df1", "#a5c8ff", "#dbefff"] },
+      "blue-day": { "role": "secondary", "displayName": "Wayfinding Blue, Day", "canonical": "#1d46c8", "tonalRamp": ["#010629", "#04155e", "#0e2c98", "#214aca", "#3e6ef0", "#6898ff", "#9ec5ff", "#d7efff"] },
+      "degraded": { "role": "tertiary", "displayName": "Slow Amber", "canonical": "#e2b34a", "tonalRamp": ["#140900", "#341c00", "#583500", "#7c5200", "#9e7200", "#bf9842", "#e1c388", "#fdedcc"] },
+      "degraded-day": { "role": "tertiary", "displayName": "Ochre Flag", "canonical": "#7a5f0d", "tonalRamp": ["#110a00", "#2e1f00", "#4f3900", "#715701", "#92772f", "#b49c60", "#d8c69a", "#f8eed5"] },
+      "failure": { "role": "tertiary", "displayName": "Correction Rose", "canonical": "#e5697a", "tonalRamp": ["#1d0105", "#450113", "#720d28", "#9d2941", "#c34c5f", "#e47986", "#ffadb4", "#ffe0e4"] },
+      "failure-day": { "role": "tertiary", "displayName": "Correction Brick", "canonical": "#a13346", "tonalRamp": ["#1c0205", "#430514", "#701428", "#9a2e42", "#bf5160", "#e07c86", "#fdafb5", "#ffe1e4"] },
+      "lead-royalroad": { "role": "lead", "displayName": "Royal Road Lead", "canonical": "#3b6fd4", "tonalRamp": ["#010923", "#031c52", "#0d3686", "#2354b4", "#4275d9", "#6d9df6", "#a2c8ff", "#daf0ff"] },
+      "lead-spacebattles": { "role": "lead", "displayName": "SpaceBattles Lead", "canonical": "#3f8f4f", "tonalRamp": ["#001002", "#002b08", "#004b18", "#196d30", "#3f8e4f", "#6eb178", "#a5d6ab", "#dcf7de"] },
+      "lead-sufficientvelocity": { "role": "lead", "displayName": "Sufficient Velocity Lead", "canonical": "#297f90", "tonalRamp": ["#000e13", "#002831", "#004654", "#016677", "#358798", "#67aab9", "#a0d1dc", "#d9f4fa"] },
+      "lead-questionablequesting": { "role": "lead", "displayName": "Questionable Questing Lead", "canonical": "#8a5fc2", "tonalRamp": ["#10051d", "#2b1147", "#4b2674", "#6b409f", "#8b61c3", "#ad8ae1", "#d2b9fc", "#f5e7ff"] },
+      "lead-archiveofourown": { "role": "lead", "displayName": "Archive of Our Own Lead", "canonical": "#b25963", "tonalRamp": ["#190406", "#3d0f16", "#67222d", "#8f3b47", "#b35b65", "#d5848b", "#f3b4b9", "#ffe4e6"] },
+      "lead-fanfiction": { "role": "lead", "displayName": "FanFiction.net Lead", "canonical": "#5a6f8a", "tonalRamp": ["#070c12", "#172230", "#2e3e53", "#485c76", "#677c97", "#8da0b9", "#bac9dc", "#e7effa"] },
+      "lead-noveldex": { "role": "lead", "displayName": "NovelDex Lead", "canonical": "#a8651c", "tonalRamp": ["#170600", "#3a1600", "#612d00", "#884800", "#ab6823", "#cc9059", "#ebbd95", "#ffe9d3"] },
+      "lead-dreamy": { "role": "lead", "displayName": "Dreamy Lead", "canonical": "#b0578a", "tonalRamp": ["#18030f", "#3b0c29", "#641e49", "#8b3769", "#af588a", "#d181ad", "#f0b2d2", "#ffe3f5"] },
+      "lead-mangadex": { "role": "lead", "displayName": "MangaDex Lead", "canonical": "#b05a2a", "tonalRamp": ["#190500", "#3f1100", "#682500", "#913f08", "#b56031", "#d68861", "#f4b89b", "#ffe6d5"] },
+      "lead-atsumoe": { "role": "lead", "displayName": "atsu.moe Lead", "canonical": "#7f7516", "tonalRamp": ["#0e0b00", "#282200", "#473e00", "#665c00", "#867d24", "#a9a15a", "#cfca96", "#f3f0d3"] },
+      "lead-cycle-1": { "role": "lead", "displayName": "Custom Cycle 1", "canonical": "#467e6c", "tonalRamp": ["#020e0a", "#07281f", "#174739", "#306756", "#508775", "#7aaa9a", "#add1c4", "#e0f4ec"] },
+      "lead-cycle-2": { "role": "lead", "displayName": "Custom Cycle 2", "canonical": "#8568a3", "tonalRamp": ["#0f0716", "#291938", "#48315e", "#684c84", "#886ba6", "#ab92c7", "#d1bee7", "#f4e9ff"] },
+      "lead-cycle-3": { "role": "lead", "displayName": "Custom Cycle 3", "canonical": "#617e28", "tonalRamp": ["#070e00", "#192700", "#304600", "#4b6608", "#698633", "#8faa63", "#bbd19c", "#e7f4d6"] },
+      "lead-cycle-4": { "role": "lead", "displayName": "Custom Cycle 4", "canonical": "#976d23", "tonalRamp": ["#130900", "#321c00", "#563500", "#7a5200", "#9b722b", "#bd985d", "#dfc398", "#fcecd4"] }
+    },
+    "typographyMeta": {
+      "display": { "displayName": "Masthead Black", "purpose": "Archivo Black, weight 400 only: the rail wordmark and the masthead issue number. Never for body emphasis, buttons or links." },
+      "headline": { "displayName": "Section Head", "purpose": "Day-group headings, empty-state titles; dialog titles carry the same size at weight 700." },
+      "title": { "displayName": "Row Title", "purpose": "Inbox row titles; read rows drop to weight 500 in faded ink, pending rows strike through." },
+      "body": { "displayName": "Running Text", "purpose": "Masthead meta, navigation, toolbar labels, reading prose." },
+      "label": { "displayName": "Control and Fact", "purpose": "Every control (600) and the fact line under a title (400-500)." }
+    },
+    "shadows": [],
+    "motion": [
+      { "name": "control-feedback", "value": "120ms ease-out", "purpose": "Colour and border transitions on buttons, links, tabs, nav items, menus." },
+      { "name": "knob-slide", "value": "140ms ease-out", "purpose": "Toggle knob travel and colour." },
+      { "name": "slip-in", "value": "160ms ease-out", "purpose": "Toast and dialog entrance: opacity with an 8px rise." },
+      { "name": "file-out", "value": "180ms ease-out", "purpose": "The one authored moment: a confirmed row files away, grid-template-rows 1fr to 0fr with opacity, clip only while filing out." },
+      { "name": "file-in", "value": "200ms ease-out", "purpose": "An undone row re-enters from 4px above." },
+      { "name": "breathe", "value": "1.4s ease-in-out infinite alternate, opacity 0.6 to 1", "purpose": "Pending masthead figures and skeleton rows; no spinners, no shimmer." },
+      { "name": "reduced-motion", "value": "prefers-reduced-motion: reduce removes every animation and transition on state changes", "purpose": "State changes become instant; colour feedback stays." }
+    ],
+    "breakpoints": [
+      { "name": "desktop", "value": "64rem", "purpose": "Rail over bottom bar; control heights 36px; row density 48px." },
+      { "name": "toolbar-narrow", "value": "24rem", "purpose": "Toolbar columns close up below this width." },
+      { "name": "toolbar-min", "value": "22.5rem", "purpose": "Controls pair up on four rows; the primary action stays last." }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "The one primary action per view, filled with ink on the ground.",
+      "html": "<button class='ds-btn ds-btn--primary' type='button'>Check now</button>",
+      "css": ".ds-btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:36px;padding:0 18px;border:1px solid transparent;border-radius:2px;background:transparent;font-family:'Archivo Variable',Archivo,ui-sans-serif,system-ui,sans-serif;font-size:0.8125rem;font-weight:600;line-height:1.3;white-space:nowrap;cursor:pointer;user-select:none;transition:background-color 120ms ease-out,border-color 120ms ease-out,color 120ms ease-out}.ds-btn:focus-visible{outline:2px solid var(--ink);outline-offset:2px}.ds-btn:active:not(:disabled){transform:translateY(1px)}.ds-btn:disabled{opacity:0.7;cursor:not-allowed}.ds-btn--primary{background:var(--ink);border-color:var(--ink);color:var(--ground)}.ds-btn--primary:hover:not(:disabled){background:color-mix(in oklab,var(--ink) 86%,var(--ground));border-color:color-mix(in oklab,var(--ink) 86%,var(--ground))}@media (width < 64rem){.ds-btn{min-height:44px}}"
+    },
+    {
+      "name": "Secondary Button",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "Rule border over the well; everything secondary.",
+      "html": "<button class='ds-btn ds-btn--secondary' type='button'>Open at source</button>",
+      "css": ".ds-btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:36px;padding:0 18px;border:1px solid transparent;border-radius:2px;background:transparent;font-family:'Archivo Variable',Archivo,ui-sans-serif,system-ui,sans-serif;font-size:0.8125rem;font-weight:600;line-height:1.3;white-space:nowrap;cursor:pointer;user-select:none;transition:background-color 120ms ease-out,border-color 120ms ease-out,color 120ms ease-out}.ds-btn:focus-visible{outline:2px solid var(--ink);outline-offset:2px}.ds-btn:active:not(:disabled){transform:translateY(1px)}.ds-btn:disabled{opacity:0.7;cursor:not-allowed}.ds-btn--secondary{border-color:var(--rule);color:var(--ink);background:var(--fill)}.ds-btn--secondary:hover:not(:disabled){border-color:var(--ink)}@media (width < 64rem){.ds-btn{min-height:44px}}"
+    },
+    {
+      "name": "Quiet Button",
+      "kind": "button",
+      "refersTo": "button-quiet",
+      "description": "Type only; toolbars, dense rows, low-stakes actions.",
+      "html": "<button class='ds-btn ds-btn--quiet' type='button'>Mark read</button>",
+      "css": ".ds-btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:36px;padding:0 18px;border:1px solid transparent;border-radius:2px;background:transparent;font-family:'Archivo Variable',Archivo,ui-sans-serif,system-ui,sans-serif;font-size:0.8125rem;font-weight:600;line-height:1.3;white-space:nowrap;cursor:pointer;user-select:none;transition:background-color 120ms ease-out,border-color 120ms ease-out,color 120ms ease-out}.ds-btn:focus-visible{outline:2px solid var(--ink);outline-offset:2px}.ds-btn:active:not(:disabled){transform:translateY(1px)}.ds-btn:disabled{opacity:0.7;cursor:not-allowed}.ds-btn--quiet{color:var(--ink-2);padding:0 10px}.ds-btn--quiet:hover:not(:disabled){color:var(--ink);background:var(--wash)}@media (width < 64rem){.ds-btn{min-height:44px}}"
+    },
+    {
+      "name": "Danger Button",
+      "kind": "button",
+      "refersTo": "button-danger",
+      "description": "Destructive intent wearing the failure colour; needs a confirm or undo downstream.",
+      "html": "<button class='ds-btn ds-btn--danger' type='button'>Remove</button>",
+      "css": ".ds-btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:36px;padding:0 18px;border:1px solid transparent;border-radius:2px;background:transparent;font-family:'Archivo Variable',Archivo,ui-sans-serif,system-ui,sans-serif;font-size:0.8125rem;font-weight:600;line-height:1.3;white-space:nowrap;cursor:pointer;user-select:none;transition:background-color 120ms ease-out,border-color 120ms ease-out,color 120ms ease-out}.ds-btn:focus-visible{outline:2px solid var(--ink);outline-offset:2px}.ds-btn:active:not(:disabled){transform:translateY(1px)}.ds-btn:disabled{opacity:0.7;cursor:not-allowed}.ds-btn--danger{color:var(--failure);border-color:color-mix(in oklab,var(--failure) 55%,transparent)}.ds-btn--danger:hover:not(:disabled){border-color:var(--failure);background:color-mix(in oklab,var(--failure) 12%,transparent)}@media (width < 64rem){.ds-btn{min-height:44px}}"
+    },
+    {
+      "name": "Text Input",
+      "kind": "input",
+      "refersTo": "input",
+      "description": "Standard text control: rule border on the well, 2px radius.",
+      "html": "<input class='ds-input' type='text' placeholder='Search the issue'>",
+      "css": ".ds-input{display:block;width:100%;height:36px;padding:0 12px;border:1px solid var(--rule);border-radius:2px;background:var(--fill);color:var(--ink);font-family:'Archivo Variable',Archivo,ui-sans-serif,system-ui,sans-serif;font-size:0.8125rem}.ds-input::placeholder{color:var(--ink-2);opacity:1}.ds-input:hover{border-color:var(--ink-2)}.ds-input:focus-visible{outline:2px solid var(--ink);outline-offset:2px}.ds-input:disabled{opacity:0.7;cursor:not-allowed}@media (width < 64rem){.ds-input{height:44px}}"
+    },
+    {
+      "name": "Select",
+      "kind": "input",
+      "refersTo": "select",
+      "description": "Native select with the chevron glyph drawn after the value.",
+      "html": "<span class='ds-select-wrap'><select class='ds-select'><option>All sources</option><option>Royal Road</option></select><svg class='ds-select__glyph' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.5' stroke-linecap='square' aria-hidden='true' focusable='false'><path d='m5 9 7 7 7-7'/></svg></span>",
+      "css": ".ds-select-wrap{position:relative;display:inline-flex}.ds-select{appearance:none;display:block;height:36px;padding:0 30px 0 12px;border:1px solid var(--rule);border-radius:2px;background:var(--fill);color:var(--ink);font-family:'Archivo Variable',Archivo,ui-sans-serif,system-ui,sans-serif;font-size:0.8125rem;cursor:pointer}.ds-select:hover{border-color:var(--ink-2)}.ds-select:focus-visible{outline:2px solid var(--ink);outline-offset:2px}.ds-select:disabled{opacity:0.7;cursor:not-allowed}.ds-select option{background:var(--fill);color:var(--ink)}.ds-select__glyph{position:absolute;right:10px;top:50%;translate:0 -50%;width:10px;height:10px;color:var(--ink-2);pointer-events:none}@media (width < 64rem){.ds-select{height:44px}}"
+    },
+    {
+      "name": "Part Plate",
+      "kind": "custom",
+      "refersTo": "plate",
+      "description": "The signature move: the next part's number on a solid red plate; read rows carry the outline.",
+      "html": "<a class='ds-plate' href='#' aria-label='Mother of Learning — open part 1245 in the reader'>1245</a> <a class='ds-plate ds-plate--read' href='#' aria-label='Mother of Learning — part 1244 in the reader'>1244</a>",
+      "css": ".ds-plate{display:grid;place-items:center;width:56px;height:40px;flex:none;border:1px solid var(--plate);border-radius:2px;background:var(--plate);color:var(--plate-ink);font-family:'Archivo Variable',Archivo,ui-sans-serif,system-ui,sans-serif;font-size:24px;font-weight:700;line-height:1.3;font-variant-numeric:tabular-nums;text-decoration:none;transition:background-color 120ms ease-out}.ds-plate:hover:not(.ds-plate--read){background:var(--plate-hover);border-color:var(--plate-hover)}.ds-plate:focus-visible{outline:2px solid var(--ink);outline-offset:2px}.ds-plate--read{background:transparent;border-color:var(--plate);color:var(--ink-2)}.ds-plate--read:hover{background:var(--wash)}@media (width < 64rem){.ds-plate{width:44px;height:34px;font-size:18px}}"
+    },
+    {
+      "name": "Notice",
+      "kind": "custom",
+      "refersTo": "notice",
+      "description": "A rule-bordered slip carrying a result inline; the state colour appears as a 10px square and in the text, never as a fill.",
+      "html": "<div class='ds-notice ds-notice--degraded' role='status'><span class='ds-notice__sq' aria-hidden='true'></span><span class='ds-notice__body'>MangaDex is answering slowly; 12 works are waiting. <a class='ds-notice__retry' href='#'>Retry</a></span></div>",
+      "css": ".ds-notice{display:flex;align-items:flex-start;gap:10px;padding:10px 14px;border:1px solid var(--rule);border-radius:2px;font-family:'Archivo Variable',Archivo,ui-sans-serif,system-ui,sans-serif;font-size:0.8125rem;color:var(--ink)}.ds-notice__sq{width:10px;height:10px;flex:none;margin-top:4px;background:var(--ink-2)}.ds-notice--degraded{color:var(--degraded);border-color:color-mix(in oklab,var(--degraded) 45%,transparent)}.ds-notice--degraded .ds-notice__sq{background:var(--degraded)}.ds-notice--failure{color:var(--failure);border-color:color-mix(in oklab,var(--failure) 45%,transparent)}.ds-notice--failure .ds-notice__sq{background:var(--failure)}.ds-notice--success .ds-notice__sq{background:var(--blue)}.ds-notice__retry{color:inherit;text-decoration:underline;text-underline-offset:2px;font-weight:600}.ds-notice__retry:hover{text-decoration-thickness:2px}.ds-notice__body{min-width:0}"
+    },
+    {
+      "name": "Toast",
+      "kind": "custom",
+      "refersTo": "toast",
+      "description": "A bordered slip of ground rising at the foot of the screen; the undo button is a quiet bordered text button.",
+      "html": "<div class='ds-toast ds-toast--ok' role='status'><span class='ds-toast__sq' aria-hidden='true'></span><div class='ds-toast__body'><div class='ds-toast__title'>Marked 3 chapters read</div><div class='ds-toast__detail'>Mother of Learning, Worth the Candle</div><div class='ds-toast__actions'><button class='ds-toast__undo' type='button'>Undo</button></div></div><button class='ds-toast__dismiss' type='button' aria-label='Dismiss'><svg viewBox='0 0 24 24' width='16' height='16' fill='none' stroke='currentColor' stroke-width='1.5' stroke-linecap='square' aria-hidden='true' focusable='false'><path d='M6 6l12 12'/><path d='M18 6L6 18'/></svg></button></div>",
+      "css": ".ds-toast{display:flex;align-items:flex-start;gap:10px;padding:12px 12px 12px 14px;border:1px solid var(--ink);border-radius:2px;background:var(--ground);color:var(--ink);font-family:'Archivo Variable',Archivo,ui-sans-serif,system-ui,sans-serif;font-size:0.8125rem;animation:ds-toast-in 160ms ease-out both}@keyframes ds-toast-in{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}.ds-toast__sq{width:10px;height:10px;flex:none;margin-top:4px;background:var(--ink-2)}.ds-toast--ok .ds-toast__sq{background:var(--blue)}.ds-toast--error .ds-toast__sq{background:var(--failure)}.ds-toast__body{min-width:0;flex:1}.ds-toast__title{font-weight:600}.ds-toast__detail{margin-top:2px;color:var(--ink-2);overflow-wrap:anywhere}.ds-toast__actions{display:flex;gap:6px;margin-top:8px}.ds-toast__undo{min-height:28px;padding:0 10px;border:1px solid var(--rule);border-radius:2px;background:transparent;color:var(--ink);font:inherit;font-weight:600;cursor:pointer;transition:border-color 120ms ease-out,background-color 120ms ease-out}.ds-toast__undo:hover{border-color:var(--ink);background:var(--wash)}.ds-toast__undo:focus-visible{outline:2px solid var(--ink);outline-offset:2px}.ds-toast__dismiss{flex:none;display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;color:var(--ink-2);cursor:pointer;border-radius:2px;background:transparent;border:none;transition:color 120ms ease-out,background-color 120ms ease-out}.ds-toast__dismiss:hover{color:var(--ink);background:var(--wash)}"
+    },
+    {
+      "name": "Tabs",
+      "kind": "nav",
+      "refersTo": "tab-selected",
+      "description": "Text tabs; the selected tab carries a 2px ink underline.",
+      "html": "<div class='ds-tabs' role='tablist'><button class='ds-tab' role='tab' aria-selected='true'>Reading</button><button class='ds-tab' role='tab' aria-selected='false'>Finished</button></div>",
+      "css": ".ds-tabs{display:flex;gap:18px;border-bottom:1px solid var(--rule)}.ds-tab{display:inline-flex;align-items:center;gap:8px;min-height:36px;padding:0 2px;border:none;border-bottom:2px solid transparent;background:transparent;font-family:'Archivo Variable',Archivo,ui-sans-serif,system-ui,sans-serif;font-size:0.8125rem;font-weight:600;color:var(--ink-2);cursor:pointer;transition:color 120ms ease-out,border-color 120ms ease-out}.ds-tab:hover{color:var(--ink)}.ds-tab:focus-visible{outline:2px solid var(--ink);outline-offset:2px}.ds-tab[aria-selected='true']{color:var(--ink);border-bottom-color:var(--ink)}.ds-tab:disabled{opacity:0.7;cursor:not-allowed}@media (width < 64rem){.ds-tab{min-height:44px}}"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Weekly Issue",
+    "overview": "The interface is the current issue of a magazine that contains only what the owner follows — heir to the Victorian part-issue and the contents page of a weekly manga anthology. A masthead states the issue and its totals; every serial's new part number lands on a red plate, aligned in one column down the page. The world is print-born: ink on paper stock, structure drawn with rules, figures set in tabular numerals, and nothing that a printing press could not do. With the content removed it is still recognisable — a column of red plates under a masthead.\n\nTwo renditions of the same page ship at equal fidelity, because the owner reads in bed on a phone as often as at a desk in daylight: night (warm charcoal ground, cream ink, a darker rail) and day (aged-newsprint stock, black ink). With no recorded choice the server renders no theme attribute: night is the designed default, and day follows a light prefers-color-scheme; a manual override (Auto / Night / Day) persists in the wf_theme cookie and switches without a reload. The interface keeps the name webfictionpoller — wordmark, <title> suffix, og:site_name — until the owner decides otherwise.\n\nThe world refuses the tracker dashboard (summary tiles, cover cards, unread badges) and the literary reading nook (cream-paper serifs, ornaments) by contract, and refuses the previous redesign's generic output (\"looks like AI slop\": Inter, violet accent, four OKLCH themes, lucide icons) by verdict. There is no icon set: the interface communicates in type, and only three authored SVG marks exist (close, more, chevron-down) where a text label cannot fit.",
+    "keyCharacteristics": [
+      "Flat paper: no shadows, no gradients, no cards, no pills; depth is tonal (rail, fill, washes) and structural (rules).",
+      "One loud red, reserved for part-number plates; everything else is ink, rule, or a state colour worn as text and a 10px square.",
+      "Archivo everywhere; Archivo Black only for the wordmark and the issue number.",
+      "A six-step type scale — 13 / 15 / 17 / 22 / 30 / 40 px — and tabular numerals for every figure.",
+      "Standard web controls only; the world never supplies the layout, the navigation model or the controls.",
+      "Nothing reloads: state changes are optimistic with pending, confirmed and failed states, a toast, and undo."
+    ],
+    "rules": [
+      { "name": "The One Loud Red Rule", "body": "Plate red fills part-number plates and nothing else gets a saturated fill: state colours are worn as text and a 10px square, notices and dialogs are paper bordered by rules, and the reader's progress bar is a line of ink like every other rule.", "section": "colors" },
+      { "name": "The Ink Inverts Rule", "body": "The primary action of a view is filled with ink on the ground (hover mixes 86% ink / 14% ground) — there is no accent-coloured button in this world.", "section": "colors" },
+      { "name": "The Rules Draw the Page Rule", "body": "Structure is lines, not boxes: a 3px + 1px double rule under the masthead, a 3px ink rule over table heads, 1px rules between rows, and the fold between sections is whitespace.", "section": "colors" },
+      { "name": "The Six-Step Rule", "body": "The scale is 13 / 15 / 17 / 22 / 30 / 40 px and nothing else; line height never drops below 1.3. Plate numerals are figures, not text: 24px/700 on a 56×40 plate, 18px on the phone's 44×34.", "section": "typography" },
+      { "name": "The Tabular Figures Rule", "body": "Every count, total, part number and timestamp sits on tabular numerals, so columns of figures align down the page like classifieds.", "section": "typography" },
+      { "name": "The 220 and 1fr Rule", "body": "Desktop navigation is a 220px rail and nothing wider; on the phone it is the bottom bar. Navigation reads as navigation: plain text links, the current destination in Wayfinding Blue at 600, no icons, no badges but the count.", "section": "layout" },
+      { "name": "The 44 on the Phone Rule", "body": "Under 64rem every touch target — button, icon button, input, tab, checkbox row, toast dismiss — clears 44px; desktop controls sit at 36px (28px small, inside dense rows and menus).", "section": "layout" }
+    ],
+    "dos": [
+      "Do set text on the six-step scale (13 / 15 / 17 / 22 / 30 / 40 px) with line height ≥ 1.3, and draw every figure in tabular numerals.",
+      "Do fill the view's one primary action with ink (ink on ground) and give everything else a rule border, type, or quiet ink.",
+      "Do wear a state as coloured text plus a 10px square (Slow Amber for degraded, Correction Rose for failure, Wayfinding Blue for success) inside a rule-bordered slip.",
+      "Do mark every serial with its fixed source lead square, and keep lead colours identical across both renditions.",
+      "Do size controls 36px on desktop and ≥ 44px under 64rem, and hold rows to 48px/44px minimums.",
+      "Do render a figure that has not been counted as a breathing em dash — the page never claims a zero it does not know."
+    ],
+    "donts": [
+      "Don't add shadows, gradients, cards, pills, or any radius above 2px — depth is a rule, a wash, or a tonal step.",
+      "Don't mint a second accent or fill large surfaces with state colours: red belongs to plates, blue to links, current navigation, the success square and the checked knob.",
+      "Don't ship spinners, shimmer, icon fonts or icon packages: loading swaps the label or breathes, and the only glyphs are the three authored marks (close, more, chevron-down) where a text label cannot fit — navigation and actions name themselves in text.",
+      "Don't write inline styles or inline scripts (strict CSP); theme hooks travel as data-* attributes resolved by the stylesheet.",
+      "Don't stand dashboard furniture in for the roll — no summary tiles, cover cards, unread badges, kickers or eyebrows.",
+      "Don't reload the page to change state: optimistic update, toast, undo — the masthead and counts update in place."
+    ]
+  }
+}

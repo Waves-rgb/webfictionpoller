@@ -1,0 +1,110 @@
+{
+ "version": 1,
+ "hashAlgorithm": "sha256-10hex",
+ "files": {
+  "fonts/archivo-var-latin.woff2": {
+   "path": "fonts.archivo-var-latin.8f704806db.woff2",
+   "bytes": 34928,
+   "hash": "8f704806db",
+   "brotli": "fonts.archivo-var-latin.8f704806db.woff2.br",
+   "zstd": "fonts.archivo-var-latin.8f704806db.woff2.zst"
+  },
+  "fonts/archivo-black-latin.woff2": {
+   "path": "fonts.archivo-black-latin.25f33e61cf.woff2",
+   "bytes": 18604,
+   "hash": "25f33e61cf",
+   "brotli": "fonts.archivo-black-latin.25f33e61cf.woff2.br",
+   "zstd": "fonts.archivo-black-latin.25f33e61cf.woff2.zst"
+  },
+  "icons/icon.svg": {
+   "path": "icons/icon.svg",
+   "bytes": 320,
+   "hash": "d84abf0b53"
+  },
+  "icons/icon-maskable.svg": {
+   "path": "icons/icon-maskable.svg",
+   "bytes": 320,
+   "hash": "62621d703b"
+  },
+  "icons/favicon.svg": {
+   "path": "icons/favicon.svg",
+   "bytes": 319,
+   "hash": "8448e232fd"
+  },
+  "icons/apple-touch-icon.png": {
+   "path": "icons/apple-touch-icon.png",
+   "bytes": 532,
+   "hash": "559209b968"
+  },
+  "icons/icon-192.png": {
+   "path": "icons/icon-192.png",
+   "bytes": 524,
+   "hash": "9733a7cd5e"
+  },
+  "icons/icon-512.png": {
+   "path": "icons/icon-512.png",
+   "bytes": 1991,
+   "hash": "469f649c65"
+  },
+  "icons/icon-maskable-512.png": {
+   "path": "icons/icon-maskable-512.png",
+   "bytes": 1918,
+   "hash": "c641fd84ed"
+  },
+  "app.js": {
+   "path": "app.9d5c09fa55.js",
+   "bytes": 14842,
+   "hash": "9d5c09fa55",
+   "brotli": "app.9d5c09fa55.js.br",
+   "zstd": "app.9d5c09fa55.js.zst",
+   "integrity": "sha384-qF+k2+AkuBf9VpIEoz5p3xSgJvdEwCPPhdMep/ddcWJPEabHB7P03kKBsFwT2XT6"
+  },
+  "demo.js": {
+   "path": "demo.5db9733047.js",
+   "bytes": 151553,
+   "hash": "5db9733047",
+   "brotli": "demo.5db9733047.js.br",
+   "zstd": "demo.5db9733047.js.zst",
+   "integrity": "sha384-15ms7O7sczH5Hs6Onr4/eo6OwurQG5jx5WXPZgn69v9mPgKo0HGeHObN7l+WBOgV"
+  },
+  "gate.js": {
+   "path": "gate.f1758ac961.js",
+   "bytes": 17074,
+   "hash": "f1758ac961",
+   "brotli": "gate.f1758ac961.js.br",
+   "zstd": "gate.f1758ac961.js.zst",
+   "integrity": "sha384-ridbLlJjHtOCJC/hT4ezOdOgLPD/HXwgOLpRrIABuG5HuP4vgJ7YX0W87vU8rJfL"
+  },
+  "admin.js": {
+   "path": "admin.bb4bc75ee5.js",
+   "bytes": 65497,
+   "hash": "bb4bc75ee5",
+   "brotli": "admin.bb4bc75ee5.js.br",
+   "zstd": "admin.bb4bc75ee5.js.zst",
+   "integrity": "sha384-PIK3Vo5cVvKmzwUjmbpvkBAJc/nx0tMWPAfWup87wlckkU3TMkSE8D4diCoXTx+0"
+  },
+  "app.css": {
+   "path": "app.f852644e39.css",
+   "bytes": 63775,
+   "hash": "f852644e39",
+   "brotli": "app.f852644e39.css.br",
+   "zstd": "app.f852644e39.css.zst",
+   "integrity": "sha384-zp6JyLtppQk9OVYuF3SV+FAcZX1e3cj4cCUwjmhTJatZE3BqMN6u1JLENOQLC2yM"
+  },
+  "sw.js": {
+   "path": "sw.js",
+   "bytes": 6823,
+   "hash": "7c6b5043a9"
+  },
+  "manifest.webmanifest": {
+   "path": "manifest.webmanifest",
+   "bytes": 1417,
+   "hash": "5cf8201bcd"
+  },
+  "offline.html": {
+   "path": "offline.html",
+   "bytes": 1849,
+   "hash": "4b652140aa"
+  }
+ }
+}

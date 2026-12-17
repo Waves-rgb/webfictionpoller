@@ -1,0 +1,55 @@
+[package]
+name = "wf-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+description = "The webfictionpoller binary: configuration, CLI and wiring"
+
+[[bin]]
+name = "webfictionpoller"
+path = "src/main.rs"
+
+[dependencies]
+wf-core.workspace = true
+wf-engine.workspace = true
+wf-http.workspace = true
+wf-engines.workspace = true
+wf-store.workspace = true
+wf-content.workspace = true
+wf-sync.workspace = true
+wf-search.workspace = true
+wf-web.workspace = true
+wf-ui.workspace = true
+wf-import = { path = "../wf-import" }
+wf-atsu = { path = "../wf-atsu" }
+aes-gcm.workspace = true
+async-trait.workspace = true
+axum.workspace = true
+clap.workspace = true
+figment.workspace = true
+futures.workspace = true
+maud.workspace = true
+rand.workspace = true
+secrecy.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+tracing-appender.workspace = true
+tracing-subscriber = { workspace = true, features = ["json"] }
+url.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+figment = { workspace = true, features = ["test"] }
+http-body-util.workspace = true
+tempfile.workspace = true
+tokio-stream.workspace = true
+tower.workspace = true
+
+[lints]
+workspace = true

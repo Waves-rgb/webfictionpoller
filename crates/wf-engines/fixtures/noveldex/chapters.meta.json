@@ -1,0 +1,10 @@
+{
+  "headers": {
+    "cache-control": "private, no-cache, no-store, max-age=0, must-revalidate",
+    "content-type": "application/json",
+    "server": "cloudflare",
+    "x-ratelimit-limit": "240"
+  },
+  "status": 200,
+  "url": "https://noveldex.io/api/ai/series/the-medieval-heretic-king-develops-way-too-well/chapters?limit=100"
+}

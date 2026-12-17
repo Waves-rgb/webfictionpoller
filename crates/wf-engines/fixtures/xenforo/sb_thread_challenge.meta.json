@@ -1,0 +1,9 @@
+{
+  "headers": {
+    "cf-mitigated": "challenge",
+    "content-type": "text/html; charset=UTF-8",
+    "server": "cloudflare"
+  },
+  "status": 403,
+  "url": "https://forums.spacebattles.com/threads/7s-and-2s.1238702/"
+}

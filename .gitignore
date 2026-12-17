@@ -13,3 +13,30 @@ webfiction_poller
 node_modules/
 tools.html
 REFACTOR_PLAN.md
+
+# Rust rewrite
+/target/
+/.worktrees/
+/ui/node_modules/
+/ui/dist/
+**/*.rs.bk
+
+# iOS xtool / SwiftPM build artifacts
+/ios/.build/
+/ios/xtool/
+/ios/.swiftpm/
+/ios/.sourcekit-lsp/
+/ios/.bsp/
+
+# Impeccable (design skill): only shared artifacts are committed — config.json,
+# design.json, surfaces/*.md and critique/ignore.md. Everything under it is
+# local working state (captures, decision sketches, question rounds, caches).
+/.impeccable/*
+!/.impeccable/config.json
+!/.impeccable/design.json
+!/.impeccable/surfaces/
+/.impeccable/surfaces/*
+!/.impeccable/surfaces/*.md
+!/.impeccable/critique/
+/.impeccable/critique/*
+!/.impeccable/critique/ignore.md

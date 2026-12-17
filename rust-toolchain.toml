@@ -1,0 +1,5 @@
+[toolchain]
+# The default rustup stable on this machine (1.92) cannot build sqlx 0.9 (needs
+# 1.94) or wreq 0.16 (needs 1.98). 1.98.1 is the verified floor for this stack.
+channel = "1.98.1"
+components = ["rustfmt", "clippy"]

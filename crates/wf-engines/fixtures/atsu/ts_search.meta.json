@@ -1,0 +1,24 @@
+{
+  "headers": {
+    "accept-ranges": "none",
+    "access-control-allow-origin": "*",
+    "alt-svc": "h3=\":443\"; ma=86400",
+    "cf-cache-status": "DYNAMIC",
+    "cf-ray": "a689228208cfdd1c-ATL",
+    "content-security-policy": "default-src 'self'; script-src 'self' 'unsafe-inline' https://challenges.cloudflare.com https://*.googletagmanager.com https://tagmanager.google.com; style-src 'self' 'unsafe-inline'; img-src * data: blob:; media-src * data: blob:; font-src 'self' data:; connect-src 'self' https://cdn.atsu.moe https://api.mangabaka.org https://*.googletagmanager.com https://*.google-analytics.com https://*.analytics.google.com https://analytics.google.com https://www.google.com; frame-src https://challenges.cloudflare.com https://www.youtube-nocookie.com https://www.tiktok.com https://www.instagram.com; object-src 'none'; base-uri 'self'; frame-ancestors 'none';",
+    "content-type": "application/json; charset=utf-8",
+    "date": "Sat, 12 Dec 2026 02:00:19 GMT",
+    "nel": "{\"report_to\":\"cf-nel\",\"success_fraction\":0.0,\"max_age\":604800}",
+    "referrer-policy": "strict-origin-when-cross-origin",
+    "report-to": "{\"group\":\"cf-nel\",\"max_age\":604800,\"endpoints\":[{\"url\":\"https://a.nel.cloudflare.com/report/v4?s=XWYMtT5BrM78JbJBAAAvchLM%2Bf%2F7cIdDAUAPs5mQEQpWr4A%2BfKPwkK6vMg%2FozXRIBIip4mptw5k3DMw2aGrKDEr3hFIAJLcqP6re8EJj6CJ9WHMftHUv7sr57r0OAWZegpcltA4wCQ%3D%3D\"}]}",
+    "server": "cloudflare",
+    "strict-transport-security": "max-age=15552000",
+    "vary": "accept-encoding",
+    "x-content-type-options": "nosniff",
+    "x-deployment-slot": "green",
+    "x-frame-options": "SAMEORIGIN",
+    "x-xss-protection": "1; mode=block"
+  },
+  "status": 200,
+  "url": "https://atsu.moe/collections/manga/documents/search?q=witch+hat&query_by=title&per_page=25"
+}
