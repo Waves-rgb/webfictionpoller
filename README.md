@@ -87,7 +87,7 @@ written to.
 An optional TOML file (`WFP_CONFIG`, else `webfictionpoller.toml` in the
 working directory) and `WFP_<SECTION>__<KEY>` environment variables
 (`WFP_SERVER__ADDR=0.0.0.0:8080`, `WFP_SYNC__WORKERS=6`, …). The names the
-legacy deployment already sets are still honoured, so an existing compose file
+legacy deployment already sets are still honored, so an existing compose file
 starts this binary unchanged:
 
 | Legacy variable | Meaning |
